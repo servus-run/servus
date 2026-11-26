@@ -66,6 +66,10 @@
   --dashboard-danger-soft: var(--sv-danger-soft);
   --dashboard-danger-line: var(--sv-danger-border);
   --dashboard-focus: var(--sv-emerald);
+  --source-soft: var(--sv-card-subtle);
+  --source-line: var(--sv-border);
+  --source-muted: var(--sv-muted);
+  --source-accent: var(--sv-emerald);
 }
 
 html,
@@ -205,15 +209,28 @@ dialog::backdrop {
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
-.app-layout.is-rail-mode .sidebar .nav-item,
+.app-layout.is-rail-mode aside.sidebar nav[aria-label="Main navigation"] a.nav-item,
 .app-layout.is-rail-mode .sv-rail-btn {
-  color: var(--sv-muted);
+  color: light-dark(#52525b, #a1a1aa);
 }
 
-.app-layout.is-rail-mode .sidebar .nav-item:hover,
-.app-layout.is-rail-mode .sidebar .nav-item.active,
+.app-layout.is-rail-mode aside.sidebar nav[aria-label="Main navigation"] a.nav-item svg,
+.app-layout.is-rail-mode .sv-rail-btn svg {
+  opacity: 1;
+  color: currentColor;
+}
+
+.app-layout.is-rail-mode aside.sidebar nav[aria-label="Main navigation"] a.nav-item:hover,
 .app-layout.is-rail-mode .sv-rail-btn:hover {
   color: var(--sv-ink);
+  background: var(--sv-hover);
+}
+
+.app-layout.is-rail-mode aside.sidebar nav[aria-label="Main navigation"] a.nav-item.active,
+.app-layout.is-rail-mode aside.sidebar nav[aria-label="Main navigation"] a.nav-item[aria-current="page"] {
+  color: var(--sv-ink);
+  background: var(--sv-frame-bg);
+  border-color: var(--sv-border);
 }
 
 .sidebar .nav-item:hover {
@@ -1863,6 +1880,542 @@ textarea {
 .setup-form-card {
   background: var(--sv-card-bg);
   border-color: var(--sv-border);
+}
+
+/* ==========================================================================
+   Complete Proportions, Scaling & Dark/Light Normalization Across All Views
+   ========================================================================== */
+
+/* Unified heading & primary text legibility */
+.content :is(h1, h2, h3, h4),
+.modal :is(h1, h2, h3, h4),
+.card-heading :is(h2, h3),
+.configuration-intro h2,
+.section-heading h2,
+.action-name strong,
+.service-create-preview :is(h3, dd),
+.deploy-revision strong {
+  color: var(--sv-ink);
+}
+
+.card-heading svg,
+.configuration-intro svg {
+  color: var(--sv-muted);
+}
+
+/* Empty States (Project Empty, Settings Empty) */
+.empty-services {
+  padding: 52px 28px;
+}
+
+.empty-services p {
+  background: transparent;
+  color: var(--sv-muted);
+  border: 0;
+  padding: 0;
+  max-width: 480px;
+  margin-inline: auto;
+}
+
+.empty-service-icon {
+  background: var(--sv-frame-bg);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-ink-2);
+}
+
+.settings-empty {
+  background: var(--sv-card-subtle);
+  border: 1px dashed var(--sv-border-strong);
+  color: var(--sv-ink);
+  border-radius: 10px;
+}
+
+.settings-empty strong {
+  color: var(--sv-ink);
+}
+
+.settings-empty p {
+  color: var(--sv-muted);
+}
+
+/* Source Tab — 5 equal columns on wide desktop (no 4+1 orphan), clean dark/light cards */
+.source-card {
+  background: var(--sv-card-bg);
+  border-color: var(--sv-border);
+  color: var(--sv-ink);
+}
+
+.source-card-header {
+  border-bottom-color: var(--sv-border);
+}
+
+.source-card-icon {
+  background: var(--sv-frame-bg);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-ink-2);
+}
+
+.source-badge {
+  background: var(--sv-frame-bg);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-ink-2);
+}
+
+.source-choice-group legend,
+.source-choice-detailed legend,
+.source-section-head,
+.source-field > label {
+  color: var(--sv-ink);
+}
+
+.source-choice-option > .source-choice-content {
+  background: var(--sv-card-subtle);
+  border-color: var(--sv-border-strong);
+  color: var(--sv-ink-2);
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.source-choice-option > .source-choice-content:hover {
+  background: var(--sv-hover);
+  color: var(--sv-ink);
+}
+
+.source-choice-option input:checked + span {
+  background: var(--sv-emerald);
+  border-color: var(--sv-emerald);
+  color: #ffffff;
+}
+
+.source-choice-detailed .source-choice-options {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.source-choice-detailed .source-choice-content {
+  min-height: 82px;
+  padding: 12px 11px;
+  gap: 8px;
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-muted);
+}
+
+.source-choice-detailed .source-choice-copy {
+  gap: 4px;
+  padding-right: 12px;
+}
+
+.source-choice-detailed strong {
+  color: var(--sv-ink);
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+
+.source-choice-detailed small {
+  color: var(--sv-muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.source-choice-detailed .source-choice-option:hover input:not(:checked, :disabled) + .source-choice-content {
+  background: var(--sv-hover);
+  border-color: var(--sv-border-strong);
+}
+
+.source-choice-detailed input:checked + .source-choice-content {
+  background: var(--sv-emerald-soft);
+  border-color: var(--sv-emerald);
+  box-shadow: inset 0 0 0 1px var(--sv-emerald);
+  color: var(--sv-emerald-ink);
+}
+
+.source-choice-detailed input:checked + .source-choice-content strong {
+  color: var(--sv-ink);
+}
+
+.source-choice-detailed input:checked + .source-choice-content small {
+  color: var(--sv-ink-2);
+}
+
+.source-choice-detailed .source-choice-check {
+  color: var(--sv-emerald);
+}
+
+.source-hint,
+.source-tip,
+.source-access-note,
+.info-notice {
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-ink-2);
+  border-radius: 10px;
+}
+
+.source-intro-icon {
+  background: var(--sv-frame-bg);
+  border-color: var(--sv-border);
+  color: var(--sv-ink-2);
+}
+
+.source-status {
+  background: var(--sv-frame-bg);
+  border-color: var(--sv-border);
+  color: var(--sv-ink-2);
+}
+
+.source-status-dirty {
+  background: var(--sv-warn-soft);
+  border-color: var(--sv-warn-border);
+  color: var(--sv-warn);
+}
+
+.source-check-success {
+  background: var(--sv-emerald-soft);
+  border-color: var(--sv-emerald);
+  color: var(--sv-emerald-ink);
+}
+
+.source-fieldset,
+.source-card fieldset {
+  border-color: var(--sv-border);
+  color: var(--sv-ink);
+}
+
+.source-card fieldset legend {
+  color: var(--sv-ink-2);
+}
+
+/* Environment, Resources, Storage & Configuration Cards */
+.configuration-intro {
+  border-bottom-color: var(--sv-border);
+}
+
+.configuration-intro p {
+  color: var(--sv-muted);
+}
+
+.configuration-card textarea,
+.configuration-card input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+.configuration-card select,
+.environment-editor {
+  background: var(--sv-card-subtle);
+  color: var(--sv-ink);
+  border: 1px solid var(--sv-border-strong);
+  border-radius: 9px;
+}
+
+.configuration-card label {
+  color: var(--sv-ink-2);
+}
+
+.configuration-footer {
+  background: var(--sv-frame-bg);
+  border-top: 1px solid var(--sv-border);
+  color: var(--sv-muted);
+  border-radius: 0 0 11px 11px;
+}
+
+.configuration-footer span {
+  color: var(--sv-muted);
+}
+
+/* Domain Diagnostics Cards */
+.domain-diagnostics-results > div {
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-ink);
+}
+
+.domain-diagnostics-results strong {
+  color: var(--sv-ink);
+}
+
+.domain-diagnostics-results span {
+  color: var(--sv-ink-2);
+}
+
+.domain-diagnostics-results small {
+  color: var(--sv-muted);
+}
+
+.domain-dns-check > .info-notice {
+  color: var(--sv-ink-2);
+}
+
+/* Activity & Deployments Workspace */
+.deployment-workspace {
+  display: grid;
+  grid-template-columns: minmax(300px, 0.9fr) minmax(0, 1.35fr);
+  grid-template-areas:
+    "history detail"
+    "webhook detail";
+  gap: 16px;
+  align-items: start;
+}
+
+.deployment-history .deployment-history-heading {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.deployment-history-heading select {
+  background: var(--sv-card-bg);
+  color: var(--sv-ink);
+  border: 1px solid var(--sv-border-strong);
+  border-radius: 8px;
+  min-height: 34px;
+  padding: 0 28px 0 10px;
+  font-size: 12.5px;
+}
+
+.action-table-head {
+  background: var(--sv-frame-bg);
+  color: var(--sv-muted);
+  border-radius: 8px;
+  border: 1px solid var(--sv-border);
+  font-size: 11px;
+}
+
+.action-glyph {
+  background: var(--sv-frame-bg);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-ink-2);
+}
+
+.deployment-history .action-row[aria-pressed="true"] {
+  background: var(--sv-emerald-soft);
+  border-color: var(--sv-emerald);
+  box-shadow: inset 3px 0 var(--sv-emerald);
+}
+
+.deployment-history .action-row[aria-pressed="true"] .action-name strong {
+  color: var(--sv-ink);
+}
+
+.log-card {
+  background: var(--sv-card-bg);
+  border: 1px solid var(--sv-border);
+  border-radius: 12px;
+  overflow: hidden;
+  color: var(--sv-ink);
+}
+
+.log-heading {
+  background: var(--sv-frame-bg);
+  border-bottom: 1px solid var(--sv-border);
+  color: var(--sv-ink);
+}
+
+.deploy-diagnosis,
+.operation-tools,
+.build-log-details {
+  background: var(--sv-card-subtle);
+  border-color: var(--sv-border);
+  color: var(--sv-ink);
+}
+
+.operation-meta,
+.deploy-revision small,
+.build-log-details p {
+  color: var(--sv-muted);
+}
+
+.operation-tools label {
+  color: var(--sv-ink-2);
+}
+
+.operation-tools input {
+  background: var(--sv-card-bg);
+  color: var(--sv-ink);
+  border: 1px solid var(--sv-border-strong);
+  border-radius: 7px;
+  min-height: 32px;
+  padding: 4px 10px;
+}
+
+.deploy-phases li {
+  background: var(--sv-frame-bg);
+  color: var(--sv-ink-2);
+}
+
+.deploy-phases .failed {
+  background: var(--sv-danger-soft);
+  color: var(--sv-danger);
+}
+
+.log-body {
+  background: #09090b;
+  color: #e4e4e7;
+  min-height: 220px;
+}
+
+.log-body .log-line time {
+  color: #71717a;
+}
+
+.log-body .log-placeholder {
+  color: #a1a1aa;
+}
+
+.log-footer {
+  background: var(--sv-frame-bg);
+  border-top: 1px solid var(--sv-border);
+  color: var(--sv-muted);
+}
+
+/* Create Service Modal & Service Preview */
+.modal-heading {
+  border-bottom-color: var(--sv-border);
+}
+
+.modal-heading p {
+  color: var(--sv-muted);
+}
+
+.service-kind-grid {
+  gap: 8px;
+}
+
+.service-kind-choice {
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-ink);
+  padding: 11px 12px;
+  border-radius: 10px;
+}
+
+.service-kind-choice:hover {
+  background: var(--sv-hover);
+  border-color: var(--sv-border-strong);
+}
+
+.service-kind-choice.selected {
+  background: var(--sv-emerald-soft);
+  border-color: var(--sv-emerald);
+  box-shadow: inset 0 0 0 1px var(--sv-emerald);
+}
+
+.service-kind-choice strong {
+  color: var(--sv-ink);
+  font-size: 13px;
+}
+
+.service-kind-choice small {
+  color: var(--sv-muted);
+  font-size: 11.5px;
+}
+
+.service-create-preview {
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-ink);
+}
+
+.service-create-preview dt,
+.service-create-preview p {
+  color: var(--sv-muted);
+}
+
+.modal .service-create-form .service-create-footer,
+.modal-footer {
+  background: var(--sv-frame-bg);
+  border-top: 1px solid var(--sv-border);
+  color: var(--sv-muted);
+}
+
+.service-create-footer > small {
+  color: var(--sv-muted);
+}
+
+/* Runtime Metrics & History Charts Scaling */
+.metrics-grid,
+.service-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 14px;
+}
+
+.service-metrics-grid > div {
+  min-width: 0;
+}
+
+.metrics-grid strong,
+.service-metrics-grid strong,
+.metric-value {
+  font-size: clamp(18px, 1.65vw, 24px);
+  line-height: 1.25;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--sv-ink);
+}
+
+.metrics-charts-grid {
+  grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+  gap: 12px;
+}
+
+/* Mobile Service Section Sheet Dark/Light */
+.service-section-sheet {
+  background: var(--sv-card-bg);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-ink);
+}
+
+.service-section-group a {
+  background: var(--sv-card-subtle);
+  border-color: var(--sv-border);
+  color: var(--sv-ink-2);
+}
+
+.service-section-group a:hover {
+  background: var(--sv-hover);
+  color: var(--sv-ink);
+}
+
+.service-section-group .selected {
+  background: var(--sv-emerald-soft);
+  border-color: var(--sv-emerald);
+  color: var(--sv-emerald-ink);
+}
+
+/* ==========================================================================
+   Responsive Scaling Proportions (1220px Laptop, 980px Tablet, 800px Mobile)
+   ========================================================================== */
+@media (max-width: 1220px) {
+  .sv-dual-layout {
+    grid-template-columns: 204px minmax(0, 1fr);
+  }
+  .sv-context-sheet {
+    padding: 18px 20px 44px;
+  }
+  .sv-action-toolbar-top {
+    gap: 6px;
+    padding: 8px 10px;
+  }
+  .sv-action-toolbar-top .button {
+    min-height: 32px;
+    padding: 0 10px;
+    font-size: 12.5px;
+  }
+  .source-choice-detailed .source-choice-options {
+    grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  }
+  .deployment-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "history"
+      "detail"
+      "webhook";
+  }
 }
 
 /* ==========================================================================
