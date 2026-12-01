@@ -2311,22 +2311,22 @@ function ServicePage() {
     { hostname: service.hostname, port: service.port, primary: true },
   ];
   const savedPrimaryDomain = domains.find((domain) => domain.primary) ?? domains[0];
-  const savedPrimaryAlreadyDeployed = Boolean(
-    savedPrimaryDomain &&
-      changesQuery.data?.status === "available" &&
-      changesQuery.data.deployedDomains?.some(
-        (d) =>
-          d.hostname === savedPrimaryDomain.hostname &&
-          (d.pathPrefix ?? "/") === (savedPrimaryDomain.pathPrefix ?? "/"),
-      ),
-  );
-  const primaryDomain = service.deployedRevision === null ? null : changed
-    ? savedPrimaryAlreadyDeployed
-      ? savedPrimaryDomain
-      : changesQuery.data?.status === "available"
-        ? changesQuery.data.deployedPrimaryDomain
-        : savedPrimaryDomain
-    : savedPrimaryDomain;
+  const savedPrimaryDeployed =
+    savedPrimaryDomain && changesQuery.data?.status === "available"
+      ? changesQuery.data.deployedDomains?.find(
+          (d) =>
+            d.hostname === savedPrimaryDomain.hostname &&
+            (d.pathPrefix ?? "/") === (savedPrimaryDomain.pathPrefix ?? "/"),
+        ) ?? null
+      : null;
+  const primaryDomain =
+    service.deployedRevision === null
+      ? null
+      : changed
+        ? changesQuery.data?.status === "available"
+          ? savedPrimaryDeployed ?? changesQuery.data.deployedPrimaryDomain ?? null
+          : null
+        : savedPrimaryDomain;
   const appUrl = applicationUrl(primaryDomain, runtime.data?.ingressPort ?? 18080);
   const sourceLabel =
     service.source?.type === "git"
