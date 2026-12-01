@@ -28,7 +28,7 @@ cleanup() {
   if [[ $(docker volume inspect --format '{{ index .Labels "servus.test" }}' "$source_volume" 2>/dev/null || true) == "$id" ]]; then docker volume rm "$source_volume" >/dev/null; fi
   for secret in $(docker secret ls -q --filter "label=panel.service=$service_id"); do docker secret rm "$secret" >/dev/null; done
   if [[ -s "$root/project" ]]; then
-    project_id=$(cat "$root/project"); [[ $project_id =~ ^[a-f0-9-]{36}$ ]]
+    project_id=$(cat "$root/project"); [[ $project_id =~ ^([1-9][0-9]{14,19}|[a-f0-9-]{36})$ ]]
     network="panel-project-$project_id"
     if [[ $(docker network inspect --format '{{ index .Labels "panel.project" }}' "$network" 2>/dev/null || true) == "$project_id" ]]; then docker network rm "$network" >/dev/null; fi
   fi

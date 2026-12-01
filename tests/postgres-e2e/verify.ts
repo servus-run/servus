@@ -126,7 +126,7 @@ try {
   const project = await api('/projects', 'POST', { name: `fixture-${randomBytes(6).toString('hex')}` });
   const created = await api(`/projects/${project.id}/services`, 'POST', { name: 'database', kind: 'postgres', replicas: 1, database: { database: 'app', user: 'app', password: dbPassword }, resources: { cpu: 0.5, memoryMb: 256 } }, randomUUID());
   const serviceId: string = created.service.id, operationId: string = created.action.id;
-  assert.match(serviceId, /^[a-f0-9-]{36}$/); assert.match(operationId, /^[a-f0-9-]{36}$/);
+  assert.match(serviceId, /^(?:[1-9][0-9]{14,19}|[a-f0-9-]{36})$/); assert.match(operationId, /^(?:[1-9][0-9]{14,19}|[a-f0-9-]{36})$/);
   const journal = new Database(join(data, 'agent.sqlite'), { readonly: true, fileMustExist: true });
   try {
     await waitUntil(async () => {

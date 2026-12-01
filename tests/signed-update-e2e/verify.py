@@ -100,13 +100,13 @@ def inspect(stage, version, schema, port):
         assert 'sha256:' + hashlib.sha256(manifest).hexdigest() == transaction[2], 'Snapshot manifest changed'
         inventory = json.loads(manifest)
         for name, expected in inventory['files'].items():
-            assert name in ('panel.sqlite', 'agent.sqlite', 'secret-key', 'agent-token') or re.fullmatch(r'(?:secrets|database-roots)/[a-f0-9-]{36}', name), 'Unsafe snapshot file'
+            assert name in ('panel.sqlite', 'agent.sqlite', 'secret-key', 'agent-token') or re.fullmatch(r'(?:secrets/[a-f0-9-]{36}|database-roots/(?:[1-9][0-9]{14,19}|[a-f0-9-]{36}))', name), 'Unsafe snapshot file'
             assert hashlib.sha256((snapshot / name).read_bytes()).hexdigest() == expected, 'Captured snapshot file changed'
         with sqlite3.connect(f'file:{snapshot / "panel.sqlite"}?mode=ro&immutable=1', uri=True) as database:
             assert database.execute('PRAGMA user_version').fetchone()[0] == report['baseline']['schema'], 'Snapshot was migrated'
         proof = json.loads((BASE / 'proof.json').read_text())
         service_id = proof['serviceId']
-        assert re.fullmatch(r'[a-f0-9-]{36}', service_id), 'Invalid application identity'
+        assert re.fullmatch(r'(?:[1-9][0-9]{14,19}|[a-f0-9-]{36})', service_id), 'Invalid application identity'
         tasks = command('docker', 'ps', '-q', '--no-trunc', '--filter', f'label=com.docker.swarm.service.name=panel-app-{service_id}').decode().splitlines()
         assert len(tasks) == 1, 'Application did not recover its running task'
         if stage == 'target':
