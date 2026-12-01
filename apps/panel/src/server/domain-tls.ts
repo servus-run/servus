@@ -44,12 +44,12 @@ function probeHttpsResponse(address:string,hostname:string):Promise<number> {
 }
 
 /** Probe the HTTPS application route itself instead of accepting its HTTP redirect as readiness. */
-export async function verifyPublicHttpsRoute(hostname:string,options:{dns?:(host:string)=>Promise<DnsResult>;probe?:(address:string,hostname:string)=>Promise<number>}={}):Promise<boolean> {
+export async function verifyPublicHttpsRoute(hostname:string,options:{dns?:(host:string)=>Promise<DnsResult>;probe?:(address:string,hostname:string)=>Promise<number>;allowedStatuses?:Set<number>}={}):Promise<boolean> {
   const dns=await (options.dns??inspectDomainDns)(hostname);
   const addresses=[...dns.ipv4,...dns.ipv6];
   if(dns.hostname!==hostname || dns.status!=='resolved' || !addresses.length || addresses.length>16 || addresses.some(isPrivateAddress))return false;
   const results=await Promise.allSettled(addresses.map(address=>(options.probe??probeHttpsResponse)(address,hostname)));
-  return results.every(result=>result.status==='fulfilled' && result.value>=200 && result.value<400);
+  return results.every(result=>result.status==='fulfilled' && ((result.value>=200 && result.value<400) || Boolean(options.allowedStatuses?.has(result.value))));
 }
 
 /** Checks the certificate served by one observed public endpoint, which may be a proxy. */

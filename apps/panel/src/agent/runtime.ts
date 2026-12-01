@@ -560,7 +560,7 @@ export class DockerRuntime {
   private async probeRoute(hostname: string, https = false, allowedStatuses?: Set<number>): Promise<void> {
     for (let attempt = 0; attempt < 30; attempt++) {
       try {
-        if(https) {if(await verifyPublicHttpsRoute(hostname))return;}
+        if(https) {if(await verifyPublicHttpsRoute(hostname, allowedStatuses ? { allowedStatuses } : undefined))return;}
         else {
           const containers = await this.docker.listContainers({ filters: { label: [`com.docker.swarm.service.name=${INGRESS_SERVICE}`] } });
           const target = containers[0];
@@ -631,7 +631,7 @@ export function restrictedRouteHostnames(spec:Docker.ServiceSpec):Map<string,Set
     const names=value.split(',').map(item=>item.trim()).filter(Boolean);
     const allowed=result.get(host)??new Set<number>();
     if(names.some(name=>Boolean(labels[`traefik.http.middlewares.${name}.ipallowlist.sourcerange`])))allowed.add(403);
-    if(names.some(name=>Boolean(labels[`traefik.http.middlewares.${name}.basicauth.users`])))allowed.add(401);
+    if(names.some(name=>Boolean(labels[`traefik.http.middlewares.${name}.basicauth.users`]||labels[`traefik.http.middlewares.${name}.digestauth.users`])))allowed.add(401);
     if(allowed.size)result.set(host,allowed);
   }
   return result;

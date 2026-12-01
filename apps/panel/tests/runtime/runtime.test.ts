@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import type Docker from 'dockerode';
-import { DockerRuntime, OWNER, type RecoveryContext } from '../../src/agent/runtime.js';
+import { DockerRuntime, OWNER, restrictedRouteHostnames, type RecoveryContext } from '../../src/agent/runtime.js';
 import { createAgent } from '../../src/agent/app.js';
 import { SecretVault } from '../../src/shared/secrets.js';
 import { HttpsMigrationJournal } from '../../src/agent/https-migration-journal.js';
@@ -352,5 +352,22 @@ describe('durable agent journal', () => {
     const second = await app.inject({ method: 'POST', url: '/services/apply', headers, payload: body });
     expect(first.statusCode).toBe(422); expect(second.statusCode).toBe(422); expect(second.json()).toEqual(first.json()); expect(runtime.apply).toHaveBeenCalledTimes(1);
     expect((await app.inject({ url: `/operations/${body.operationId}`, headers })).json()).toEqual({ state: 'failed', error: first.json().error });
+  });
+  it('recognizes Digest Auth, Basic Auth, and IP allowlist as expected restricted route statuses', () => {
+    const spec: Docker.ServiceSpec = {
+      Name: 'panel-app-auth',
+      Labels: {
+        'traefik.http.routers.r0.rule': 'Host(`digest.example.com`)',
+        'traefik.http.routers.r0.middlewares': 'r0-digestauth,r0-ipallow',
+        'traefik.http.middlewares.r0-digestauth.digestauth.users': 'alice:Realm:0123456789abcdef0123456789abcdef',
+        'traefik.http.middlewares.r0-ipallow.ipallowlist.sourcerange': '10.0.0.0/8',
+        'traefik.http.routers.r1.rule': 'Host(`basic.example.com`)',
+        'traefik.http.routers.r1.middlewares': 'r1-basicauth',
+        'traefik.http.middlewares.r1-basicauth.basicauth.users': 'bob:$apr1$hash',
+      },
+    };
+    const restricted = restrictedRouteHostnames(spec);
+    expect([...(restricted.get('digest.example.com') ?? [])].sort()).toEqual([401, 403]);
+    expect([...(restricted.get('basic.example.com') ?? [])]).toEqual([401]);
   });
 });

@@ -59,7 +59,9 @@ export async function composeCertificateStatus(docker:Docker,workloadId:string,p
   const certificate=hostCertificate??await (options.inspectCertificate??inspectManagedCertificate)(docker,hostname);
   let publicVerified=false;
   if(certificate.status==='active') {
-    const verify=options.verifyEndpoints??(async(host,fingerprint)=>await verifyRedirectEndpoints(host,fingerprint)&&await verifyPublicHttpsRoute(host));
+    const domain=configuration.domains.find(item=>item.hostname===hostname);
+    const allowedStatuses=domain&&(domain.basicAuth?.users.length||domain.digestAuth?.users.length)?new Set([401]):undefined;
+    const verify=options.verifyEndpoints??(async(host,fingerprint)=>await verifyRedirectEndpoints(host,fingerprint)&&await verifyPublicHttpsRoute(host,allowedStatuses?{allowedStatuses}:undefined));
     try {publicVerified=await verify(hostname,certificate.fingerprint);} catch {publicVerified=false;}
   }
   const events=hostCertificate?{available:false}:await inspectAcmeFailure(docker,hostname);

@@ -30,6 +30,10 @@ it('requires a successful HTTPS application response on every public address',as
   expect(await verifyPublicHttpsRoute('app.example.com',{dns,probe})).toBe(true);
   probe.mockResolvedValueOnce(503);
   expect(await verifyPublicHttpsRoute('app.example.com',{dns,probe})).toBe(false);
+  probe.mockResolvedValueOnce(401).mockResolvedValueOnce(401);
+  expect(await verifyPublicHttpsRoute('app.example.com',{dns,probe})).toBe(false);
+  probe.mockResolvedValueOnce(401).mockResolvedValueOnce(401);
+  expect(await verifyPublicHttpsRoute('app.example.com',{dns,probe,allowedStatuses:new Set([401])})).toBe(true);
   probe.mockRejectedValueOnce(new Error('unreachable'));
   expect(await verifyPublicHttpsRoute('app.example.com',{dns,probe})).toBe(false);
   probe.mockClear();
