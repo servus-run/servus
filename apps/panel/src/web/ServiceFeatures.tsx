@@ -47,6 +47,7 @@ import { ServiceMetricsHistoryPanel } from "./ServiceMetricsHistory.js";
 import { ServiceLogsHistory } from "./ServiceLogsHistory.js";
 import { VolumeBackupSettings } from "./VolumeBackupSettings.js";
 import { ServiceSecurityPanel } from "./ServiceSecurityPanel.js";
+import { ServiceScriptsPanel } from "./ServiceScriptsPanel.js";
 import { combineEnvironment, formatEnvironment } from "./environment.js";
 import { TerminalBoundary } from "./TerminalBoundary.js";
 import {
@@ -65,6 +66,7 @@ export type ServiceTab =
   | "security"
   | "environment"
   | "domains"
+  | "scripts"
   | "storage"
   | "backups"
   | "resources"
@@ -77,6 +79,7 @@ export const serviceTabs: { id: ServiceTab; label: string }[] = [
   { id: "security", label: "Security" },
   { id: "environment", label: "Environment" },
   { id: "domains", label: "Domains" },
+  { id: "scripts", label: "Scripts" },
   { id: "storage", label: "Storage" },
   { id: "backups", label: "Backups" },
   { id: "resources", label: "Resources" },
@@ -105,6 +108,7 @@ export function ServiceConfigurationPanel({
     </>;
   if (tab === "environment") return <EnvironmentPanel service={service} />;
   if (tab === "domains") return <DomainsPanel service={service} canWrite={canWrite} />;
+  if (tab === "scripts") return <ServiceScriptsPanel service={service} canWrite={canWrite} />;
   if (tab === "storage")
     return <StoragePanel service={service} admin={admin} />;
   if (tab === "resources") return <ResourcesPanel service={service} />;
@@ -358,7 +362,14 @@ function DomainsPanel({ service, canWrite }: { service: Service; canWrite: boole
           if (domain.pathPrefix?.trim()) next.pathPrefix = domain.pathPrefix.trim();
           if (domain.stripPrefix && next.pathPrefix && next.pathPrefix !== '/') next.stripPrefix = true;
           if (domain.ipAllowList?.length) next.ipAllowList = domain.ipAllowList;
+          if (domain.trustedProxies && domain.ipAllowList?.length) next.trustedProxies = domain.trustedProxies;
           if (domain.basicAuth?.users.length) next.basicAuth = domain.basicAuth;
+          if (domain.digestAuth?.users.length) {
+            next.digestAuth = {
+              users: domain.digestAuth.users,
+              ...(domain.digestAuth.realm?.trim() ? { realm: domain.digestAuth.realm.trim() } : {}),
+            };
+          }
           if (domain.redirectTarget?.trim()) {
             next.redirectTarget = domain.redirectTarget.trim();
             next.redirectPermanent = domain.redirectPermanent ?? true;
@@ -595,6 +606,23 @@ function DomainChecks({row,service,runtime,update}:{row:DomainConfig & {rowId:st
                 }} />
                 <small>Plaintext passwords are rejected; generate bcrypt or apr1 hashes with htpasswd.</small>
               </label>
+              <label>
+                Digest auth users (htdigest lines: user:realm:md5)
+                <textarea className="mono" rows={2} placeholder="admin:Restricted:5d41402abc4b2a76b9719d911017c592" value={(row.digestAuth?.users ?? []).join('\n')} onChange={event => {
+                  const users = event.target.value.split('\n').map(item => item.trim()).filter(Boolean);
+                  update(row.rowId, { digestAuth: users.length ? { users, ...(row.digestAuth?.realm ? { realm: row.digestAuth.realm } : {}) } : undefined });
+                }} />
+                <small>Saved in Traefik digestAuth format (user:realm:md5(user:realm:password)); generate with htdigest.</small>
+              </label>
+              {row.digestAuth?.users.length ? (
+                <label>
+                  Digest auth realm (optional)
+                  <input className="mono" placeholder="Restricted" maxLength={64} value={row.digestAuth?.realm ?? ''} onChange={event => {
+                    const realm = event.target.value;
+                    update(row.rowId, { digestAuth: { users: row.digestAuth!.users, ...(realm ? { realm } : {}) } });
+                  }} />
+                </label>
+              ) : null}
               <label>
                 Redirect target URL (optional)
                 <input className="mono" type="url" placeholder="https://example.com" value={row.redirectTarget ?? ''} onChange={event => {
@@ -839,18 +867,38 @@ function StoragePanel({
 }
 
 function ResourcesPanel({ service }: { service: Service }) {
-  const [cpu, setCpu] = useState(service.resources?.cpu ?? 1);
-  const [memoryMb, setMemoryMb] = useState(service.resources?.memoryMb ?? 256);
+  const [cpuText, setCpuText] = useState(
+    service.resources?.cpu !== undefined ? String(service.resources.cpu) : "",
+  );
+  const [memoryText, setMemoryText] = useState(
+    service.resources?.memoryMb !== undefined ? String(service.resources.memoryMb) : "",
+  );
   const [replicas, setReplicas] = useState(service.replicas);
+  const [restartPolicy, setRestartPolicy] = useState<NonNullable<Service["restartPolicy"]>>(
+    service.restartPolicy ?? "always",
+  );
   const save = useServiceSave(service);
   const database = !!service.kind && service.kind !== "app";
+  const parsedCpu = cpuText.trim() ? Number(cpuText) : undefined;
+  const parsedMemory = memoryText.trim() ? Number(memoryText) : undefined;
   return (
     <form
       className="surface configuration-card"
       onChange={() => save.reset()}
       onSubmit={(event) => {
         event.preventDefault();
-        save.mutate({ replicas, resources: { cpu, memoryMb } });
+        const resources =
+          parsedCpu !== undefined || parsedMemory !== undefined
+            ? {
+                ...(parsedCpu !== undefined ? { cpu: parsedCpu } : {}),
+                ...(parsedMemory !== undefined ? { memoryMb: parsedMemory } : {}),
+              }
+            : undefined;
+        save.mutate({
+          replicas,
+          ...(resources ? { resources } : {}),
+          restartPolicy,
+        });
       }}
     >
       <div className="configuration-intro">
@@ -859,60 +907,77 @@ function ResourcesPanel({ service }: { service: Service }) {
           <h2>Resources and replicas</h2>
         </div>
         <p>
-          Limit the resources available to each replica. Deploy after saving to
-          apply the new limits.
+          Limit CPU and memory independently for each replica, and configure the
+          container restart policy. Deploy after saving to apply changes.
         </p>
       </div>
       <fieldset className="configuration-fields" disabled={save.isPending}>
         <div className="form-grid">
           <label>
-            CPU limit
+            CPU limit (optional)
             <input
               type="number"
               min={0.1}
               max={64}
               step={0.1}
-              value={cpu}
-              onChange={(event) => setCpu(Number(event.target.value))}
-              required
+              placeholder="Unlimited (or 1)"
+              value={cpuText}
+              onChange={(event) => setCpuText(event.target.value)}
             />
-            <small>1 CPU means one logical processor.</small>
+            <small>1 CPU means one logical processor. Can be set without a memory limit.</small>
           </label>
           <label>
-            Memory limit (MiB)
+            Memory limit in MiB (optional)
             <input
               type="number"
               min={32}
               max={131072}
               step={1}
-              value={memoryMb}
-              onChange={(event) => setMemoryMb(Number(event.target.value))}
-              required
+              placeholder={database ? "512" : "Unlimited (or 256)"}
+              value={memoryText}
+              onChange={(event) => setMemoryText(event.target.value)}
             />
+            <small>Leave blank to enforce only a CPU limit.</small>
           </label>
         </div>
-        <label>
-          Replicas
-          <input
-            type="number"
-            min={1}
-            max={database ? 1 : 5}
-            value={replicas}
-            onChange={(event) => setReplicas(Number(event.target.value))}
-            required
-            disabled={database}
-          />
-          {database ? (
-            <small>
-              Managed database services run one replica with local persistent
-              storage.
-            </small>
-          ) : (
-            <small>
-              Each replica receives the configured CPU and memory limit.
-            </small>
-          )}
-        </label>
+        <div className="form-grid">
+          <label>
+            Replicas
+            <input
+              type="number"
+              min={1}
+              max={database ? 1 : 5}
+              value={replicas}
+              onChange={(event) => setReplicas(Number(event.target.value))}
+              required
+              disabled={database}
+            />
+            {database ? (
+              <small>
+                Managed database services run one replica with local persistent
+                storage.
+              </small>
+            ) : (
+              <small>
+                Each replica receives the configured resource limits.
+              </small>
+            )}
+          </label>
+          <label>
+            Restart policy
+            <select
+              value={restartPolicy}
+              onChange={(event) =>
+                setRestartPolicy(event.target.value as NonNullable<Service["restartPolicy"]>)
+              }
+            >
+              <option value="always">Always (default)</option>
+              <option value="on-failure">On failure (up to 5 attempts)</option>
+              <option value="none">Never</option>
+            </select>
+            <small>Always automatically restarts containers after crashes or host restarts.</small>
+          </label>
+        </div>
         <FeatureError error={save.error} />
       </fieldset>
       <SaveFooter pending={save.isPending} saved={save.isSuccess} />
@@ -1200,72 +1265,142 @@ function RuntimeLogs({ service }: { service: Service }) {
   const [lines, setLines] = useState<string[] | null>(null);
   const [connection, setConnection] = useState("Snapshot");
   const [streamError, setStreamError] = useState<string | null>(null);
+  const [followBottom, setFollowBottom] = useState(true);
   const output = useRef<HTMLPreElement>(null);
+  const lastCursorRef = useRef<string | null>(null);
   const snapshot = useQuery({
     queryKey: ["runtime-logs", service.id],
-    queryFn: () => api<ServiceLogs>(`/services/${service.id}/logs`),
+    queryFn: () => api<ServiceLogs>(`/services/${service.id}/logs?tail=500`),
     enabled: !live,
   });
   useEffect(() => {
     if (!live) return;
+    let disposed = false;
+    let stream: EventSource | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = 1_000;
+    lastCursorRef.current = null;
     setConnection("Connecting");
     setStreamError(null);
     setLines([]);
-    const stream = new EventSource(
-      `/api/v1/services/${service.id}/logs/stream`,
-    );
-    stream.onopen = () => {
-      setConnection("Live");
-      setStreamError(null);
-    };
-    stream.onmessage = (event) => {
-      try {
-        const message = JSON.parse(event.data) as ServiceLogs;
-        if (!Array.isArray(message.lines)) return;
+
+    const connect = () => {
+      if (disposed) return;
+      if (stream) {
+        stream.close();
+        stream = null;
+      }
+      const query = lastCursorRef.current
+        ? `?since=${encodeURIComponent(lastCursorRef.current)}`
+        : "";
+      const next = new EventSource(`/api/v1/services/${service.id}/logs/stream${query}`);
+      stream = next;
+      next.onopen = () => {
+        if (disposed) return;
+        retryDelay = 1_000;
         setConnection("Live");
         setStreamError(null);
-        setLines((previous) =>
-          [...(previous ?? []), ...message.lines].slice(-2_000),
+      };
+      next.onmessage = (event) => {
+        if (disposed) return;
+        if (event.lastEventId) lastCursorRef.current = event.lastEventId;
+        try {
+          const message = JSON.parse(event.data) as ServiceLogs;
+          if (!Array.isArray(message.lines)) return;
+          retryDelay = 1_000;
+          setConnection("Live");
+          setStreamError(null);
+          setLines((previous) =>
+            [...(previous ?? []), ...message.lines].slice(-2_000),
+          );
+        } catch {
+          setStreamError("The log stream returned an unreadable event.");
+        }
+      };
+      next.addEventListener("unavailable", () => {
+        if (disposed) return;
+        setConnection("Unavailable");
+        setStreamError(
+          "The agent cannot read runtime logs. The stream will retry automatically.",
         );
-      } catch {
-        setStreamError("The log stream returned an unreadable event.");
+      });
+      next.onerror = () => {
+        if (disposed) return;
+        setConnection("Reconnecting");
+        setStreamError(
+          "Log stream interrupted. Reconnecting with the last received cursor.",
+        );
+        // Browser does not auto-reconnect when EventSource transitions to CLOSED (e.g. HTTP 502/503).
+        if (next.readyState === EventSource.CLOSED) {
+          next.close();
+          if (stream === next) stream = null;
+          if (retryTimer) clearTimeout(retryTimer);
+          const delay = retryDelay;
+          retryDelay = Math.min(retryDelay * 2, 15_000);
+          retryTimer = setTimeout(() => {
+            retryTimer = undefined;
+            connect();
+          }, delay);
+        }
+      };
+    };
+
+    const handleOnline = () => {
+      if (disposed) return;
+      if (!stream || stream.readyState === EventSource.CLOSED) {
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          retryTimer = undefined;
+        }
+        retryDelay = 1_000;
+        connect();
       }
     };
-    stream.addEventListener("unavailable", () => {
-      setConnection("Unavailable");
-      setStreamError(
-        "The agent cannot read runtime logs. The stream will retry automatically.",
-      );
-    });
-    stream.onerror = () => {
-      setConnection("Reconnecting");
-      setStreamError(
-        "Log stream interrupted. Reconnecting with the last received cursor.",
-      );
-    };
+
+    connect();
+    window.addEventListener("online", handleOnline);
     return () => {
-      stream.close();
+      disposed = true;
+      window.removeEventListener("online", handleOnline);
+      if (retryTimer) clearTimeout(retryTimer);
+      stream?.close();
       setConnection("Paused");
     };
   }, [live, service.id]);
   const displayed = lines ?? snapshot.data?.lines ?? [];
+  useEffect(() => {
+    if (!followBottom || !output.current) return;
+    output.current.scrollTop = output.current.scrollHeight;
+  }, [displayed, followBottom]);
   return (
     <section className="surface live-logs-card">
       <div className="feature-panel-heading">
         <div>
           <h2>Runtime logs</h2>
           <p>
-            Application output from Docker. The display retains the latest 2,000
-            streamed lines.
+            Latest 500 lines from Docker (retaining up to 2,000 streamed lines).
           </p>
         </div>
         <div className="heading-actions">
+          {!followBottom ? (
+            <button
+              className="button button-small"
+              type="button"
+              onClick={() => {
+                setFollowBottom(true);
+                if (output.current) output.current.scrollTop = output.current.scrollHeight;
+              }}
+            >
+              Jump to latest
+            </button>
+          ) : null}
           <button
             className="button button-small"
             type="button"
             disabled={live || snapshot.isFetching}
             onClick={() => {
               setLines(null);
+              setFollowBottom(true);
               void snapshot.refetch();
             }}
           >
@@ -1275,7 +1410,10 @@ function RuntimeLogs({ service }: { service: Service }) {
           <button
             className="button button-small"
             type="button"
-            onClick={() => setLive((value) => !value)}
+            onClick={() => {
+              setFollowBottom(true);
+              setLive((value) => !value);
+            }}
           >
             {live ? "Pause stream" : "Follow live"}
           </button>
@@ -1299,6 +1437,11 @@ function RuntimeLogs({ service }: { service: Service }) {
         role="log"
         aria-label="Runtime application logs"
         aria-live="off"
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 40;
+          setFollowBottom(nearBottom);
+        }}
       >
         {snapshot.isPending && !live
           ? "Reading logs..."

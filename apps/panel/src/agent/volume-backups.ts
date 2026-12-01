@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
+import { createGzip } from 'node:zlib';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { LocalDatabaseBackupStorage } from './backups.js';
@@ -14,7 +15,7 @@ import { entityIdSchema } from '../shared/snowflake.js';
 import { AGENT_VOLUME_BACKUP_SCHEMA_SQL, type VolumeRestoreBinding } from '../shared/volume-backups.js';
 import type { agentConfig } from './config.js';
 import type { AgentMaintenanceGate } from './maintenance.js';
-import { inspectVolumeArchive, volumeManifestsMatch, type VolumeArchiveManifest } from './volume-archive.js';
+import { inspectVolumeArchive, openVolumeTarStream, volumeManifestsMatch, type VolumeArchiveManifest } from './volume-archive.js';
 import { applyRegistryService, registryAuthFromSpec } from './registry-credentials.js';
 
 const owner='self-hosted-panel',stamp=()=>new Date().toISOString();
@@ -121,7 +122,7 @@ export class VolumeBackupRuntime {
     if(info.Config.Labels?.['panel.owner']!==owner||info.Config.Labels?.['panel.service']!==serviceId||info.Config.Labels?.['panel.volume.operation']!==id||info.Config.Labels?.['panel.volume.helper']!==mode||mounts.length!==1||mounts[0]?.Name!==volume||mounts[0].Destination!=='/data'||info.HostConfig.NetworkMode!=='none'||!info.HostConfig.ReadonlyRootfs||info.HostConfig.Privileged)throw new Error('Volume helper ownership cannot be verified.');
     await helper.remove({force:true});
   }
-  private async helper<T>(id:string,serviceId:string,volume:string,image:string,mode:'capture'|'extract'|'verify',consume:(stdout:Readable)=>Promise<T>,input?:Readable) {
+  private async helper<T>(id:string,serviceId:string,volume:string,image:string,mode:'capture'|'extract'|'verify',consume:(stdout:Readable)=>Promise<T>,openInput?:()=>Readable) {
     await this.removeHelper(id,serviceId,mode,volume);
     const name=this.helperName(id,mode),extract=mode==='extract';
     await this.docker.createContainer({name,Image:image,Cmd:extract?['tar','-C','/data','-xpf','-']:['tar','-C','/data','-cpf','-','.'],OpenStdin:extract,StdinOnce:extract,AttachStdin:extract,AttachStdout:true,AttachStderr:true,Tty:false,
@@ -131,10 +132,15 @@ export class VolumeBackupRuntime {
     child.stderr!.resume();
     const exit=new Promise<void>((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>code===0&&!signal?resolve():reject(new Error('Volume archive helper failed.')));});
     const timeout=setTimeout(()=>child.kill('SIGKILL'),300_000);timeout.unref();
+    let input: Readable | undefined;
     try {
+      input = openInput?.();
       const reading=consume(child.stdout!),writing=input?pipeline(input,child.stdin!):Promise.resolve();
       const [result]=await Promise.all([reading,writing,exit]);return result;
     } finally {clearTimeout(timeout);child.kill('SIGKILL');input?.destroy();child.stdout!.destroy();await this.removeHelper(id,serviceId,mode,volume);}
+  }
+  private archiveExtension(id: string): 'tar.gz' | 'tar' {
+    return this.storage.exists(id, 'tar.gz') ? 'tar.gz' : 'tar';
   }
   private async resumeCapture(row:CaptureRow,success:boolean) {
     const plan=this.plan(row);await this.removeHelper(row.id,row.service_id,'capture',row.source_volume);
@@ -144,7 +150,7 @@ export class VolumeBackupRuntime {
     else if(!isDeepStrictEqual(current.Spec,plan.previousSpec))throw new Error('The application changed before replica recovery.');
     await this.ready(row.service_id,plan.previousSpec);
     this.setCapture(row.id,success?'completed':'failed',success?null:'Volume backup was interrupted or could not be verified. Application replicas were restored.');
-    if(!success){this.storage.remove(row.id,'tar');this.storage.remove(row.id,'partial');}
+    if(!success){this.storage.remove(row.id,'tar.gz');this.storage.remove(row.id,'tar');this.storage.remove(row.id,'partial');}
   }
   async capture(input:{serviceId:string;operationId:string;mountTarget:string}) {
     const value=requestSchema.extend({mountTarget:target}).parse(input);
@@ -165,8 +171,13 @@ export class VolumeBackupRuntime {
       this.db.prepare("INSERT INTO volume_backup_operations(id,service_id,mount_target,mount_name,source_volume,phase,sealed_plan,created_at,updated_at) VALUES(?,?,?,?,?,'stopping',?,?,?)").run(value.operationId,value.serviceId,value.mountTarget,mountName,volume,this.vault.seal(JSON.stringify(plan)),now,now);
       try {
         await this.update(value.serviceId,spec,stopped,service.ID!);await this.stopped(value.serviceId,volume);this.setCapture(value.operationId,'capturing');
-        const result=await this.helper(value.operationId,value.serviceId,volume,image,'capture',stream=>this.storage.capture(value.operationId,'tar',stream,undefined));
-        const manifest=await inspectVolumeArchive(this.storage.read(value.operationId,'tar',result.size,result.sha256));
+        const result=await this.helper(value.operationId,value.serviceId,volume,image,'capture',stream=>{
+          const gzip=createGzip({level:6});
+          stream.on('error',err=>gzip.destroy(err));
+          stream.pipe(gzip);
+          return this.storage.capture(value.operationId,'tar.gz',gzip,undefined);
+        });
+        const manifest=await inspectVolumeArchive(this.storage.read(value.operationId,'tar.gz',result.size,result.sha256));
         this.db.prepare("UPDATE volume_backup_operations SET phase='resuming',sealed_manifest=?,size=?,sha256=?,updated_at=? WHERE id=?").run(this.vault.seal(JSON.stringify(manifest)),result.size,result.sha256,stamp(),value.operationId);
         await this.resumeCapture(this.captureRow(value.operationId)!,true);return {size:result.size,sha256:result.sha256,phase:'completed' as const};
       } catch(error) {
@@ -179,7 +190,7 @@ export class VolumeBackupRuntime {
   private async recoverCapture(row:CaptureRow) {
     let success=false;
     if(row.phase==='resuming'&&row.size&&row.sha256&&row.sealed_manifest) {
-      try{const manifest=await inspectVolumeArchive(this.storage.read(row.id,'tar',row.size,row.sha256));success=volumeManifestsMatch(JSON.parse(this.vault.open(row.sealed_manifest)),manifest);}catch{/* Fail the archive while preserving the original volume. */}
+      try{const ext=this.archiveExtension(row.id);const manifest=await inspectVolumeArchive(this.storage.read(row.id,ext,row.size,row.sha256));success=volumeManifestsMatch(JSON.parse(this.vault.open(row.sealed_manifest)),manifest);}catch{/* Fail the archive while preserving the original volume. */}
     }
     try{await this.resumeCapture(row,success);}catch{this.setCapture(row.id,'needs_review','Application replica recovery must be completed before further service changes.');throw new Error('Volume backup recovery requires review.');}
   }
@@ -200,7 +211,8 @@ export class VolumeBackupRuntime {
       if(this.hasUnresolved(value.serviceId,value.operationId))throw new Error('Another volume operation requires recovery.');
       const backup=this.captureRow(value.backupId);
       if(!backup||backup.service_id!==value.serviceId||backup.phase!=='completed'||!backup.size||!backup.sha256||!backup.sealed_manifest)throw new Error('A completed owned volume backup is required.');
-      const manifest=await inspectVolumeArchive(this.storage.read(backup.id,'tar',backup.size,backup.sha256));
+      const backupExt=this.archiveExtension(backup.id);
+      const manifest=await inspectVolumeArchive(this.storage.read(backup.id,backupExt,backup.size,backup.sha256));
       if(!volumeManifestsMatch(JSON.parse(this.vault.open(backup.sealed_manifest)),manifest))throw new Error('The volume backup manifest changed.');
       if(!row) {
         const source=await this.source(value.serviceId,backup.mount_target),image=await this.helperImage(),stopped=clone(source.spec);stopped.Mode={Replicated:{Replicas:0}};
@@ -215,7 +227,15 @@ export class VolumeBackupRuntime {
         await this.docker.createVolume({Name:row.candidate_volume,Driver:'local',Labels:{'panel.owner':owner,'panel.service':row.service_id,'panel.volume.restore.operation':row.id,'panel.volume.restore.purpose':'candidate'}});
         await this.ownedVolume(row.candidate_volume,row.service_id,row.id);
         const plan=this.plan(row);
-        await this.helper(row.id,row.service_id,row.candidate_volume,plan.helperImage,'extract',async stream=>{stream.resume();},this.storage.read(backup.id,'tar',backup.size,backup.sha256));
+        await this.helper(
+          row.id,
+          row.service_id,
+          row.candidate_volume,
+          plan.helperImage,
+          'extract',
+          async stream=>{stream.resume();},
+          () => openVolumeTarStream(this.storage.read(backup.id,backupExt,backup.size!,backup.sha256!)),
+        );
         const verified=await this.helper(row.id,row.service_id,row.candidate_volume,plan.helperImage,'verify',inspectVolumeArchive);
         if(!volumeManifestsMatch(manifest,verified))throw new Error('The restored file content or metadata did not match the backup.');
         const current=await this.docker.getService(`panel-app-${row.service_id}`).inspect();

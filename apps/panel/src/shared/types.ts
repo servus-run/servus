@@ -13,16 +13,17 @@ export interface Project { id: string; name: string; description: string; create
 export type ServiceKind = 'app' | 'postgres' | 'redis' | 'mariadb' | 'mysql' | 'mongodb';
 export interface GitCredential { username: string; token?: string; secretRef?: string }
 export type {RegistryCredential,GitSshCredential} from './source-credentials.js';
-export interface DeploymentOptions { forceRebuild?: boolean }
+export interface DeploymentOptions { forceRebuild?: boolean; commitSha?: string }
 export interface BuildResourceConfig { cpuQuotaPercent?: number; memoryMb?: number; timeoutSeconds?: number }
 export type SourceBuilder = 'dockerfile' | 'auto' | 'railpack' | 'nixpacks' | 'buildpacks';
 export type SourceConfig =
   | { type: 'image' }
-  | { type: 'git'; repository: string; branch: string; context: string; dockerfile: string; builder?: SourceBuilder; envFile?: string; buildResources?: BuildResourceConfig; credential?: GitCredential; sharedGithub?: boolean; ssh?: import('./source-credentials.js').GitSshCredential }
+  | { type: 'git'; repository: string; branch: string; context: string; dockerfile: string; builder?: SourceBuilder; envFile?: string; buildResources?: BuildResourceConfig; credential?: GitCredential; sharedGithub?: boolean; githubCommitStatus?: boolean; ssh?: import('./source-credentials.js').GitSshCredential }
   | { type: 'dockerfile'; dockerfileContent: string; envFile?: string; buildResources?: BuildResourceConfig }
   | { type: 'upload'; uploadId: string; filename?: string; sha256?: string; context?: string; dockerfile?: string; builder?: SourceBuilder; envFile?: string; buildResources?: BuildResourceConfig };
 export interface EnvironmentVariable { name: string; value?: string; secret?: boolean; secretRef?: string }
 export interface DomainBasicAuth { users: string[] }
+export interface DomainDigestAuth { users: string[]; realm?: string }
 export interface DomainTrustedProxies { depth?: number; excludedIps?: string[] }
 export interface DomainConfig {
   hostname: string;
@@ -35,11 +36,13 @@ export interface DomainConfig {
   ipAllowList?: string[];
   trustedProxies?: DomainTrustedProxies;
   basicAuth?: DomainBasicAuth;
+  digestAuth?: DomainDigestAuth;
   redirectTarget?: string;
   redirectPermanent?: boolean;
 }
 export interface MountConfig { type: 'volume' | 'file' | 'bind'; name: string; target: string; readOnly?: boolean; content?: string; source?: string }
-export interface ResourceConfig { cpu: number; memoryMb: number }
+export interface ResourceConfig { cpu?: number; memoryMb?: number }
+export type RestartPolicy = 'always' | 'on-failure' | 'none';
 export interface ServicePortConfig { publishedPort: number; targetPort: number; protocol?: 'tcp' | 'udp' }
 export interface ServiceHealthcheckConfig { command: string[]; intervalSeconds?: number; timeoutSeconds?: number; retries?: number; startPeriodSeconds?: number }
 export interface DeploymentStrategyConfig { order?: 'start-first' | 'stop-first'; parallelism?: number; failureAction?: 'rollback' | 'pause' | 'continue'; monitorSeconds?: number }
@@ -53,6 +56,7 @@ export interface ServiceConfiguration {
   endpointMode?: 'vip' | 'dnsrr';
   healthcheck?: ServiceHealthcheckConfig;
   deploymentStrategy?: DeploymentStrategyConfig;
+  restartPolicy?: RestartPolicy;
   notes?: string;
 }
 export interface Service extends ServiceConfiguration {

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MoreHorizontal } from 'lucide-react';
 import type { Action, DomainConfig, Service } from '../shared/types.js';
 import { api, errorMessage } from './api.js';
 import { applicationUrl } from './application-url.js';
+import { FeatureModal } from './feature-ui.js';
 
 type Operation = 'start' | 'stop' | 'restart';
 const pending = (action:Action) => action.status === 'queued' || action.status === 'running';
@@ -11,7 +12,7 @@ const pending = (action:Action) => action.status === 'queued' || action.status =
 /** A per-service action menu; the lightweight details fallback works without Popover. */
 export function DashboardActions({service,canWrite,ingressPort}:{service:Service;canWrite:boolean;ingressPort:number}) {
   const client=useQueryClient(),trigger=useRef<HTMLButtonElement>(null),menu=useRef<HTMLDivElement>(null),enterOnOpen=useRef(false);
-  const [open,setOpen]=useState(false),[notice,setNotice]=useState(''),[watch,setWatch]=useState(false);
+  const [open,setOpen]=useState(false),[notice,setNotice]=useState(''),[watch,setWatch]=useState(false),[confirmStop,setConfirmStop]=useState(false);
   const popoverSupported=typeof HTMLElement!=='undefined' && 'popover' in HTMLElement.prototype;
   const invokerSupported=typeof HTMLButtonElement!=='undefined' && 'commandForElement' in HTMLButtonElement.prototype;
   const focusgroupSupported=typeof HTMLElement!=='undefined' && 'focusGroup' in HTMLElement.prototype;
@@ -19,16 +20,19 @@ export function DashboardActions({service,canWrite,ingressPort}:{service:Service
   const status=useQuery({queryKey:['service-actions',service.id],queryFn:()=>api<Action[]>(`/services/${service.id}/actions`),enabled:open||watch,
     refetchInterval:query=>(watch||open) && query.state.data?.some(pending) ? 1500 : false,staleTime:0});
   const changes=useQuery({queryKey:['configuration-changes',service.id,service.revision,service.deployedRevision],
-    queryFn:()=>api<{status:'not_deployed'|'unavailable'|'available';deployedPrimaryDomain?:DomainConfig|null}>(`/services/${service.id}/configuration-changes`),
-    enabled:open && service.deployedRevision!==null && service.revision!==service.deployedRevision});
+    queryFn:()=>api<{status:'not_deployed'|'unavailable'|'available';deployedPrimaryDomain?:DomainConfig|null;deployedDomains?:DomainConfig[]}>(`/services/${service.id}/configuration-changes`),
+    enabled:open && service.deployedRevision!==null && service.revision!==service.deployedRevision,
+    placeholderData:keepPreviousData});
   const action=useMutation({mutationFn:(operation:Operation)=>api<Action>(`/services/${service.id}/${operation}`,{method:'POST',body:{},idempotent:true}),
     onSuccess:(result,operation)=>{client.setQueryData<Action[]>(['service-actions',service.id],old=>[result,...(old??[]).filter(item=>item.id!==result.id)]);setWatch(true);setNotice(`${operation[0]!.toUpperCase()+operation.slice(1)} queued.`);void client.invalidateQueries({queryKey:['services',service.projectId]});},
     onError:error=>setNotice(errorMessage(error))});
   const busy=action.isPending || status.isPending || status.isFetching || status.isError || !!status.data?.some(pending) || service.state==='deploying' || service.state==='pending';
   const domains=service.domains??[{hostname:service.hostname,port:service.port,primary:true}];
+  const savedPrimary=domains.find(item=>item.primary)??domains[0]??null;
+  const savedAlreadyDeployed=Boolean(savedPrimary && changes.data?.status==='available' && changes.data.deployedDomains?.some(d=>d.hostname===savedPrimary.hostname && (d.pathPrefix??'/')===(savedPrimary.pathPrefix??'/')));
   const primary=service.deployedRevision===null ? null : service.revision!==service.deployedRevision
-    ? changes.data?.status==='available' ? changes.data.deployedPrimaryDomain : null
-    : domains.find(item=>item.primary)??domains[0];
+    ? savedAlreadyDeployed ? savedPrimary : (changes.data?.status==='available' ? changes.data.deployedPrimaryDomain : savedPrimary)
+    : savedPrimary;
   const appUrl=service.kind && service.kind!=='app' ? null : applicationUrl(primary,ingressPort);
   const items=()=>Array.from(menu.current?.querySelectorAll<HTMLElement>('a[href],button:not(:disabled)')??[]);
   const position=()=>{
@@ -81,9 +85,16 @@ export function DashboardActions({service,canWrite,ingressPort}:{service:Service
         <a {...itemRole} href={`/services/${service.id}?tab=deployments`} onClick={()=>close()}>Deployments</a>
         {service.lastError ? <a {...itemRole} href={`/services/${service.id}?tab=deployments`} onClick={()=>close()}>Error details</a> : null}
         {canWrite ? <><hr />{service.state==='stopped' ? <button {...itemRole} type="button" disabled={busy||service.deployedRevision===null} onClick={()=>activate('start')}>Start</button> : <button {...itemRole} type="button" disabled={busy||service.deployedRevision===null} onClick={()=>activate('restart')}>Restart</button>}
-          {service.state==='running' ? <button {...itemRole} type="button" disabled={busy} onClick={()=>activate('stop')}>Stop</button> : null}</> : null}
+          {service.state==='running' ? <button {...itemRole} type="button" disabled={busy} onClick={()=>{close(false);setConfirmStop(true);}}>Stop</button> : null}</> : null}
         {canWrite && status.isError ? <p>Could not check active operations. <button type="button" onClick={()=>void status.refetch()}>Try again</button></p> : null}
       </div>
     </div>
-  </div><p className="dashboard-action-notice" role="status">{notice}</p></>;
+  </div>
+  {confirmStop ? <FeatureModal title={`Stop ${service.name}?`} description="Stopping this service will take it offline until you start it again." onClose={()=>setConfirmStop(false)} dismissible={!action.isPending}>
+    <div className="sv-confirm-actions">
+      <button type="button" className="button" autoFocus disabled={action.isPending} onClick={()=>setConfirmStop(false)}>Cancel</button>
+      <button type="button" className="button button-danger" disabled={action.isPending} onClick={()=>{setConfirmStop(false);activate('stop');}}>Stop service</button>
+    </div>
+  </FeatureModal> : null}
+  <p className="dashboard-action-notice" role="status">{notice}</p></>;
 }

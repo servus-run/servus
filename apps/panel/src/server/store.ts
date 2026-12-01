@@ -435,7 +435,13 @@ export class Store {
           this.db.prepare('UPDATE services SET config=? WHERE id=?').run(JSON.stringify(config),serviceId);
         }
       }
-      if(deploymentOptions?.forceRebuild)snapshot={...snapshot,deploymentOptions:{forceRebuild:true}};
+      const nextDeploymentOptions = {
+        ...(deploymentOptions?.forceRebuild ? { forceRebuild: true } : {}),
+        ...(deploymentOptions?.commitSha ? { commitSha: deploymentOptions.commitSha } : {}),
+      };
+      if (Object.keys(nextDeploymentOptions).length > 0) {
+        snapshot = { ...snapshot, deploymentOptions: nextDeploymentOptions };
+      }
       this.db.prepare('INSERT INTO jobs (id,action_id,service_id,snapshot,status,created_at) VALUES (?,?,?,?,?,?)').run(snowflakeId(),action.id,serviceId,JSON.stringify(snapshot),'queued',now());
       this.db.prepare('INSERT INTO idempotency VALUES (?,?,?,?)').run(actorId,key,requestHash,action.id);
       this.appendEvent(action.id,'info',`${type[0]!.toUpperCase()}${type.slice(1)} queued for configuration revision ${service.revision}`);
@@ -654,7 +660,7 @@ export class Store {
       projects,
     };
   }
-  configurationChanges(serviceId:string): {status:'not_deployed'|'unavailable'|'available';sections:string[];deployedPrimaryDomain?:DomainConfig|null} {
+  configurationChanges(serviceId:string): {status:'not_deployed'|'unavailable'|'available';sections:string[];deployedPrimaryDomain?:DomainConfig|null;deployedDomains?:DomainConfig[]} {
     const service=this.getService(serviceId);
     if(!service)throw new AppError('NOT_FOUND','Service not found',404);
     if(service.deployedRevision===null)return {status:'not_deployed',sections:[]};
@@ -665,12 +671,12 @@ export class Store {
       ['Source',value=>({image:value.image,source:value.source})],
       ['Domains',value=>({hostname:value.hostname,port:value.port,domains:value.domains})],
       ['Environment',value=>value.environment??[]],['Storage',value=>value.mounts??[]],
-      ['Resources',value=>({resources:value.resources,replicas:value.replicas})],['Database',value=>value.database],
+      ['Resources',value=>({resources:value.resources,replicas:value.replicas,restartPolicy:value.restartPolicy??'always'})],['Database',value=>value.database],
       ['External database access',value=>normalizedDatabaseAccess(value.databaseAccess)],
     ];
     const domains=deployed.domains??[{hostname:deployed.hostname,port:deployed.port,primary:true}];
     const deployedPrimaryDomain=domains.find(domain=>domain.primary)??domains[0]??null;
-    return {status:'available',sections:sections.filter(([,select])=>!isDeepStrictEqual(select(service),select(deployed))).map(([label])=>label),deployedPrimaryDomain};
+    return {status:'available',sections:sections.filter(([,select])=>!isDeepStrictEqual(select(service),select(deployed))).map(([label])=>label),deployedPrimaryDomain,deployedDomains:domains};
   }
   getEvents(actionId: string): ActionEvent[] { return this.db.prepare('SELECT id,action_id AS actionId,sequence,level,message,created_at AS createdAt FROM action_events WHERE action_id=? ORDER BY sequence DESC LIMIT 500').all(actionId).reverse() as ActionEvent[]; }
   appendEvent(actionId: string, level: ActionEvent['level'], message: string) {

@@ -65,7 +65,13 @@ export function registerBackupProviders(app: FastifyInstance, options: BackupOpt
   };
 
   app.get('/api/v1/backup-storage', async (req) => {
-    authenticate(req);
+    const auth = authenticate(req);
+    if (auth.user.role !== 'admin') {
+      const writable = options.store.db.prepare(
+        "SELECT 1 FROM memberships m JOIN projects p ON p.id = m.project_id WHERE m.user_id=? AND m.role='editor' AND p.deleted_at IS NULL LIMIT 1",
+      ).get(auth.user.id);
+      if (!writable) return { profiles: [] };
+    }
     return {
       profiles: (options.store.db.prepare('SELECT * FROM backup_storage_profiles WHERE active=1 ORDER BY name,id').all() as ProfileRow[]).map((row) => publicProfile(options.store, row)),
     };

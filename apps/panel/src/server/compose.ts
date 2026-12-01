@@ -11,7 +11,7 @@ import { AgentRequestError, type agentRequest } from '../agent/client.js';
 import type { MaintenanceGate } from './maintenance.js';
 import { canonicalDnsName } from '../agent/acme/dns01.js';
 
-interface Options { store: Store; session: (request: FastifyRequest, mutation?:boolean) => { user: User }; projectAccess: (user: User, projectId: string, write?: boolean) => unknown; agentRequest: typeof agentRequest; agentConnection?: { socketPath: string; token: string }; maintenance?: MaintenanceGate }
+interface Options { store: Store; session: (request: FastifyRequest, mutation?:boolean) => { user: User }; projectAccess: (user: User, projectId: string, write?: boolean) => unknown; agentRequest: typeof agentRequest; agentConnection?: { socketPath: string; token: string }; maintenance?: MaintenanceGate; onDeployFailed?: (event: { projectId: string; serviceId: string; serviceName: string; actionId: string; error: string }) => Promise<void> | void }
 interface Row { id: string; project_id: string; name: string; revision: number; deployed_revision: number | null; state: ComposeWorkload['state']; configuration: string; created_at: string; updated_at: string; last_error: string | null; deleted_at: string | null }
 interface ActionRow { id:string;workload_id:string;project_id:string;type:ComposeOperationType;status:ComposeAction['status'];revision:number;snapshot:string;request_hash:string;error:string|null;logs:string;created_at:string;updated_at:string }
 const now = () => new Date().toISOString();
@@ -29,7 +29,9 @@ export function registerCompose(app: FastifyInstance, options: Options) {
   const { store } = options, db = store.db, workerId = randomUUID();
   let running = false, closing = false, active: Promise<void> | undefined;
   const config = (row:Row) => composeConfigSchema.parse(JSON.parse(store.vault.open(row.configuration)));
-  const workload = (row:Row):ComposeWorkload => ({id:row.id,projectId:row.project_id,name:row.name,revision:row.revision,deployedRevision:row.deployed_revision,state:row.state,sourceType:config(row).source.type,domains:config(row).domains,createdAt:row.created_at,updatedAt:row.updated_at,lastError:row.last_error});
+  const publicDomains = (domains: ComposeConfiguration['domains']) =>
+    domains.map(({ basicAuth: _basicAuth, digestAuth: _digestAuth, ...rest }) => rest);
+  const workload = (row:Row):ComposeWorkload => ({id:row.id,projectId:row.project_id,name:row.name,revision:row.revision,deployedRevision:row.deployed_revision,state:row.state,sourceType:config(row).source.type,domains:publicDomains(config(row).domains),createdAt:row.created_at,updatedAt:row.updated_at,lastError:row.last_error});
   const action = (row:ActionRow):ComposeAction => ({id:row.id,workloadId:row.workload_id,projectId:row.project_id,type:row.type,status:row.status,revision:row.revision,error:row.error,logs:row.logs,createdAt:row.created_at,updatedAt:row.updated_at});
   const get = (id:string,request:FastifyRequest,write=false,includeDeleted=false) => {
     const user = options.session(request,!['GET','HEAD','OPTIONS'].includes(request.method)).user;
@@ -95,7 +97,16 @@ export function registerCompose(app: FastifyInstance, options: Options) {
     }
     return withSecrets;
   };
-  const validate = (configuration:ComposeConfiguration) => {
+  const approvePrivilegedCompose = (user: User, configuration: ComposeConfiguration) => {
+    if (configuration.source.type === 'git' && configuration.source.sharedGithub && user.role !== 'admin') {
+      throw new AppError('FORBIDDEN', 'Only administrators can configure the shared GitHub connection', 403);
+    }
+    if (configuration.sshForwarding && user.role !== 'admin') {
+      throw new AppError('FORBIDDEN', 'Only administrators can enable BuildKit SSH forwarding', 403);
+    }
+  };
+  const validate = (configuration:ComposeConfiguration, user?: User) => {
+    if (user) approvePrivilegedCompose(user, configuration);
     for(const domain of configuration.domains.filter(item=>item.https)) {
       try{if(canonicalDnsName(domain.hostname)!==domain.hostname||domain.hostname.endsWith('.localhost'))throw new Error();}
       catch{throw new AppError('INVALID_HTTPS_DOMAIN','Compose HTTPS requires a canonical public hostname',400);}
@@ -103,7 +114,13 @@ export function registerCompose(app: FastifyInstance, options: Options) {
     if (new Set(configuration.domains.map(item=>item.hostname)).size !== configuration.domains.length) throw new AppError('DUPLICATE_DOMAIN','Compose domains must be unique',400);
     if (configuration.source.type === 'inline') {
       let definition;
-      try { definition = parseComposeDefinition(configuration.source.yaml, 'inline', { allowSsh: Boolean(configuration.sshForwarding) }); } catch(error) { throw new AppError('INVALID_COMPOSE',error instanceof Error?error.message:'Invalid Compose source',400); }
+      const allowPublishedPorts = !user || user.role === 'admin';
+      try { definition = parseComposeDefinition(configuration.source.yaml, 'inline', { allowSsh: Boolean(configuration.sshForwarding), allowPublishedPorts }); }
+      catch(error) {
+        const message = error instanceof Error ? error.message : 'Invalid Compose source';
+        if (message.includes('Only administrators can publish host ports')) throw new AppError('FORBIDDEN', message, 403);
+        throw new AppError('INVALID_COMPOSE', message, 400);
+      }
       for (const domain of configuration.domains) if (!Object.hasOwn(definition.services,domain.service)) throw new AppError('INVALID_COMPOSE','Domain target must name a Compose service',400);
     }
   };
@@ -134,7 +151,9 @@ export function registerCompose(app: FastifyInstance, options: Options) {
       heartbeat=setInterval(()=>{db.prepare("UPDATE compose_actions SET lease_until=? WHERE id=? AND worker_id=? AND status='running' AND lease_until>?").run(new Date(Date.now()+60_000).toISOString(),row.id,workerId,now());},15_000);
       const snapshot=readSnapshot(JSON.parse(store.vault.open(row.snapshot))),configuration=snapshot.configuration;
       try {
-        const result=await options.agentRequest<ComposeApplyResult>('/compose/apply',{operationId:row.id,workloadId:row.workload_id,projectId:row.project_id,revision:row.revision,type:row.type,configuration,...('certificateRetry' in snapshot?{certificateRetry:snapshot.certificateRetry}:{})},{...options.agentConnection,timeoutMs:300_000});
+        const actionActor = db.prepare('SELECT role FROM users WHERE id=?').get((db.prepare('SELECT actor_id FROM compose_actions WHERE id=?').get(row.id) as { actor_id: string } | undefined)?.actor_id ?? '') as { role: string } | undefined;
+        const allowPublishedPorts = actionActor ? actionActor.role === 'admin' : false;
+        const result=await options.agentRequest<ComposeApplyResult>('/compose/apply',{operationId:row.id,workloadId:row.workload_id,projectId:row.project_id,revision:row.revision,type:row.type,configuration,allowPublishedPorts,...('certificateRetry' in snapshot?{certificateRetry:snapshot.certificateRetry}:{})},{...options.agentConnection,timeoutMs:300_000});
         const parsed=z.object({state:z.enum(['running','stopped','deleted']),revision:z.number().int().positive(),logs:z.string().max(32000)}).strict().parse(result);
         db.transaction(()=>{
           if(!db.prepare("SELECT 1 FROM compose_actions WHERE id=? AND worker_id=? AND status='running' AND lease_until>?").get(row.id,workerId,now()))return;
@@ -151,7 +170,11 @@ export function registerCompose(app: FastifyInstance, options: Options) {
         if(uncertain)db.prepare("UPDATE compose_actions SET lease_until=?,worker_id=NULL WHERE id=? AND worker_id=? AND status='running' AND lease_until>?").run(new Date(Date.now()+5000).toISOString(),row.id,workerId,now());
         else {
           const message=store.vault.redact(error instanceof Error?error.message:'Compose operation failed').slice(0,4000);
-          db.transaction(()=>{const changed=db.prepare("UPDATE compose_actions SET status='failed',error=?,updated_at=?,lease_until=NULL WHERE id=? AND worker_id=? AND status='running' AND lease_until>?").run(message,now(),row.id,workerId,now());if(changed.changes===1)db.prepare("UPDATE compose_workloads SET state='failed',last_error=?,updated_at=? WHERE id=?").run(message,now(),row.workload_id);}).immediate();
+          let notifiedName: string | null = null;
+          db.transaction(()=>{const changed=db.prepare("UPDATE compose_actions SET status='failed',error=?,updated_at=?,lease_until=NULL WHERE id=? AND worker_id=? AND status='running' AND lease_until>?").run(message,now(),row.id,workerId,now());if(changed.changes===1){db.prepare("UPDATE compose_workloads SET state='failed',last_error=?,updated_at=? WHERE id=?").run(message,now(),row.workload_id);if(row.type==='deploy'){const wl=db.prepare('SELECT name FROM compose_workloads WHERE id=?').get(row.workload_id) as {name:string}|undefined;notifiedName=wl?.name??row.workload_id;}}}).immediate();
+          if (notifiedName && options.onDeployFailed) {
+            void Promise.resolve(options.onDeployFailed({ projectId: row.project_id, serviceId: row.workload_id, serviceName: notifiedName, actionId: row.id, error: message })).catch(() => {});
+          }
         }
       }
     } finally {if(heartbeat)clearInterval(heartbeat);running=false;release?.();}
@@ -162,7 +185,7 @@ export function registerCompose(app: FastifyInstance, options: Options) {
 
   const createWorkload=(input:ComposeCreateInput)=>{
     const projectId=entityIdSchema.parse(input.projectId),user=input.user,name=composeName.parse(input.name),rawConfig=composeConfigSchema.parse(input.configuration),key=z.string().min(1).max(128).parse(input.key);
-    options.projectAccess(user,projectId,true);validate(rawConfig);
+    options.projectAccess(user,projectId,true);validate(rawConfig,user);
     const configuration=resolveGitCredentials(rawConfig);
     const creationHash=input.requestHash?z.string().regex(/^[a-f0-9]{64}$/).parse(input.requestHash):createHash('sha256').update(JSON.stringify({projectId,name,configuration:redactConfig(configuration)})).digest('hex');
     const result=db.transaction(()=>{
@@ -208,7 +231,7 @@ export function registerCompose(app: FastifyInstance, options: Options) {
     const queued=enqueue(row,'deploy',user,key,hash,{snapshot,revision:deployed.revision});wake();return reply.code(202).send(queued);
   });
   app.patch<{Params:{id:string}}>('/api/v1/compose/:id',async request=>{
-    const{row}=get(request.params.id,request,true),input=composeConfigSchema.extend({expectedRevision:z.number().int().positive()}).strict().parse(request.body),{expectedRevision,...rawConfiguration}=input;validate(rawConfiguration);
+    const{row,user}=get(request.params.id,request,true),input=composeConfigSchema.extend({expectedRevision:z.number().int().positive()}).strict().parse(request.body),{expectedRevision,...rawConfiguration}=input;validate(rawConfiguration,user);
     return db.transaction(()=>{
       const latest=db.prepare('SELECT * FROM compose_workloads WHERE id=?').get(row.id) as Row;
       if(latest.revision!==expectedRevision)throw new AppError('REVISION_CONFLICT','Configuration changed. Reload before saving.',409);

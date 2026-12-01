@@ -42,13 +42,24 @@ import { configureHostDomain } from './host-domain.js';
 import { inspectHostCertificate } from './host-certificate.js';
 import { hostCertificateSchema } from '../shared/host-domain.js';
 import { databaseAccessSchema } from '../shared/database-access.js';
+import {
+  digestAuthEntrySchema,
+  digestRealmSchema,
+  hostnameSchema,
+  htpasswdEntrySchema,
+  ipAllowEntrySchema,
+  pathPrefixSchema,
+  redirectTargetSchema,
+  trustedProxiesSchema,
+} from '../shared/route-validation.js';
 import { entityIdSchema } from '../shared/snowflake.js';
+import { readAllProjectSecrets } from '../server/workspace-extras.js';
 import { registerHostAdminAgent } from './host-admin.js';
 import { registerDbAdminToolsAgent } from './db-admin-tools.js';
 import { registerPostgresMigrationAgent } from './postgres-migration.js';
 import { registerSecurityScannerAgent } from './security-scanner.js';
 
-const hostname = z.string().max(253).regex(/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/);
+const hostname = hostnameSchema;
 const input = z.object({
   operationId: entityIdSchema,
   type: z.enum(['deploy', 'start', 'stop', 'restart', 'destroy']),
@@ -62,25 +73,26 @@ const input = z.object({
     kind: z.enum(['app','postgres','redis','mariadb','mysql','mongodb']).optional(),
     source: z.discriminatedUnion('type', [
       z.object({type:z.literal('image')}),
-      z.object({type:z.literal('git'),repository:z.string().url(),branch:z.string().min(1).max(128),context:z.string().max(256),dockerfile:z.string().max(256),builder:z.enum(['dockerfile','auto','railpack','nixpacks','buildpacks']).optional(),envFile:z.string().max(255).optional(),buildResources:z.object({cpuQuotaPercent:z.number().int().min(10).max(1600).optional(),memoryMb:z.number().int().min(128).max(65536).optional(),timeoutSeconds:z.number().int().min(30).max(1800).optional()}).strict().optional(),credential:z.object({username:z.string().min(1).max(256),secretRef:z.string().uuid()}).strict().optional(),ssh:z.object({knownHosts:z.string().min(1).max(16384),secretRef:z.string().uuid(),publicKey:z.string().max(1000)}).strict().optional()}),
+      z.object({type:z.literal('git'),repository:z.string().url(),branch:z.string().min(1).max(128),context:z.string().max(256),dockerfile:z.string().max(256),builder:z.enum(['dockerfile','auto','railpack','nixpacks','buildpacks']).optional(),envFile:z.string().max(255).optional(),buildResources:z.object({cpuQuotaPercent:z.number().int().min(10).max(1600).optional(),memoryMb:z.number().int().min(128).max(65536).optional(),timeoutSeconds:z.number().int().min(30).max(1800).optional()}).strict().optional(),githubCommitStatus:z.boolean().optional(),credential:z.object({username:z.string().min(1).max(256),secretRef:z.string().uuid()}).strict().optional(),ssh:z.object({knownHosts:z.string().min(1).max(16384),secretRef:z.string().uuid(),publicKey:z.string().max(1000)}).strict().optional()}),
       z.object({type:z.literal('dockerfile'),dockerfileContent:z.string().min(4).max(65536),envFile:z.string().max(255).optional(),buildResources:z.object({cpuQuotaPercent:z.number().int().min(10).max(1600).optional(),memoryMb:z.number().int().min(128).max(65536).optional(),timeoutSeconds:z.number().int().min(30).max(1800).optional()}).strict().optional()}),
       z.object({type:z.literal('upload'),uploadId:entityIdSchema,filename:z.string().max(255).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),context:z.string().max(256).optional(),dockerfile:z.string().max(256).optional(),builder:z.enum(['dockerfile','auto','railpack','nixpacks','buildpacks']).optional(),envFile:z.string().max(255).optional(),buildResources:z.object({cpuQuotaPercent:z.number().int().min(10).max(1600).optional(),memoryMb:z.number().int().min(128).max(65536).optional(),timeoutSeconds:z.number().int().min(30).max(1800).optional()}).strict().optional()}),
     ]).optional(),
     registry:z.object({server:z.string().min(1).max(253),username:z.string().min(1).max(256),secretRef:z.string().uuid()}).strict().nullable().optional(),
     environment: z.array(z.object({name:z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(128),value:z.string().max(32768).optional(),secret:z.boolean().optional(),secretRef:z.string().uuid().optional()}).refine(value=>!value.secret||Boolean(value.secretRef)&&value.value===undefined)).max(100).optional(),
-    domains: z.array(z.object({hostname,port:z.number().int().min(1).max(65535),primary:z.boolean().optional(),https:z.boolean().optional(),redirectHttps:z.boolean().optional(),pathPrefix:z.string().min(1).max(128).optional(),stripPrefix:z.boolean().optional(),ipAllowList:z.array(z.string().min(3).max(64)).min(1).max(32).optional(),trustedProxies:z.object({depth:z.number().int().min(1).max(10).optional(),excludedIps:z.array(z.string().min(3).max(64)).min(1).max(32).optional()}).strict().optional(),basicAuth:z.object({users:z.array(z.string().min(10).max(200)).min(1).max(20)}).strict().optional(),redirectTarget:z.string().url().max(500).optional(),redirectPermanent:z.boolean().optional()})).max(20).optional(),
+    domains: z.array(z.object({hostname,port:z.number().int().min(1).max(65535),primary:z.boolean().optional(),https:z.boolean().optional(),redirectHttps:z.boolean().optional(),pathPrefix:pathPrefixSchema.optional(),stripPrefix:z.boolean().optional(),ipAllowList:z.array(ipAllowEntrySchema).min(1).max(32).optional(),trustedProxies:trustedProxiesSchema.optional(),basicAuth:z.object({users:z.array(htpasswdEntrySchema).min(1).max(20)}).strict().optional(),digestAuth:z.object({users:z.array(digestAuthEntrySchema).min(1).max(20),realm:digestRealmSchema.optional()}).strict().optional(),redirectTarget:redirectTargetSchema.optional(),redirectPermanent:z.boolean().optional()})).max(20).optional(),
     mounts: z.array(z.object({type:z.enum(['volume','file','bind']),name:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/),target:z.string().startsWith('/').max(256),readOnly:z.boolean().optional(),content:z.string().max(32768).optional(),source:z.string().max(512).optional()})).max(20).optional(),
-    resources: z.object({cpu:z.number().min(0.1).max(64),memoryMb:z.number().int().min(32).max(131072)}).optional(),
+    resources: z.object({cpu:z.number().min(0.1).max(64).optional(),memoryMb:z.number().int().min(32).max(131072).optional()}).refine(v=>v.cpu!==undefined||v.memoryMb!==undefined).optional(),
     database: z.object({database:z.string().min(1).max(63),user:z.string().min(1).max(63),passwordSecretRef:z.string().uuid().optional()}).strict().optional(),
     databaseAccess: databaseAccessSchema.optional(),
     ports: z.array(z.object({ publishedPort: z.number().int().min(1024).max(65535), targetPort: z.number().int().min(1).max(65535), protocol: z.enum(['tcp', 'udp']).optional() }).strict()).max(10).optional(),
     endpointMode: z.enum(['vip', 'dnsrr']).optional(),
     healthcheck: z.object({ command: z.array(z.string().min(1).max(256)).min(1).max(16), intervalSeconds: z.number().int().min(5).max(300).optional(), timeoutSeconds: z.number().int().min(1).max(60).optional(), retries: z.number().int().min(1).max(20).optional(), startPeriodSeconds: z.number().int().min(0).max(300).optional() }).strict().optional(),
     deploymentStrategy: z.object({ order: z.enum(['start-first', 'stop-first']).optional(), parallelism: z.number().int().min(1).max(5).optional(), failureAction: z.enum(['rollback', 'pause', 'continue']).optional(), monitorSeconds: z.number().int().min(5).max(300).optional() }).strict().optional(),
+    restartPolicy: z.enum(['always', 'on-failure', 'none']).optional(),
     notes: z.string().max(4000).optional(),
     imageDigest:z.string().nullable().optional(),sourceCommit:z.string().nullable().optional(),deletedAt:z.string().nullable().optional(),
     rollbackImage:z.string().max(512).regex(/^(?:sha256:[a-f0-9]{64}|[a-zA-Z0-9][a-zA-Z0-9._/:@-]*@sha256:[a-f0-9]{64})$/).optional(),rollbackCommit:z.string().regex(/^[a-f0-9]{40,64}$/).optional(),
-    deploymentOptions:z.object({forceRebuild:z.boolean().optional()}).strict().optional(),
+    deploymentOptions:z.object({forceRebuild:z.boolean().optional(),commitSha:z.string().regex(/^[a-f0-9]{40,64}$/).optional()}).strict().optional(),
   }),
 });
 
@@ -94,6 +106,7 @@ type AgentRuntime = Pick<DockerRuntime, 'status' | 'inspectService' | 'apply'> &
 export async function createAgent(config = agentConfig(), runtime: AgentRuntime = new DockerRuntime(config.dockerSocket, config.ingressPort, config.ingressImage, config.dataDir), maintenance?: AgentMaintenanceGate) {
   const app = Fastify({ logger: false, bodyLimit: 512 * 1024 });
   const vault = new SecretVault(config.dataDir);
+  vault.addSecretProvider(() => readAllProjectSecrets(config.dataDir, vault));
   await app.register(websocket, { options: { maxPayload: 65536 } });
   const sealSpec = (spec: unknown) => vault.seal(JSON.stringify(spec));
   const openSpec = (value: string) => JSON.parse(value.startsWith('enc:v1:') ? vault.open(value) : value);
@@ -283,7 +296,7 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     if(!runtime.databaseNetwork)return reply.code(503).send({error:{code:'RUNTIME_UNAVAILABLE',message:'Database network inspection is unavailable'}});
     return runtime.databaseNetwork(id.data);
   });
-  const query = z.object({tail:z.coerce.number().int().min(1).max(500).default(100),since:z.string().datetime({offset:true}).optional()});
+  const query = z.object({tail:z.coerce.number().int().min(1).max(500).default(500),since:z.string().datetime({offset:true}).optional()});
   for (const operation of ['logs','containers','metrics'] as const) app.get<{Params:{id:string};Querystring:{tail?:string;since?:string}}>(`/services/:id/${operation}`, async (req,reply) => {
     if(!entityIdSchema.safeParse(req.params.id).success)return reply.code(400).send({error:{code:'INVALID_ID',message:'Invalid service identity.'}});
     if(operation==='logs') { const parsed=query.safeParse(req.query); if(!parsed.success)return reply.code(400).send({error:{code:'INVALID_QUERY',message:'Invalid log query.'}}); return runtime.logs!(req.params.id,parsed.data.tail,parsed.data.since); }

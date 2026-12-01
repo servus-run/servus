@@ -19,6 +19,12 @@ export interface ProjectScript {
   name: string;
   description: string;
   command: string;
+  cronExpression: string | null;
+  scheduleEnabled: boolean;
+  scheduleDescription: string | null;
+  lastRunAt: string | null;
+  lastExitCode: number | null;
+  lastOutput: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -34,4 +40,11 @@ export interface BuildConcurrencySettings {
   maxConcurrentBuilds: number;
   activeJobs?: number;
   updatedAt: string | null;
+}
+
+export type WorkspaceOrderScope = 'projects' | 'services';
+
+export interface WorkspaceOrdering {
+  projects: string[];
+  services: Record<string, string[]>;
 }

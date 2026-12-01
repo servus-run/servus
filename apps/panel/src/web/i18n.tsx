@@ -4,6 +4,12 @@ import { DEFAULT_BRANDING, type PlatformBrandingSettings, type SupportedLocale }
 import { api } from "./api.js";
 import { applyAccentToRoot, readStoredAccent } from "./theme.js";
 
+const SUPPORTED_LOCALES: readonly SupportedLocale[] = ["en", "pl", "zh-CN"];
+
+function isSupportedLocale(value: string | null | undefined): value is SupportedLocale {
+  return value === "en" || value === "pl" || value === "zh-CN";
+}
+
 const DICTIONARY: Record<SupportedLocale, Record<string, string>> = {
   en: {
     "nav.overview": "Overview",
@@ -11,8 +17,15 @@ const DICTIONARY: Record<SupportedLocale, Record<string, string>> = {
     "nav.monitor": "Monitor",
     "nav.security": "Security",
     "nav.projects": "Projects",
+    "nav.services": "Services",
     "nav.settings": "Settings",
     "nav.signOut": "Sign out",
+    "nav.quickSearch": "Quick Search",
+    "nav.language": "Language",
+    "nav.allProjects": "All projects",
+    "nav.workspace": "Workspace",
+    "nav.updates": "Updates",
+    "nav.updateAvailable": "Update available",
     "settings.branding": "Branding, language & status pages",
     "settings.hostAdmin": "Host administration",
     "settings.backups": "Backups",
@@ -24,10 +37,39 @@ const DICTIONARY: Record<SupportedLocale, Record<string, string>> = {
     "project.tab.migration": "Migration",
     "project.export": "Export project",
     "project.import": "Import project",
+    "service.tab.overview": "Overview",
+    "service.tab.source": "Source",
+    "service.tab.deployments": "Deployments",
+    "service.tab.security": "Security",
+    "service.tab.environment": "Environment",
+    "service.tab.domains": "Domains",
+    "service.tab.scripts": "Scripts",
+    "service.tab.storage": "Storage",
+    "service.tab.backups": "Backups",
+    "service.tab.resources": "Resources",
+    "service.tab.logs": "Logs",
+    "service.tab.console": "Console",
+    "monitor.title": "Monitor",
+    "monitor.services": "Services",
+    "monitor.events": "Docker Events",
+    "monitor.storage": "Storage",
+    "monitor.groupByProject": "Group by project",
+    "security.title": "Security",
+    "security.scanFleet": "Scan fleet",
+    "security.autoScan": "Auto-scan on deploy",
+    "security.filter.all": "All",
+    "security.filter.atRisk": "At risk",
+    "security.filter.clean": "Clean",
+    "security.filter.unscanned": "Unscanned",
+    "security.filter.eosl": "EOL OS",
     "modules.wordpress": "Managed WordPress",
     "modules.box": "Sandbox Box",
     "common.save": "Save",
     "common.cancel": "Cancel",
+    "common.refresh": "Refresh",
+    "common.reset": "Reset",
+    "common.delete": "Delete",
+    "common.close": "Close",
   },
   pl: {
     "nav.overview": "Przegląd",
@@ -35,8 +77,15 @@ const DICTIONARY: Record<SupportedLocale, Record<string, string>> = {
     "nav.monitor": "Monitor",
     "nav.security": "Bezpieczeństwo",
     "nav.projects": "Projekty",
+    "nav.services": "Usługi",
     "nav.settings": "Ustawienia",
     "nav.signOut": "Wyloguj",
+    "nav.quickSearch": "Szybkie szukanie",
+    "nav.language": "Język",
+    "nav.allProjects": "Wszystkie projekty",
+    "nav.workspace": "Przestrzeń robocza",
+    "nav.updates": "Aktualizacje",
+    "nav.updateAvailable": "Dostępna aktualizacja",
     "settings.branding": "Branding, język i strony błędów",
     "settings.hostAdmin": "Administracja hostem",
     "settings.backups": "Kopie zapasowe",
@@ -48,12 +97,103 @@ const DICTIONARY: Record<SupportedLocale, Record<string, string>> = {
     "project.tab.migration": "Migracja",
     "project.export": "Eksportuj projekt",
     "project.import": "Importuj projekt",
+    "service.tab.overview": "Przegląd",
+    "service.tab.source": "Źródło",
+    "service.tab.deployments": "Wdrożenia",
+    "service.tab.security": "Bezpieczeństwo",
+    "service.tab.environment": "Środowisko",
+    "service.tab.domains": "Domeny",
+    "service.tab.scripts": "Skrypty",
+    "service.tab.storage": "Magazyn",
+    "service.tab.backups": "Kopie zapasowe",
+    "service.tab.resources": "Zasoby",
+    "service.tab.logs": "Logi",
+    "service.tab.console": "Konsola",
+    "monitor.title": "Monitor",
+    "monitor.services": "Usługi",
+    "monitor.events": "Zdarzenia Docker",
+    "monitor.storage": "Magazyn",
+    "monitor.groupByProject": "Grupuj według projektu",
+    "security.title": "Bezpieczeństwo",
+    "security.scanFleet": "Skanuj wszystkie",
+    "security.autoScan": "Auto-skan po wdrożeniu",
+    "security.filter.all": "Wszystkie",
+    "security.filter.atRisk": "Zagrożone",
+    "security.filter.clean": "Czyste",
+    "security.filter.unscanned": "Nieskanowane",
+    "security.filter.eosl": "OS EOL",
     "modules.wordpress": "Zarządzany WordPress",
     "modules.box": "Środowisko Box",
     "common.save": "Zapisz",
     "common.cancel": "Anuluj",
+    "common.refresh": "Odśwież",
+    "common.reset": "Resetuj",
+    "common.delete": "Usuń",
+    "common.close": "Zamknij",
+  },
+  "zh-CN": {
+    "nav.overview": "概览",
+    "nav.activity": "活动",
+    "nav.monitor": "监控",
+    "nav.security": "安全",
+    "nav.projects": "项目",
+    "nav.services": "服务",
+    "nav.settings": "设置",
+    "nav.signOut": "退出登录",
+    "nav.quickSearch": "快速搜索",
+    "nav.language": "语言",
+    "nav.allProjects": "全部项目",
+    "nav.workspace": "工作区",
+    "nav.updates": "更新",
+    "nav.updateAvailable": "有可用更新",
+    "settings.branding": "品牌、语言与状态页",
+    "settings.hostAdmin": "主机管理",
+    "settings.backups": "备份",
+    "project.tab.services": "服务",
+    "project.tab.compose": "Compose 编排",
+    "project.tab.templates": "模板与模块",
+    "project.tab.environment": "环境变量与脚本",
+    "project.tab.activity": "活动",
+    "project.tab.migration": "迁移",
+    "project.export": "导出项目",
+    "project.import": "导入项目",
+    "service.tab.overview": "概览",
+    "service.tab.source": "构建源",
+    "service.tab.deployments": "部署记录",
+    "service.tab.security": "安全",
+    "service.tab.environment": "环境变量",
+    "service.tab.domains": "域名",
+    "service.tab.scripts": "脚本",
+    "service.tab.storage": "存储",
+    "service.tab.backups": "备份",
+    "service.tab.resources": "资源",
+    "service.tab.logs": "日志",
+    "service.tab.console": "控制台",
+    "monitor.title": "监控",
+    "monitor.services": "服务",
+    "monitor.events": "Docker 事件",
+    "monitor.storage": "存储",
+    "monitor.groupByProject": "按项目分组",
+    "security.title": "安全",
+    "security.scanFleet": "扫描全部",
+    "security.autoScan": "部署后自动扫描",
+    "security.filter.all": "全部",
+    "security.filter.atRisk": "有风险",
+    "security.filter.clean": "安全",
+    "security.filter.unscanned": "未扫描",
+    "security.filter.eosl": "系统已停服",
+    "modules.wordpress": "托管 WordPress",
+    "modules.box": "沙箱环境 Box",
+    "common.save": "保存",
+    "common.cancel": "取消",
+    "common.refresh": "刷新",
+    "common.reset": "重置",
+    "common.delete": "删除",
+    "common.close": "关闭",
   },
 };
+
+export { SUPPORTED_LOCALES };
 
 interface I18nContextValue {
   locale: SupportedLocale;
@@ -73,7 +213,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const [locale, setLocaleState] = useState<SupportedLocale>(() => {
     try {
       const saved = window.localStorage.getItem("servus.locale");
-      if (saved === "pl" || saved === "en") return saved;
+      if (isSupportedLocale(saved)) return saved;
     } catch { /* ignore */ }
     return "en";
   });
@@ -88,10 +228,14 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const branding = brandingQuery.data ?? DEFAULT_BRANDING;
 
   useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  useEffect(() => {
     if (!brandingQuery.data) return;
     try {
       const explicit = window.localStorage.getItem("servus.locale");
-      if (!explicit && (brandingQuery.data.defaultLocale === "pl" || brandingQuery.data.defaultLocale === "en")) {
+      if (!explicit && isSupportedLocale(brandingQuery.data.defaultLocale)) {
         setLocaleState(brandingQuery.data.defaultLocale);
       }
     } catch { /* ignore */ }
@@ -136,6 +280,9 @@ export function LocaleSwitcher() {
       </button>
       <button type="button" aria-pressed={locale === "pl"} onClick={() => setLocale("pl")}>
         PL
+      </button>
+      <button type="button" aria-pressed={locale === "zh-CN"} onClick={() => setLocale("zh-CN")} title="简体中文">
+        中文
       </button>
     </div>
   );

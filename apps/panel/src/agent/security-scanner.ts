@@ -16,6 +16,7 @@ import {
   type AgentSecurityScanResult,
 } from '../shared/security.js';
 import type { AgentMaintenanceGate } from './maintenance.js';
+import { listNewerImageTags } from './registry-tags.js';
 import { OWNER } from './runtime.js';
 
 const execFileAsync = promisify(nodeExecFile);
@@ -509,12 +510,84 @@ export class SecurityScanner {
       this.activeScans -= 1;
     }
   }
+
+  async scanCandidateImage(
+    input: { image: string; auth?: { username: string; password: string }; skipDbUpdate?: boolean },
+    signal?: AbortSignal,
+  ): Promise<AgentSecurityScanResult> {
+    if (this.activeScans >= MAX_CONCURRENT_SCANS) {
+      throw new SecurityScannerError('SCANNER_BUSY', 'Another vulnerability scan is currently running on the agent.', 409);
+    }
+    if (!IMAGE_TARGET_PATTERN.test(input.image) || input.image.startsWith('-')) {
+      throw new SecurityScannerError('INVALID_IMAGE_TARGET', 'Image reference is invalid.', 400);
+    }
+    this.activeScans += 1;
+    const combinedSignal = signal
+      ? AbortSignal.any([this.shutdownController.signal, signal])
+      : this.shutdownController.signal;
+    try {
+      let dbMeta = readTrivyDbMetadata(this.cacheDir);
+      if (!dbMeta.exists) {
+        await this.refreshDb(combinedSignal);
+        dbMeta = readTrivyDbMetadata(this.cacheDir);
+      }
+      const env: NodeJS.ProcessEnv = {
+        ...this.commandEnv(),
+        ...(input.auth ? { TRIVY_USERNAME: input.auth.username, TRIVY_PASSWORD: input.auth.password } : {}),
+      };
+      const args = [
+        'image',
+        '--format', 'json',
+        '--scanners', 'vuln',
+        '--cache-dir', this.cacheDir,
+        '--quiet',
+        ...(input.skipDbUpdate && dbMeta.exists ? ['--skip-db-update'] : []),
+        '--',
+        input.image,
+      ];
+      let stdout: string;
+      try {
+        ({ stdout } = await this.execFile(this.trivyBin, args, {
+          timeout: SCAN_TIMEOUT_MS,
+          maxBuffer: MAX_TRIVY_OUTPUT_BYTES,
+          env,
+          signal: combinedSignal,
+        }));
+      } catch (error) {
+        throw this.translateExecError(error, `Vulnerability scan failed for ${input.image}.`);
+      }
+      const finalMeta = readTrivyDbMetadata(this.cacheDir);
+      const scannerVersion = await this.getScannerVersion();
+      return parseTrivyReport(stdout, {
+        imageRef: input.image,
+        imageDigest: null,
+        scannedRunningImage: false,
+        scannerVersion,
+        dbUpdatedAt: finalMeta.dbUpdatedAt,
+      });
+    } finally {
+      this.activeScans -= 1;
+    }
+  }
 }
 
 const scanRequestSchema = z.object({
   serviceId: entityIdSchema,
   image: z.string().min(1).max(300).regex(IMAGE_TARGET_PATTERN),
   imageDigest: z.string().max(512).regex(IMAGE_TARGET_PATTERN).nullable().optional(),
+  skipDbUpdate: z.boolean().optional(),
+}).strict();
+
+const imageTagsRequestSchema = z.object({
+  serviceId: entityIdSchema.optional(),
+  image: z.string().min(1).max(300).regex(IMAGE_TARGET_PATTERN),
+  registrySecretRef: z.string().uuid().optional(),
+}).strict();
+
+const candidateScanRequestSchema = z.object({
+  serviceId: entityIdSchema.optional(),
+  image: z.string().min(1).max(300).regex(IMAGE_TARGET_PATTERN),
+  registrySecretRef: z.string().uuid().optional(),
   skipDbUpdate: z.boolean().optional(),
 }).strict();
 
@@ -584,6 +657,58 @@ export function registerSecurityScannerAgent(
         return reply.code(error.statusCode).send({ error: { code: error.code, message: options.vault.redact(error.message) } });
       }
       return reply.code(422).send({ error: { code: 'SCAN_FAILED', message: options.vault.redact(error instanceof Error ? error.message : 'Vulnerability scan failed.') } });
+    } finally {
+      req.raw.off('aborted', onAbort);
+      unregisterCloser?.();
+      release?.();
+    }
+  });
+
+  const resolveAuth = (serviceId?: string, secretRef?: string): { username: string; password: string } | undefined => {
+    if (!serviceId || !secretRef) return undefined;
+    try {
+      const record = JSON.parse(options.vault.getServiceSecret(secretRef, serviceId, 'registry')) as { username?: unknown; password?: unknown };
+      if (typeof record.username === 'string' && typeof record.password === 'string') {
+        return { username: record.username, password: record.password };
+      }
+    } catch { /* ignore invalid ref */ }
+    return undefined;
+  };
+
+  app.post('/security/image-tags', async (req, reply) => {
+    const parsed = imageTagsRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: { code: 'INVALID_REQUEST', message: 'Invalid image tags request.' } });
+    }
+    try {
+      const auth = resolveAuth(parsed.data.serviceId, parsed.data.registrySecretRef);
+      return await listNewerImageTags({ image: parsed.data.image, auth });
+    } catch (error) {
+      return reply.code(422).send({ error: { code: 'TAG_CHECK_FAILED', message: options.vault.redact(error instanceof Error ? error.message : 'Failed to list newer image tags.') } });
+    }
+  });
+
+  app.post('/security/scan-candidate', async (req, reply) => {
+    const parsed = candidateScanRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: { code: 'INVALID_REQUEST', message: 'Invalid candidate image scan request.' } });
+    }
+    const release = options.maintenance?.admit();
+    if (options.maintenance && !release) {
+      return reply.code(503).send({ error: { code: 'MAINTENANCE', message: 'Agent is draining.' } });
+    }
+    const controller = new AbortController();
+    const unregisterCloser = options.maintenance?.registerCloser(() => controller.abort());
+    const onAbort = () => controller.abort();
+    req.raw.once('aborted', onAbort);
+    try {
+      const auth = resolveAuth(parsed.data.serviceId, parsed.data.registrySecretRef);
+      return await scanner.scanCandidateImage({ image: parsed.data.image, auth, skipDbUpdate: parsed.data.skipDbUpdate }, controller.signal);
+    } catch (error) {
+      if (error instanceof SecurityScannerError) {
+        return reply.code(error.statusCode).send({ error: { code: error.code, message: options.vault.redact(error.message) } });
+      }
+      return reply.code(422).send({ error: { code: 'SCAN_FAILED', message: options.vault.redact(error instanceof Error ? error.message : 'Candidate image scan failed.') } });
     } finally {
       req.raw.off('aborted', onAbort);
       unregisterCloser?.();

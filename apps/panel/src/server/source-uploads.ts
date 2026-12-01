@@ -10,6 +10,8 @@ import { AppError } from './errors.js';
 import type { Store } from './store.js';
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+const MAX_PROJECT_UPLOADS = 25;
+const MAX_PROJECT_UPLOAD_BYTES = 250 * 1024 * 1024;
 const jsonUploadSchema = z.object({
   filename: z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9._-]+$/, 'Use letters, numbers, dots, underscores and hyphens for the filename'),
   contentBase64: z.string().min(4).max(16 * 1024 * 1024),
@@ -66,7 +68,7 @@ export function registerSourceUploads(
       return { uploads: uploads.slice(0, 50) };
     });
 
-    scoped.post<{ Params: { id: string } }>('/api/v1/projects/:id/source-uploads', async (req, reply) => {
+    scoped.post<{ Params: { id: string } }>('/api/v1/projects/:id/source-uploads', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
       const { user } = session(req, true);
       projectAccess(user, req.params.id, true);
 
@@ -90,10 +92,29 @@ export function registerSourceUploads(
         throw new AppError('INVALID_UPLOAD', 'Source upload must be a valid .tar.gz gzip archive', 400);
       }
 
+      const dir = projectUploadDir(dataDir, req.params.id);
+      if (existsSync(dir)) {
+        let existingCount = 0;
+        let existingBytes = 0;
+        for (const file of readdirSync(dir)) {
+          if (!file.endsWith('.json')) continue;
+          try {
+            const meta = JSON.parse(readFileSync(join(dir, file), 'utf8')) as SourceUploadRecord;
+            existingCount += 1;
+            existingBytes += Number(meta.sizeBytes) || 0;
+          } catch { /* ignore corrupt metadata */ }
+        }
+        if (existingCount >= MAX_PROJECT_UPLOADS) {
+          throw new AppError('UPLOAD_QUOTA_EXCEEDED', `Project upload limit reached (max ${MAX_PROJECT_UPLOADS} archives). Delete old uploads first.`, 413);
+        }
+        if (existingBytes + buffer.length > MAX_PROJECT_UPLOAD_BYTES) {
+          throw new AppError('UPLOAD_QUOTA_EXCEEDED', 'Project upload storage quota exceeded (250 MiB max). Delete old uploads first.', 413);
+        }
+      }
+
       const id = snowflakeId();
       const sha256 = createHash('sha256').update(buffer).digest('hex');
       const createdAt = new Date().toISOString();
-      const dir = projectUploadDir(dataDir, req.params.id);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
 
       const record: SourceUploadRecord = {

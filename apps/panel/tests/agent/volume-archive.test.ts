@@ -31,7 +31,11 @@ it('rejects duplicate paths, Unicode-equivalent paths, hardlinks and special per
 it('rejects writing entries through symbolic links regardless of entry order',async()=>{
   for(const data of [archive(entry('dir','',{type:'SymbolicLink',linkpath:'target'}),entry('dir/file','bad')),archive(entry('dir/file','bad'),entry('dir','',{type:'SymbolicLink',linkpath:'target'}))])await expect(inspectVolumeArchive(Readable.from([data]))).rejects.toThrow('symbolic link');
 });
-it('rejects compressed, truncated and empty archives',async()=>{
+it('accepts gzip-compressed archives and rejects corrupt, truncated and empty archives',async()=>{
   const data=archive(entry('file','content'));
-  for(const value of [gzipSync(data),data.subarray(0,600),Buffer.alloc(0),Buffer.alloc(1024)])await expect(inspectVolumeArchive(Readable.from([value]))).rejects.toThrow();
+  const rawManifest=await inspectVolumeArchive(Readable.from([data]));
+  const gzManifest=await inspectVolumeArchive(Readable.from([gzipSync(data)]));
+  expect(volumeManifestsMatch(rawManifest,gzManifest)).toBe(true);
+  const corruptGzip=Buffer.from([0x1f,0x8b,0x08,0x00,0xff,0xff,0xff,0xff]);
+  for(const value of [corruptGzip,data.subarray(0,600),Buffer.alloc(0),Buffer.alloc(1024)])await expect(inspectVolumeArchive(Readable.from([value]))).rejects.toThrow();
 });

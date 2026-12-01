@@ -17,7 +17,7 @@ const brandingUpdateSchema = z.object({
     .refine((v) => /^https:\/\/[^\s<>"'`]+$/.test(v), 'Logo URL must be a valid https:// URL')
     .nullable()
     .optional(),
-  defaultLocale: z.enum(['en', 'pl']).default('en'),
+  defaultLocale: z.enum(['en', 'pl', 'zh-CN']).default('en'),
   maintenanceMode: z.boolean().default(false),
   maintenanceTitle: z.string().trim().min(1).max(120),
   maintenanceMessage: z.string().trim().min(1).max(1000),

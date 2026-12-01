@@ -1,4 +1,4 @@
-export type SupportedLocale = 'en' | 'pl';
+export type SupportedLocale = 'en' | 'pl' | 'zh-CN';
 
 export interface PlatformBrandingSettings {
   brandName: string;
@@ -46,7 +46,8 @@ export interface ProjectExportBundle {
     environment?: Array<{ name: string; value?: string; secret?: boolean; redacted?: boolean }>;
     domains?: unknown[];
     mounts?: unknown[];
-    resources?: { cpu: number; memoryMb: number };
+    resources?: { cpu?: number; memoryMb?: number };
+    restartPolicy?: 'always' | 'on-failure' | 'none';
     database?: { database: string; user: string; password?: string };
     ports?: unknown[];
     endpointMode?: 'vip' | 'dnsrr';

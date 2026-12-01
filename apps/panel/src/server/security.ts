@@ -1,17 +1,25 @@
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { agentRequest as defaultAgentRequest, type AgentRequestOptions } from '../agent/client.js';
+import { parseComposeDefinition } from '../agent/compose-configuration.js';
+import { parseImageReference } from '../agent/registry-tags.js';
+import { composeConfigSchema } from '../shared/compose.js';
 import {
   sanitizeCsvCell,
   SECURITY_OVERVIEW_FILTERS,
   VULNERABILITY_SEVERITIES,
+  type AgentSecurityScanResult,
+  type CandidateTagScanResult,
+  type ImageTagsResult,
   type SecurityOverviewFilter,
   type VulnerabilitySeverity,
 } from '../shared/security.js';
 import { entityIdSchema } from '../shared/snowflake.js';
 import type { Service, SessionResponse, User } from '../shared/types.js';
 import { AppError } from './errors.js';
-import { SecurityStore, type SecurityServiceContext } from './security-store.js';
+import { SecurityStore, summarizeFindings, type SecurityServiceContext } from './security-store.js';
 import type { Store } from './store.js';
 
 const overviewQuerySchema = z.object({
@@ -45,8 +53,14 @@ export interface SecurityRoutesOptions {
   session: (req: FastifyRequest, mutation?: boolean) => SessionResponse;
   administrator: (req: FastifyRequest, mutation?: boolean) => User;
   serviceAccess: (req: FastifyRequest, id: string, write?: boolean) => { auth: SessionResponse; service: Service };
+  agentRequest?: typeof defaultAgentRequest;
+  agentConnection?: AgentRequestOptions;
   prefix?: string;
 }
+
+const tagBodySchema = z.object({
+  tag: z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/, 'Invalid image tag'),
+}).strict();
 
 function visibleServicesForUser(store: Store, user: User): SecurityServiceContext[] {
   const projects = store.listProjects(user);
@@ -233,6 +247,197 @@ export function registerSecurity(app: FastifyInstance, options: SecurityRoutesOp
       }
 
       return reply.send(Readable.from(generateCsvChunks()));
+    },
+  );
+
+  const callAgent = options.agentRequest ?? defaultAgentRequest;
+
+  app.get<{ Params: { id: string } }>(
+    `${prefix}/services/:id/security/image-tags`,
+    { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (req) => {
+      const id = entityIdSchema.parse(req.params.id);
+      const { service } = options.serviceAccess(req, id);
+      if (service.source && service.source.type !== 'image') {
+        throw new AppError('IMAGE_SOURCE_REQUIRED', 'Newer tag checks are only available for image-based services.', 400);
+      }
+      return callAgent<ImageTagsResult>(
+        '/security/image-tags',
+        {
+          serviceId: service.id,
+          image: service.image,
+          ...(service.registry?.secretRef ? { registrySecretRef: service.registry.secretRef } : {}),
+        },
+        { ...options.agentConnection, timeoutMs: 15_000 },
+      );
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    `${prefix}/services/:id/security/scan-tag`,
+    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (req) => {
+      const id = entityIdSchema.parse(req.params.id);
+      const { auth, service } = options.serviceAccess(req, id, true);
+      if (service.source && service.source.type !== 'image') {
+        throw new AppError('IMAGE_SOURCE_REQUIRED', 'Tag scanning is only available for image-based services.', 400);
+      }
+      const { tag } = tagBodySchema.parse(req.body ?? {});
+      const parsed = parseImageReference(service.image);
+      if (!parsed) throw new AppError('INVALID_IMAGE', 'Service image cannot be parsed for tag updates.', 400);
+      const candidateImage = `${parsed.displayRepo}:${tag}`;
+      const result = await callAgent<AgentSecurityScanResult>(
+        '/security/scan-candidate',
+        {
+          serviceId: service.id,
+          image: candidateImage,
+          ...(service.registry?.secretRef ? { registrySecretRef: service.registry.secretRef } : {}),
+          skipDbUpdate: true,
+        },
+        { ...options.agentConnection, timeoutMs: 240_000 },
+      );
+      const counts = summarizeFindings(result.findings);
+      options.store.recordAudit(auth.user.id, 'security.scan_tag', `${service.id}:${tag}`);
+      const summary: CandidateTagScanResult = {
+        tag,
+        image: candidateImage,
+        osFamily: result.osFamily,
+        osName: result.osName,
+        osEosl: result.osEosl,
+        criticalCount: counts.critical,
+        highCount: counts.high,
+        mediumCount: counts.medium,
+        lowCount: counts.low,
+        unknownCount: counts.unknown,
+        fixableCount: counts.fixable,
+        totalCount: counts.total,
+        scannedAt: new Date().toISOString(),
+      };
+      return summary;
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    `${prefix}/services/:id/security/switch-tag`,
+    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (req, reply) => {
+      const id = entityIdSchema.parse(req.params.id);
+      const { auth, service } = options.serviceAccess(req, id, true);
+      if (service.source && service.source.type !== 'image') {
+        throw new AppError('IMAGE_SOURCE_REQUIRED', 'Tag switching is only available for image-based services.', 400);
+      }
+      const { tag } = tagBodySchema.parse(req.body ?? {});
+      const parsed = parseImageReference(service.image);
+      if (!parsed) throw new AppError('INVALID_IMAGE', 'Service image cannot be parsed for tag updates.', 400);
+      const nextImage = `${parsed.displayRepo}:${tag}`;
+      const { updated, action } = options.store.db.transaction(() => {
+        if (options.store.db.prepare("SELECT id FROM jobs WHERE service_id=? AND status IN ('queued','running')").get(service.id)) {
+          throw new AppError('SERVICE_BUSY', 'Another operation is already queued or running for this service', 409);
+        }
+        const nextSvc = options.store.updateService(service.id, {
+          expectedRevision: service.revision,
+          image: nextImage,
+        }, auth.user.id);
+        const key = `switch-tag:${createHash('sha256').update(`${service.id}:${nextSvc.revision}:${nextImage}`).digest('hex').slice(0, 32)}`;
+        const act = options.store.createAction(service.id, 'deploy', auth.user.id, key);
+        return { updated: nextSvc, action: act };
+      }).immediate();
+      options.store.recordAudit(auth.user.id, 'security.switch_tag', `${service.id}:${tag}`);
+      return reply.code(202).send({ service: updated, action });
+    },
+  );
+
+  // Compose workload vulnerability scanning
+  interface ComposeRow { id: string; project_id: string; name: string; configuration: string; state: string; deleted_at: string | null }
+  const loadComposeImages = (row: ComposeRow): string[] => {
+    const cfg = composeConfigSchema.parse(JSON.parse(options.store.vault.open(row.configuration)));
+    if (cfg.source.type !== 'inline') return [];
+    const def = parseComposeDefinition(cfg.source.yaml, 'inline', { allowSsh: Boolean(cfg.sshForwarding) });
+    return Array.from(new Set(
+      Object.values(def.services)
+        .map((svc) => svc.image)
+        .filter((img): img is string => typeof img === 'string' && img.length > 0),
+    ));
+  };
+
+  app.get<{ Params: { id: string } }>(`${prefix}/compose/:id/security`, async (req) => {
+    const { user } = options.session(req);
+    const id = entityIdSchema.parse(req.params.id);
+    const row = options.store.db.prepare('SELECT id, project_id, name, configuration, state, deleted_at FROM compose_workloads WHERE id=? AND deleted_at IS NULL').get(id) as ComposeRow | undefined;
+    if (!row || !options.store.canAccess(user, row.project_id)) throw new AppError('NOT_FOUND', 'Compose workload not found', 404);
+    const scan = securityStore.getLatestCompletedScan(row.id);
+    return {
+      workloadId: row.id,
+      images: loadComposeImages(row),
+      latestScan: scan,
+      canWrite: options.store.canAccess(user, row.project_id, true),
+    };
+  });
+
+  app.post<{ Params: { id: string } }>(
+    `${prefix}/compose/:id/security/scan`,
+    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (req) => {
+      const { user } = options.session(req, true);
+      const id = entityIdSchema.parse(req.params.id);
+      const row = options.store.db.prepare('SELECT id, project_id, name, configuration, state, deleted_at FROM compose_workloads WHERE id=? AND deleted_at IS NULL').get(id) as ComposeRow | undefined;
+      if (!row || !options.store.canAccess(user, row.project_id, true)) throw new AppError('NOT_FOUND', 'Compose workload not found', 404);
+      const images = loadComposeImages(row);
+      if (images.length === 0) {
+        throw new AppError('NO_SCAN_IMAGES', 'Compose workload has no image-based services to scan.', 400);
+      }
+      const perImage: Array<{ image: string; critical: number; high: number; medium: number; low: number; unknown: number; fixable: number; total: number; osFamily: string | null; osName: string | null; osEosl: boolean }> = [];
+      let anyEosl = false;
+      let osFamily: string | null = null;
+      let osName: string | null = null;
+      let scannerVersion: string | null = null;
+      let dbUpdatedAt: string | null = null;
+      const mergedFindings: AgentSecurityScanResult['findings'] = [];
+      for (const img of images) {
+        const res = await callAgent<AgentSecurityScanResult>(
+          '/security/scan-candidate',
+          { image: img, skipDbUpdate: true },
+          { ...options.agentConnection, timeoutMs: 240_000 },
+        );
+        const counts = summarizeFindings(res.findings);
+        if (res.osEosl) anyEosl = true;
+        if (!osFamily && res.osFamily) { osFamily = res.osFamily; osName = res.osName; }
+        if (res.scannerVersion) scannerVersion = res.scannerVersion;
+        if (res.dbUpdatedAt) dbUpdatedAt = res.dbUpdatedAt;
+        for (const f of res.findings) {
+          if (mergedFindings.length < 20_000) mergedFindings.push({ ...f, target: `${img}${f.target ? ` (${f.target})` : ''}` });
+        }
+        perImage.push({
+          image: img,
+          critical: counts.critical,
+          high: counts.high,
+          medium: counts.medium,
+          low: counts.low,
+          unknown: counts.unknown,
+          fixable: counts.fixable,
+          total: counts.total,
+          osFamily: res.osFamily,
+          osName: res.osName,
+          osEosl: res.osEosl,
+        });
+      }
+      const latestScan = securityStore.recordDirectCompletedScan(row.id, row.project_id, user.id, {
+        imageRef: images.join(', ').slice(0, 300),
+        imageDigest: null,
+        scannedRunningImage: false,
+        osFamily,
+        osName,
+        osEosl: anyEosl,
+        scannerVersion,
+        dbUpdatedAt,
+        findings: mergedFindings,
+      });
+      options.store.recordAudit(user.id, 'security.scan.compose', row.id);
+      return {
+        workloadId: row.id,
+        images: perImage,
+        latestScan,
+      };
     },
   );
 

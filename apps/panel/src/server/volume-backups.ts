@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash, randomUUID } from 'node:crypto';
+import type { Readable } from 'node:stream';
 import { z } from 'zod';
 import { agentRequest as defaultAgentRequest, AgentRequestError, type AgentRequestOptions } from '../agent/client.js';
 import { LocalDatabaseBackupStorage } from '../agent/backups.js';
@@ -96,14 +97,15 @@ export class VolumeBackups {
       if(existing){if(existing.request_hash!==hash)throw new AppError('IDEMPOTENCY_CONFLICT','This key was used for a different volume backup.',409);return summary(existing);}
       this.idle(service.id);
       const id=snowflakeId(),timestamp=this.now().toISOString(),reference=this.setting(service.id,input.mountTarget)?.destination_ref??null,destination=reference?loadBackupDestination(this.options.store,service.id,reference):null;
-      const objectKey=destination?`${destinationPrefix(destination)?destinationPrefix(destination)+'/':''}servus-volumes/${service.id}/${id}.tar`:null;
+      const objectKey=destination?`${destinationPrefix(destination)?destinationPrefix(destination)+'/':''}servus-volumes/${service.id}/${id}.tar.gz`:null;
       db.prepare("INSERT INTO volume_backups(id,service_id,mount_target,actor_id,name,status,trigger,idempotency_key,request_hash,created_at,destination_ref,object_key) VALUES(?,?,?,?,?,'queued',?,?,?,?,?,?)").run(id,service.id,input.mountTarget,actor.id,input.name??`Volume backup ${timestamp}`,trigger,key,hash,timestamp,reference,objectKey);
       this.options.store.recordAudit(actor.id,'volume.backup.queued',service.id);return summary(this.row(id)!);
     }).immediate();
   }
   create(service:Service,actor:User,input:unknown,key:unknown) {const result=this.enqueue(service,actor,manualSchema.parse(input),`manual:${idempotency(key)}`,'manual');this.tick();return result;}
   private remote(row:BackupRow):S3BackupIdentity {if(!row.object_key||!row.size||!row.sha256)throw new Error('Volume backup metadata is incomplete.');return {serviceId:row.service_id,backupId:row.id,objectKey:row.object_key,size:row.size,sha256:row.sha256,scope:'volume'};}
-  private async discard(row:BackupRow) {if(row.destination_ref&&row.size&&row.sha256&&row.object_key)await removeS3Backup(loadBackupDestination(this.options.store,row.service_id,row.destination_ref),this.remote(row));this.storage.remove(row.id,'tar');this.storage.remove(row.id,'partial');}
+  private localExt(id:string):'tar.gz'|'tar' {return this.storage.exists(id,'tar.gz')?'tar.gz':'tar';}
+  private async discard(row:BackupRow) {if(row.destination_ref&&row.size&&row.sha256&&row.object_key)await removeS3Backup(loadBackupDestination(this.options.store,row.service_id,row.destination_ref),this.remote(row));this.storage.remove(row.id,'tar.gz');this.storage.remove(row.id,'tar');this.storage.remove(row.id,'partial');}
   private request<T>(path:string,input:unknown) {return (this.options.agentRequest??defaultAgentRequest)<T>(path,input,{...this.options.agentConnection,timeoutMs:14*60_000});}
   private ownsBackup(id:string) {return Boolean(this.options.store.db.prepare("SELECT 1 FROM volume_backups WHERE id=? AND status='running' AND owner_id=? AND lease_until>?").get(id,this.owner,this.now().toISOString()));}
   private ownsRestore(id:string) {return Boolean(this.options.store.db.prepare('SELECT 1 FROM volume_restores WHERE id=? AND owner_id=? AND lease_until>?').get(id,this.owner,this.now().toISOString()));}
@@ -118,11 +120,12 @@ export class VolumeBackups {
       if(row.destination_ref) {
         const current=this.row(row.id)!,destination=loadBackupDestination(store,row.service_id,row.destination_ref);
         if(!this.ownsBackup(row.id))return;
-        try{await uploadS3Backup(destination,this.remote(current),this.storage.read(row.id,'tar',result.size,result.sha256));}
+        const ext=this.localExt(row.id);
+        try{await uploadS3Backup(destination,this.remote(current),this.storage.read(row.id,ext,result.size,result.sha256));}
         catch(error){try{const verified=await readS3Backup(destination,this.remote(current));for await(const _chunk of verified){/* Verify a previous conditional upload after retry. */}}catch{throw error;}}
       }
       const completed=store.db.transaction(()=>{const changed=store.db.prepare("UPDATE volume_backups SET status='succeeded',finished_at=?,error=NULL,owner_id=NULL,lease_until=NULL WHERE id=? AND status='running' AND owner_id=? AND lease_until>?").run(this.now().toISOString(),row.id,this.owner,this.now().toISOString()).changes;if(changed)store.recordAudit(actor.id,'volume.backup.completed',service.id);return changed===1;}).immediate();if(!completed)return;
-      if(row.destination_ref)try{this.storage.remove(row.id,'tar');}catch{store.db.prepare('UPDATE volume_backups SET error=? WHERE id=?').run('Remote backup completed, but its local staging file could not be removed.',row.id);}
+      if(row.destination_ref)try{this.storage.remove(row.id,'tar.gz');this.storage.remove(row.id,'tar');}catch{store.db.prepare('UPDATE volume_backups SET error=? WHERE id=?').run('Remote backup completed, but its local staging file could not be removed.',row.id);}
       await this.retain(row.service_id,row.mount_target,row.id);
     } catch(error) {
       if(!this.ownsBackup(row.id))return;
@@ -173,9 +176,10 @@ export class VolumeBackups {
       if(row.phase==='preparing') {
         const backup=this.row(row.backup_id);if(!backup||backup.status!=='succeeded'||!backup.size||!backup.sha256)throw new Error('Volume backup unavailable.');
         if(backup.destination_ref) {
+          const ext=backup.object_key?.endsWith('.tar.gz')?'tar.gz':'tar';
           let present=false;
-          try{const local=this.storage.read(backup.id,'tar',backup.size,backup.sha256);for await(const _chunk of local){/* Verify an existing staged copy. */}present=true;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
-          if(!present){const stream=await readS3Backup(loadBackupDestination(store,row.service_id,backup.destination_ref),this.remote(backup));await this.storage.capture(backup.id,'tar',stream,backup.size);}
+          try{const local=this.storage.read(backup.id,ext,backup.size,backup.sha256);for await(const _chunk of local){/* Verify an existing staged copy. */}present=true;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+          if(!present){const stream=await readS3Backup(loadBackupDestination(store,row.service_id,backup.destination_ref),this.remote(backup));await this.storage.capture(backup.id,ext,stream,backup.size);}
         }
       }
       if(!this.ownsRestore(row.id))return;
@@ -227,7 +231,12 @@ export class VolumeBackups {
   async read(serviceId:string,id:string) {
     const row=entityIdSchema.safeParse(id).success?this.row(id):undefined;if(!row||row.service_id!==serviceId||row.status!=='succeeded'||!row.size||!row.sha256)throw new AppError('VOLUME_BACKUP_NOT_FOUND','Volume backup not found.',404);
     if(row.owner_id)throw new AppError('VOLUME_BACKUP_BUSY','This archive is being deleted and cannot be downloaded.',409);
-    try{const stream=row.destination_ref?await readS3Backup(loadBackupDestination(this.options.store,serviceId,row.destination_ref),this.remote(row)):this.storage.read(row.id,'tar',row.size,row.sha256),current=this.row(id);if(!current||current.status!=='succeeded'||current.owner_id){stream.destroy();throw new Error('Archive deletion began during storage lookup.');}return {backup:summary(row),stream};}catch{throw new AppError('VOLUME_BACKUP_UNAVAILABLE','The volume archive could not be verified.',409);}
+    try{
+      const ext=row.destination_ref ? (row.object_key?.endsWith('.tar.gz') ? 'tar.gz' : 'tar') : this.localExt(row.id);
+      const stream=row.destination_ref?await readS3Backup(loadBackupDestination(this.options.store,serviceId,row.destination_ref),this.remote(row)):this.storage.read(row.id,ext,row.size,row.sha256),current=this.row(id);
+      if(!current||current.status!=='succeeded'||current.owner_id){stream.destroy();throw new Error('Archive deletion began during storage lookup.');}
+      return {backup:summary(row),stream,compressed:ext==='tar.gz'};
+    }catch{throw new AppError('VOLUME_BACKUP_UNAVAILABLE','The volume archive could not be verified.',409);}
   }
   private async deleteArchive(serviceId:string,id:string) {
     const db=this.options.store.db,deletionOwner=randomUUID(),row=db.transaction(()=>{
@@ -290,7 +299,7 @@ export function registerVolumeBackups(app:FastifyInstance,options:VolumeBackupOp
     else if(input.destination.type!=='local')try{await validateRemoteDestination(input.destination);}catch(error){throw new AppError('VOLUME_BACKUP_ENDPOINT',error instanceof Error?error.message:'Invalid backup endpoint.',400);}
     access=options.serviceAccess(request,request.params.id,true);return {destination:manager.saveDestination(access.service,access.auth.user,input.mountTarget,input.destination)};
   });
-  app.get<{Params:{id:string;backupId:string}}>(`${prefix}/volume-backups/:backupId/download`,async(request,reply)=>{const {service,auth}=options.serviceAccess(request,request.params.id);if(!options.store.canAccess(auth.user,service.projectId,true))throw new AppError('NOT_FOUND','Volume backup not found.',404);const {backup,stream}=await manager.read(service.id,request.params.backupId);try{const latest=options.serviceAccess(request,request.params.id);if(!options.store.canAccess(latest.auth.user,latest.service.projectId,true))throw new AppError('NOT_FOUND','Volume backup not found.',404);}catch(error){stream.destroy();throw error;}options.store.recordAudit(auth.user.id,'volume.backup.download',service.id);reply.header('Content-Type','application/octet-stream').header('Content-Length',backup.size!).header('X-Backup-SHA256',backup.sha256!).header('Content-Disposition',`attachment; filename="servus-volume-${backup.id}.tar"`);reply.raw.once('close',()=>stream.destroy());return reply.send(stream);});
+  app.get<{Params:{id:string;backupId:string}}>(`${prefix}/volume-backups/:backupId/download`,async(request,reply)=>{const {service,auth}=options.serviceAccess(request,request.params.id);if(!options.store.canAccess(auth.user,service.projectId,true))throw new AppError('NOT_FOUND','Volume backup not found.',404);const {backup,stream,compressed}=await manager.read(service.id,request.params.backupId) as {backup:VolumeBackup;stream:Readable;compressed?:boolean};try{const latest=options.serviceAccess(request,request.params.id);if(!options.store.canAccess(latest.auth.user,latest.service.projectId,true))throw new AppError('NOT_FOUND','Volume backup not found.',404);}catch(error){stream.destroy();throw error;}options.store.recordAudit(auth.user.id,'volume.backup.download',service.id);const ext=compressed?'tar.gz':'tar';reply.header('Content-Type',compressed?'application/gzip':'application/octet-stream').header('Content-Length',backup.size!).header('X-Backup-SHA256',backup.sha256!).header('Content-Disposition',`attachment; filename="servus-volume-${backup.id}.${ext}"`);reply.raw.once('close',()=>stream.destroy());return reply.send(stream);});
   app.delete<{Params:{id:string;backupId:string}}>(`${prefix}/volume-backups/:backupId`,async request=>{const {service,auth}=options.serviceAccess(request,request.params.id,true);await manager.remove(service,auth.user,request.params.backupId);return {success:true};});
   app.post<{Params:{id:string;backupId:string}}>(`${prefix}/volume-backups/:backupId/restore`,async(request,reply)=>{const {service,auth}=options.serviceAccess(request,request.params.id,true);z.object({}).strict().parse(request.body??{});return reply.code(202).send({restore:manager.prepareRestore(service,auth.user,request.params.backupId,request.headers['idempotency-key'])});});
   app.post<{Params:{id:string;backupId:string}}>(`${prefix}/volume-backups/:backupId/recover`,async request=>{const {service}=options.serviceAccess(request,request.params.id,true);z.object({}).strict().parse(request.body??{});return manager.recover(service,request.params.backupId);});

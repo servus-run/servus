@@ -34,7 +34,7 @@ const ALERTS_SCHEMA_SQL = `
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1,
-    metric TEXT NOT NULL CHECK(metric IN ('service_cpu_percent', 'service_memory_percent', 'service_down', 'host_disk_percent', 'host_memory_percent')),
+    metric TEXT NOT NULL CHECK(metric IN ('service_cpu_percent', 'service_memory_percent', 'service_down', 'host_disk_percent', 'host_memory_percent', 'app_deploy_failed', 'compose_deploy_failed')),
     service_id TEXT,
     threshold REAL NOT NULL,
     cooldown_minutes INTEGER NOT NULL DEFAULT 15,
@@ -110,7 +110,7 @@ type ChannelConfig = z.infer<typeof channelInputSchema>;
 const ruleCreateSchema = z.object({
   name: z.string().trim().min(1).max(100).refine(noHeaderBreaks),
   enabled: z.boolean().default(true),
-  metric: z.enum(['service_cpu_percent', 'service_memory_percent', 'service_down', 'host_disk_percent', 'host_memory_percent']),
+  metric: z.enum(['service_cpu_percent', 'service_memory_percent', 'service_down', 'host_disk_percent', 'host_memory_percent', 'app_deploy_failed', 'compose_deploy_failed']),
   serviceId: entityIdSchema.nullable().default(null),
   threshold: z.number().finite().min(0).max(10000),
   cooldownMinutes: z.number().int().min(1).max(1440).default(15),
@@ -169,9 +169,9 @@ interface DeliveryRow {
   created_at: string;
 }
 
-export interface AlertsOptions {
+export interface AlertsManagerOptions {
   store: Store;
-  administrator: (req: FastifyRequest, mutation?: boolean) => User;
+  administrator?: (req: FastifyRequest, mutation?: boolean) => User;
   metricsHistory?: MetricsHistory;
   agentRequest?: typeof defaultAgentRequest;
   agentConnection?: AgentRequestOptions;
@@ -181,6 +181,10 @@ export interface AlertsOptions {
   intervalMs?: number;
   retryDelayMs?: number;
   startEvaluator?: boolean;
+}
+
+export interface AlertsOptions extends AlertsManagerOptions {
+  administrator: (req: FastifyRequest, mutation?: boolean) => User;
 }
 
 async function assertSafeOutboundHost(hostname: string): Promise<void> {
@@ -223,10 +227,29 @@ async function sendSmtpMessage(config: Extract<ChannelConfig, { type: 'smtp' }>,
       ? tlsConnect({ host: config.host, port: config.port, servername: config.host, timeout: 10_000 })
       : createConnection({ host: config.host, port: config.port, timeout: 10_000 });
     let buffer = '';
-    const queue: ((line: string) => void)[] = [];
-    const fail = (error: Error) => { socket.destroy(); reject(error); };
-    socket.setTimeout(10_000, () => fail(new Error('SMTP connection timed out')));
-    socket.on('error', err => fail(err));
+    let settled = false;
+    let accepted = false;
+    const queue: Array<{ resolve: (line: string) => void; reject: (err: Error) => void }> = [];
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hardTimeout);
+      const pending = queue.splice(0);
+      if (error) {
+        for (const item of pending) item.reject(error);
+        socket.destroy();
+        reject(error);
+      } else {
+        socket.end();
+        resolvePromise();
+      }
+    };
+    const hardTimeout = setTimeout(() => finish(new Error('SMTP delivery timed out')), 20_000);
+    hardTimeout.unref();
+    socket.setTimeout(10_000, () => finish(new Error('SMTP connection timed out')));
+    socket.on('error', err => finish(accepted ? undefined : (err instanceof Error ? err : new Error('SMTP socket error'))));
+    socket.on('end', () => finish(accepted ? undefined : new Error('SMTP connection closed unexpectedly by server')));
+    socket.on('close', () => finish(accepted ? undefined : new Error('SMTP connection closed before delivery completed')));
     socket.on('data', chunk => {
       buffer += chunk.toString('utf8');
       let idx: number;
@@ -234,17 +257,22 @@ async function sendSmtpMessage(config: Extract<ChannelConfig, { type: 'smtp' }>,
         const line = buffer.slice(0, idx);
         buffer = buffer.slice(idx + 2);
         if (/^\d{3}-/.test(line)) continue;
-        queue.shift()?.(line);
+        queue.shift()?.resolve(line);
       }
     });
     const readCode = () => new Promise<number>((res, rej) => {
-      queue.push(line => {
-        const code = Number(line.slice(0, 3));
-        if (!Number.isFinite(code)) rej(new Error('Invalid SMTP response'));
-        else res(code);
+      if (settled) { rej(new Error('SMTP socket already closed')); return; }
+      queue.push({
+        resolve: line => {
+          const code = Number(line.slice(0, 3));
+          if (!Number.isFinite(code)) rej(new Error('Invalid SMTP response'));
+          else res(code);
+        },
+        reject: rej,
       });
     });
     const cmd = async (line: string, expected: number[]) => {
+      if (settled || socket.destroyed) throw new Error('SMTP socket closed');
       socket.write(`${line}\r\n`);
       const code = await readCode();
       if (!expected.includes(code)) throw new Error(`SMTP rejected command with code ${code}`);
@@ -266,11 +294,11 @@ async function sendSmtpMessage(config: Extract<ChannelConfig, { type: 'smtp' }>,
         socket.write(`From: <${config.from}>\r\nTo: <${config.to}>\r\nSubject: ${safeSubject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${safeBody}\r\n.\r\n`);
         const dataCode = await readCode();
         if (dataCode !== 250) throw new Error(`SMTP rejected message body (${dataCode})`);
-        await cmd('QUIT', [221, 250]);
-        socket.end();
-        resolvePromise();
+        accepted = true;
+        await cmd('QUIT', [221, 250]).catch(() => { /* Some relays drop connection right after QUIT */ });
+        finish();
       } catch (err) {
-        fail(err instanceof Error ? err : new Error('SMTP delivery failed'));
+        finish(err instanceof Error ? err : new Error('SMTP delivery failed'));
       }
     })();
   });
@@ -279,13 +307,15 @@ async function sendSmtpMessage(config: Extract<ChannelConfig, { type: 'smtp' }>,
 export class AlertsManager {
   readonly db: Database.Database;
   private timer: ReturnType<typeof setInterval> | undefined;
+  private warmupTimer: ReturnType<typeof setTimeout> | undefined;
   private activeTick: Promise<void> | null = null;
+  private readonly activeNotifications = new Set<Promise<void>>();
   private closing = false;
   private closed = false;
   private readonly intervalMs: number;
   private readonly retryDelayMs: number;
 
-  constructor(private readonly options: AlertsOptions) {
+  constructor(private readonly options: AlertsManagerOptions) {
     mkdirSync(options.store.dataDir, { recursive: true, mode: 0o700 });
     const dbPath = join(options.store.dataDir, 'alerts.sqlite');
     this.db = new Database(dbPath);
@@ -293,6 +323,31 @@ export class AlertsManager {
     this.db.pragma('busy_timeout = 5000');
     this.db.pragma('journal_mode = WAL');
     this.db.exec(ALERTS_SCHEMA_SQL);
+    // Migrate existing alert_rules tables that lack deploy-failure metrics in their CHECK constraint.
+    const rulesTableSql = (this.db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='alert_rules'").get() as { sql?: string } | undefined)?.sql ?? '';
+    if (rulesTableSql && !rulesTableSql.includes('app_deploy_failed')) {
+      this.db.transaction(() => {
+        this.db.exec(`
+          CREATE TABLE alert_rules_v2 (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            metric TEXT NOT NULL CHECK(metric IN ('service_cpu_percent', 'service_memory_percent', 'service_down', 'host_disk_percent', 'host_memory_percent', 'app_deploy_failed', 'compose_deploy_failed')),
+            service_id TEXT,
+            threshold REAL NOT NULL,
+            cooldown_minutes INTEGER NOT NULL DEFAULT 15,
+            max_per_hour INTEGER NOT NULL DEFAULT 4,
+            channel_ids_json TEXT NOT NULL,
+            last_triggered_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          INSERT INTO alert_rules_v2 SELECT * FROM alert_rules;
+          DROP TABLE alert_rules;
+          ALTER TABLE alert_rules_v2 RENAME TO alert_rules;
+        `);
+      }).immediate();
+    }
     this.intervalMs = options.intervalMs ?? 60_000;
     this.retryDelayMs = options.retryDelayMs ?? 150;
   }
@@ -487,31 +542,127 @@ export class AlertsManager {
   }
 
   private async dispatch(channel: ChannelRow, info: { ruleId: string | null; ruleName: string; metric: AlertMetric | 'test'; severity: 'info' | 'warning' | 'critical'; message: string }): Promise<AlertDelivery> {
-    const config = channelInputSchema.parse(JSON.parse(this.options.store.vault.open(channel.config_sealed)));
     const deliveryId = snowflakeId();
     const ts = this.now().toISOString();
     let attempts = 0;
     let lastError: string | null = null;
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      attempts = attempt;
-      try {
-        await this.deliverOnce(config, deliveryId, { ruleName: info.ruleName, metric: info.metric, severity: info.severity, message: info.message, timestamp: ts });
-        lastError = null;
-        break;
-      } catch (error) {
-        lastError = this.options.store.vault.redact(error instanceof Error ? error.message : 'Delivery failed').slice(0, 400);
-        if (attempt < 3 && this.retryDelayMs > 0) {
-          await new Promise(resolve => setTimeout(resolve, this.retryDelayMs * attempt));
+    let config: ChannelConfig | null = null;
+    try {
+      config = channelInputSchema.parse(JSON.parse(this.options.store.vault.open(channel.config_sealed)));
+    } catch (error) {
+      lastError = this.options.store.vault.redact(error instanceof Error ? error.message : 'Notification channel configuration is corrupted').slice(0, 400);
+    }
+    if (config) {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        attempts = attempt;
+        try {
+          await this.deliverOnce(config, deliveryId, { ruleName: info.ruleName, metric: info.metric, severity: info.severity, message: info.message, timestamp: ts });
+          lastError = null;
+          break;
+        } catch (error) {
+          lastError = this.options.store.vault.redact(error instanceof Error ? error.message : 'Delivery failed').slice(0, 400);
+          if (attempt < 3 && this.retryDelayMs > 0) {
+            await new Promise(resolve => setTimeout(resolve, this.retryDelayMs * attempt));
+          }
         }
       }
     }
     const status = lastError === null ? 'sent' : 'failed';
-    this.db.prepare(
-      'INSERT INTO alert_deliveries (id, rule_id, rule_name, channel_id, channel_name, metric, severity, message, status, attempts, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    ).run(deliveryId, info.ruleId, info.ruleName, channel.id, channel.name, info.metric, info.severity, info.message, status, attempts, lastError, ts);
-    // Keep delivery history bounded
-    this.db.prepare('DELETE FROM alert_deliveries WHERE id NOT IN (SELECT id FROM alert_deliveries ORDER BY created_at DESC LIMIT 2000)').run();
-    return this.toDelivery(this.db.prepare('SELECT * FROM alert_deliveries WHERE id = ?').get(deliveryId) as DeliveryRow);
+    try {
+      if (!this.closed) {
+        this.db.prepare(
+          'INSERT INTO alert_deliveries (id, rule_id, rule_name, channel_id, channel_name, metric, severity, message, status, attempts, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ).run(deliveryId, info.ruleId, info.ruleName, channel.id, channel.name, info.metric, info.severity, info.message, status, attempts, lastError, ts);
+        // Keep delivery history bounded
+        this.db.prepare('DELETE FROM alert_deliveries WHERE id NOT IN (SELECT id FROM alert_deliveries ORDER BY created_at DESC LIMIT 2000)').run();
+        return this.toDelivery(this.db.prepare('SELECT * FROM alert_deliveries WHERE id = ?').get(deliveryId) as DeliveryRow);
+      }
+    } catch { /* Never let delivery logging crash the panel. */ }
+    return {
+      id: deliveryId,
+      ruleId: info.ruleId,
+      ruleName: info.ruleName,
+      channelId: channel.id,
+      channelName: channel.name,
+      metric: info.metric,
+      severity: info.severity,
+      message: info.message,
+      status,
+      attempts,
+      error: lastError,
+      createdAt: ts,
+    };
+  }
+
+  async notifyDeployFailure(event: {
+    kind: 'app' | 'compose';
+    projectId: string;
+    serviceId: string;
+    serviceName: string;
+    actionId: string;
+    error: string;
+  }): Promise<void> {
+    if (this.closing || this.closed) return;
+    const task = (async () => {
+      const metric: AlertMetric = event.kind === 'app' ? 'app_deploy_failed' : 'compose_deploy_failed';
+      const label = event.kind === 'app' ? 'Application' : 'Compose';
+      const safeError = this.options.store.vault.redact(event.error).slice(0, 300);
+      const message = `${label} deployment failed for "${event.serviceName}": ${safeError}`;
+      try {
+        const rules = this.db.prepare('SELECT * FROM alert_rules WHERE enabled = 1 AND metric = ?').all(metric) as RuleRow[];
+        if (!rules.length) return;
+        const now = this.now();
+        const nowMs = now.getTime();
+        const oneHourAgo = new Date(nowMs - 60 * 60_000).toISOString();
+        for (const rule of rules) {
+          if (this.closing || this.closed) break;
+          if (rule.service_id && rule.service_id !== event.serviceId) continue;
+          if (rule.last_triggered_at && nowMs - Date.parse(rule.last_triggered_at) < rule.cooldown_minutes * 60_000) {
+            continue;
+          }
+          try {
+            const sentHour = this.db.prepare(
+              "SELECT COUNT(*) AS count FROM alert_deliveries WHERE rule_id = ? AND status = 'sent' AND created_at >= ?",
+            ).get(rule.id, oneHourAgo) as { count: number };
+            let channelIds: string[] = [];
+            try {
+              const parsed = JSON.parse(rule.channel_ids_json) as unknown;
+              if (Array.isArray(parsed)) channelIds = parsed.filter((item): item is string => typeof item === 'string');
+            } catch {
+              continue;
+            }
+            if (sentHour.count >= rule.max_per_hour) {
+              const firstChannelId = channelIds[0] ?? 'rate-limited';
+              this.db.prepare(
+                "INSERT INTO alert_deliveries (id, rule_id, rule_name, channel_id, channel_name, metric, severity, message, status, attempts, error, created_at) VALUES (?, ?, ?, ?, 'rate-limit', ?, 'critical', ?, 'suppressed', 0, 'Hourly alert rate limit reached', ?)",
+              ).run(snowflakeId(), rule.id, rule.name, firstChannelId, metric, message, now.toISOString());
+              this.db.prepare('UPDATE alert_rules SET last_triggered_at = ? WHERE id = ?').run(now.toISOString(), rule.id);
+              continue;
+            }
+            this.db.prepare('UPDATE alert_rules SET last_triggered_at = ? WHERE id = ?').run(now.toISOString(), rule.id);
+            for (const channelId of channelIds) {
+              if (this.closing || this.closed) break;
+              const channel = this.db.prepare('SELECT * FROM alert_channels WHERE id = ? AND enabled = 1').get(channelId) as ChannelRow | undefined;
+              if (channel) {
+                await this.dispatch(channel, {
+                  ruleId: rule.id,
+                  ruleName: rule.name,
+                  metric,
+                  severity: 'critical',
+                  message,
+                }).catch(() => {});
+              }
+            }
+          } catch {
+            // Isolate individual rule failures so notifications never crash deploy pipelines.
+          }
+        }
+      } catch {
+        // Never let deploy-failure alert dispatch throw.
+      }
+    })();
+    this.activeNotifications.add(task);
+    try { await task; } finally { this.activeNotifications.delete(task); }
   }
 
   async testChannel(id: string, actorId: string): Promise<AlertDelivery> {
@@ -602,27 +753,40 @@ export class AlertsManager {
             continue;
           }
           // Per-hour rate limit check
-          const sentHour = this.db.prepare(
-            "SELECT COUNT(*) AS count FROM alert_deliveries WHERE rule_id = ? AND status = 'sent' AND created_at >= ?",
-          ).get(rule.id, oneHourAgo) as { count: number };
-          const channelIds = JSON.parse(rule.channel_ids_json) as string[];
-          if (sentHour.count >= rule.max_per_hour) {
-            const firstChannelId = channelIds[0] ?? 'rate-limited';
-            this.db.prepare(
-              "INSERT INTO alert_deliveries (id, rule_id, rule_name, channel_id, channel_name, metric, severity, message, status, attempts, error, created_at) VALUES (?, ?, ?, ?, 'rate-limit', ?, ?, ?, 'suppressed', 0, 'Hourly alert rate limit reached', ?)",
-            ).run(snowflakeId(), rule.id, rule.name, firstChannelId, rule.metric, severity, message, now.toISOString());
-            this.db.prepare('UPDATE alert_rules SET last_triggered_at = ? WHERE id = ?').run(now.toISOString(), rule.id);
-            continue;
-          }
-
-          this.db.prepare('UPDATE alert_rules SET last_triggered_at = ? WHERE id = ?').run(now.toISOString(), rule.id);
-          for (const channelId of channelIds) {
-            const channel = this.db.prepare('SELECT * FROM alert_channels WHERE id = ? AND enabled = 1').get(channelId) as ChannelRow | undefined;
-            if (channel) {
-              await this.dispatch(channel, { ruleId: rule.id, ruleName: rule.name, metric: rule.metric, severity, message });
+          try {
+            const sentHour = this.db.prepare(
+              "SELECT COUNT(*) AS count FROM alert_deliveries WHERE rule_id = ? AND status = 'sent' AND created_at >= ?",
+            ).get(rule.id, oneHourAgo) as { count: number };
+            let channelIds: string[] = [];
+            try {
+              const parsed = JSON.parse(rule.channel_ids_json) as unknown;
+              if (Array.isArray(parsed)) channelIds = parsed.filter((item): item is string => typeof item === 'string');
+            } catch {
+              continue;
             }
+            if (sentHour.count >= rule.max_per_hour) {
+              const firstChannelId = channelIds[0] ?? 'rate-limited';
+              this.db.prepare(
+                "INSERT INTO alert_deliveries (id, rule_id, rule_name, channel_id, channel_name, metric, severity, message, status, attempts, error, created_at) VALUES (?, ?, ?, ?, 'rate-limit', ?, ?, ?, 'suppressed', 0, 'Hourly alert rate limit reached', ?)",
+              ).run(snowflakeId(), rule.id, rule.name, firstChannelId, rule.metric, severity, message, now.toISOString());
+              this.db.prepare('UPDATE alert_rules SET last_triggered_at = ? WHERE id = ?').run(now.toISOString(), rule.id);
+              continue;
+            }
+
+            this.db.prepare('UPDATE alert_rules SET last_triggered_at = ? WHERE id = ?').run(now.toISOString(), rule.id);
+            for (const channelId of channelIds) {
+              if (this.closing || this.closed) break;
+              const channel = this.db.prepare('SELECT * FROM alert_channels WHERE id = ? AND enabled = 1').get(channelId) as ChannelRow | undefined;
+              if (channel) {
+                await this.dispatch(channel, { ruleId: rule.id, ruleName: rule.name, metric: rule.metric, severity, message }).catch(() => {});
+              }
+            }
+          } catch {
+            // Isolate individual rule failures so remaining alerts still evaluate.
           }
         }
+      } catch {
+        // Notification evaluation must never crash the control plane.
       } finally {
         release?.();
       }
@@ -633,14 +797,25 @@ export class AlertsManager {
 
   start() {
     if (this.timer || this.closing || this.closed) return;
-    this.timer = setInterval(() => { void this.evaluate(); }, this.intervalMs);
+    this.timer = setInterval(() => { void this.evaluate().catch(() => {}); }, this.intervalMs);
     this.timer.unref();
+    // Run an initial check shortly after restart so disk alerts resume promptly.
+    const warmupDelay = Math.min(5_000, this.intervalMs);
+    this.warmupTimer = setTimeout(() => {
+      this.warmupTimer = undefined;
+      if (!this.closing && !this.closed) void this.evaluate().catch(() => {});
+    }, warmupDelay);
+    this.warmupTimer.unref();
   }
 
   async close() {
     this.closing = true;
+    if (this.warmupTimer) { clearTimeout(this.warmupTimer); this.warmupTimer = undefined; }
     if (this.timer) { clearInterval(this.timer); this.timer = undefined; }
-    if (this.activeTick) await this.activeTick;
+    if (this.activeTick) await this.activeTick.catch(() => {});
+    if (this.activeNotifications.size > 0) {
+      await Promise.allSettled(Array.from(this.activeNotifications));
+    }
     if (!this.closed) { this.closed = true; this.db.close(); }
   }
 }

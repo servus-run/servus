@@ -6,12 +6,22 @@ import { AppError } from './errors.js';
 import { canonicalDnsName } from '../agent/acme/dns01.js';
 import { validEnvFilePath } from '../shared/build-options.js';
 import { databaseAccessSchema, databasePortAllowed } from '../shared/database-access.js';
+import {
+  digestAuthEntrySchema,
+  digestRealmSchema,
+  hostnameSchema,
+  htpasswdEntrySchema,
+  ipAllowEntrySchema,
+  pathPrefixSchema,
+  redirectTargetSchema,
+  trustedProxiesSchema,
+} from '../shared/route-validation.js';
 import { entityIdSchema } from '../shared/snowflake.js';
 import {registryCredentialSchema,gitSshCredentialSchema,canonicalRegistry,imageRegistry,normalizeKnownHosts,parseSshRepository} from '../shared/source-credentials.js';
 
+export { hostnameSchema };
 export const nameSchema = z.string().min(1).max(63).regex(/^[a-z0-9][a-z0-9-]*$/, 'Use lowercase letters, numbers and hyphens');
 const imageSchema = z.string().min(1).max(300).regex(/^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*$/,'Enter a valid image reference');
-export const hostnameSchema = z.string().min(1).max(253).toLowerCase().refine(value=>value.split('.').every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)),'Enter valid DNS labels without protocol or port');
 const targetSchema = z.string().min(2).max(255).refine(value=>value.startsWith('/')&&!value.includes('\0')&&!value.split('/').includes('..')&&value!=='/'&&!value.startsWith('/var/run/docker.sock')&&!value.startsWith('/proc')&&!value.startsWith('/sys'),'Use an absolute container path outside protected directories');
 const kindSchema = z.enum(['app','postgres','redis','mariadb','mysql','mongodb']);
 const buildResourcesSchema = z.object({
@@ -22,45 +32,11 @@ const buildResourcesSchema = z.object({
 const sourceBuilderSchema = z.enum(['dockerfile', 'auto', 'railpack', 'nixpacks', 'buildpacks']);
 const sourceSchema = z.discriminatedUnion('type',[
   z.object({type:z.literal('image')}).strict(),
-  z.object({type:z.literal('git'),repository:z.string().url().max(1000),branch:z.string().min(1).max(200).regex(/^[^\s\x00-\x1f~^:?*\[\\]+$/),context:z.string().max(255).default('.'),dockerfile:z.string().max(255).default('Dockerfile'),builder:sourceBuilderSchema.optional(),envFile:z.string().refine(validEnvFilePath,'Use a relative file path outside Git and build configuration files').optional(),buildResources:buildResourcesSchema.optional(),sharedGithub:z.boolean().optional(),ssh:gitSshCredentialSchema.optional(),credential:z.object({username:z.string().min(1).max(256).regex(/^[^\x00-\x20\x7f:=]+$/),token:z.string().min(1).max(4096).regex(/^[^\x00-\x20\x7f]+$/).optional(),secretRef:z.string().uuid().optional()}).strict().refine(v=>Boolean(v.token)!==Boolean(v.secretRef)).optional()}).strict(),
+  z.object({type:z.literal('git'),repository:z.string().url().max(1000),branch:z.string().min(1).max(200).regex(/^[^\s\x00-\x1f~^:?*\[\\]+$/),context:z.string().max(255).default('.'),dockerfile:z.string().max(255).default('Dockerfile'),builder:sourceBuilderSchema.optional(),envFile:z.string().refine(validEnvFilePath,'Use a relative file path outside Git and build configuration files').optional(),buildResources:buildResourcesSchema.optional(),sharedGithub:z.boolean().optional(),githubCommitStatus:z.boolean().optional(),ssh:gitSshCredentialSchema.optional(),credential:z.object({username:z.string().min(1).max(256).regex(/^[^\x00-\x20\x7f:=]+$/),token:z.string().min(1).max(4096).regex(/^[^\x00-\x20\x7f]+$/).optional(),secretRef:z.string().uuid().optional()}).strict().refine(v=>Boolean(v.token)!==Boolean(v.secretRef)).optional()}).strict(),
   z.object({type:z.literal('dockerfile'),dockerfileContent:z.string().min(4).max(65536).refine(v=>!v.includes('\0') && /^\s*(?:#[^\n]*\n|\s)*FROM\s+\S+/im.test(v),'Inline Dockerfile must include a FROM instruction'),envFile:z.string().refine(validEnvFilePath,'Use a relative file path outside Git and build configuration files').optional(),buildResources:buildResourcesSchema.optional()}).strict(),
   z.object({type:z.literal('upload'),uploadId:entityIdSchema,filename:z.string().max(255).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),context:z.string().max(255).default('.'),dockerfile:z.string().max(255).default('Dockerfile'),builder:sourceBuilderSchema.default('auto'),envFile:z.string().refine(validEnvFilePath,'Use a relative file path outside Git and build configuration files').optional(),buildResources:buildResourcesSchema.optional()}).strict(),
 ]);
 const envSchema = z.object({name:z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(128),value:z.string().max(32000).optional(),secret:z.boolean().optional(),secretRef:z.string().uuid().optional()}).strict();
-const pathPrefixSchema = z.string().min(1).max(128).refine(
-  value => value === '/' || (/^\/[A-Za-z0-9._~/-]*[A-Za-z0-9._~-]$/.test(value) && !value.includes('//') && !value.split('/').includes('..')),
-  'Path prefix must start with / and contain no traversal or double slashes',
-);
-function validIpOrCidr(entry: string): boolean {
-  const parts = entry.split('/');
-  if (parts.length > 2) return false;
-  const addr = parts[0]!;
-  const version = isIP(addr);
-  if (version === 0) return false;
-  if (parts.length === 1) return true;
-  if (!/^(?:0|[1-9][0-9]*)$/.test(parts[1]!)) return false;
-  const prefix = Number(parts[1]);
-  return version === 4 ? prefix >= 0 && prefix <= 32 : prefix >= 0 && prefix <= 128;
-}
-const ipAllowEntrySchema = z.string().min(3).max(64).refine(validIpOrCidr, 'Enter a valid IPv4/IPv6 address or CIDR block');
-const htpasswdEntrySchema = z.string().min(10).max(200).regex(
-  /^[A-Za-z0-9._-]{1,64}:(?:\$(?:2[aby]|apr1)\$[A-Za-z0-9./$]{10,120}|\{SHA\}[A-Za-z0-9+/=]{20,64})$/,
-  'Basic auth entries must use hashed htpasswd credentials (bcrypt, apr1 or {SHA})',
-);
-const redirectTargetSchema = z.string().url().max(500).refine(value => {
-  if (value.includes('$') || value.includes('`') || /[\x00-\x20\x7f]/.test(value)) return false;
-  try {
-    const url = new URL(value);
-    return (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password;
-  } catch { return false; }
-}, 'Redirect target must be an http(s) URL without credentials or regex variables');
-const trustedProxiesSchema = z.object({
-  depth: z.number().int().min(1).max(10).optional(),
-  excludedIps: z.array(ipAllowEntrySchema).min(1).max(32).optional(),
-}).strict().refine(
-  value => (value.depth !== undefined) !== (value.excludedIps !== undefined),
-  'Trusted proxies must specify either a hop depth or excluded proxy IP/CIDR ranges, not both',
-);
 const domainSchema = z.object({
   hostname: hostnameSchema,
   port: z.number().int().min(1).max(65535),
@@ -72,11 +48,13 @@ const domainSchema = z.object({
   ipAllowList: z.array(ipAllowEntrySchema).min(1).max(32).optional(),
   trustedProxies: trustedProxiesSchema.optional(),
   basicAuth: z.object({ users: z.array(htpasswdEntrySchema).min(1).max(20) }).strict().optional(),
+  digestAuth: z.object({ users: z.array(digestAuthEntrySchema).min(1).max(20), realm: digestRealmSchema.optional() }).strict().optional(),
   redirectTarget: redirectTargetSchema.optional(),
   redirectPermanent: z.boolean().optional(),
 }).strict();
 const mountSchema = z.object({type:z.enum(['volume','file','bind']),name:nameSchema,target:targetSchema,readOnly:z.boolean().optional(),content:z.string().max(32000).optional(),source:z.string().max(1000).optional()}).strict();
-const resourcesSchema = z.object({cpu:z.number().min(0.1).max(64),memoryMb:z.number().int().min(32).max(131072)}).strict();
+const resourcesSchema = z.object({cpu:z.number().min(0.1).max(64).optional(),memoryMb:z.number().int().min(32).max(131072).optional()}).strict().refine(value=>value.cpu!==undefined||value.memoryMb!==undefined,'Specify a CPU limit, a memory limit, or both');
+const restartPolicySchema = z.enum(['always', 'on-failure', 'none']);
 const databaseSchema = z.object({database:z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]*$/).max(63),user:z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]*$/).max(63),password:z.string().min(12).max(128).optional(),passwordSecretRef:z.string().uuid().optional()}).strict();
 const notesSchema = z.string().max(4000).refine(value => !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value), 'Notes cannot contain control characters');
 const servicePortSchema = z.object({
@@ -98,7 +76,7 @@ const deploymentStrategySchema = z.object({
   failureAction: z.enum(['rollback', 'pause', 'continue']).default('rollback'),
   monitorSeconds: z.number().int().min(5).max(300).default(15),
 }).strict();
-const fields={kind:kindSchema.optional(),source:sourceSchema.optional(),environment:z.array(envSchema).max(100).optional(),domains:z.array(domainSchema).max(20).optional(),mounts:z.array(mountSchema).max(20).optional(),resources:resourcesSchema.optional(),database:databaseSchema.optional(),databaseAccess:databaseAccessSchema.optional(),registry:registryCredentialSchema.nullable().optional(),ports:z.array(servicePortSchema).max(10).optional(),endpointMode:endpointModeSchema.optional(),healthcheck:healthcheckSchema.optional(),deploymentStrategy:deploymentStrategySchema.optional(),notes:notesSchema.optional()};
+const fields={kind:kindSchema.optional(),source:sourceSchema.optional(),environment:z.array(envSchema).max(100).optional(),domains:z.array(domainSchema).max(20).optional(),mounts:z.array(mountSchema).max(20).optional(),resources:resourcesSchema.optional(),database:databaseSchema.optional(),databaseAccess:databaseAccessSchema.optional(),registry:registryCredentialSchema.nullable().optional(),ports:z.array(servicePortSchema).max(10).optional(),endpointMode:endpointModeSchema.optional(),healthcheck:healthcheckSchema.optional(),deploymentStrategy:deploymentStrategySchema.optional(),restartPolicy:restartPolicySchema.optional(),notes:notesSchema.optional()};
 export const newServiceSchema=z.object({name:nameSchema,image:imageSchema.optional(),port:z.number().int().min(1).max(65535).optional(),hostname:hostnameSchema.optional(),replicas:z.number().int().min(1).max(5).default(1),...fields}).strict();
 export const servicePatchSchema=z.object({expectedRevision:z.number().int().positive(),image:imageSchema.optional(),port:z.number().int().min(1).max(65535).optional(),hostname:hostnameSchema.optional(),replicas:z.number().int().min(1).max(5).optional(),...fields}).strict();
 
@@ -195,7 +173,7 @@ export function validateConfiguration(config: ServiceConfiguration & {replicas?:
 }
 
 export function configurationOf(input: ServiceConfiguration): ServiceConfiguration {
-  return {kind:input.kind??'app',source:input.source??{type:'image'},environment:input.environment??[],domains:input.domains,mounts:(input.mounts??[]).map(mount=>({...mount,readOnly:mount.readOnly??mount.type==='file'})),resources:input.resources,database:input.database,databaseAccess:input.databaseAccess,registry:input.registry,ports:input.ports,endpointMode:input.endpointMode,healthcheck:input.healthcheck,deploymentStrategy:input.deploymentStrategy,notes:input.notes};
+  return {kind:input.kind??'app',source:input.source??{type:'image'},environment:input.environment??[],domains:input.domains,mounts:(input.mounts??[]).map(mount=>({...mount,readOnly:mount.readOnly??mount.type==='file'})),resources:input.resources,database:input.database,databaseAccess:input.databaseAccess,registry:input.registry,ports:input.ports,endpointMode:input.endpointMode,healthcheck:input.healthcheck,deploymentStrategy:input.deploymentStrategy,restartPolicy:input.restartPolicy,notes:input.notes};
 }
 
 export function parseServicePatch(value:unknown): ServicePatch { return servicePatchSchema.parse(value); }

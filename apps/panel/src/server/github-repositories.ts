@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import type { Service } from '../shared/types.js';
 import { AppError } from './errors.js';
 import type { Store } from './store.js';
 
@@ -126,4 +127,95 @@ export function registerGithubRepositories(app: FastifyInstance, options: Github
     if (!parsed.success) throw new AppError('GITHUB_RESPONSE_INVALID', 'GitHub returned an invalid branch list', 502);
     return { branches: parsed.data.map(item => item.name), page, nextPage: result.nextPage };
   });
+}
+
+export function parseGithubRepoSlug(repositoryUrl: string): { owner: string; repo: string } | null {
+  const sshMatch = /^git@github\.com:([^/]+)\/([^/]+?)(?:\.git)?$/i.exec(repositoryUrl.trim());
+  if (sshMatch) {
+    const [, repoOwner, repoName] = sshMatch;
+    if (!owner.safeParse(repoOwner).success || !repositoryName.safeParse(repoName).success) return null;
+    return { owner: repoOwner!, repo: repoName! };
+  }
+  try {
+    const parsed = new URL(repositoryUrl);
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') return null;
+    const parts = parsed.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '').split('/');
+    if (parts.length !== 2) return null;
+    const [repoOwner, repoName] = parts as [string, string];
+    if (!owner.safeParse(repoOwner).success || !repositoryName.safeParse(repoName).success) return null;
+    return { owner: repoOwner, repo: repoName };
+  } catch {
+    return null;
+  }
+}
+
+export type GithubCommitStatusState = 'pending' | 'success' | 'failure' | 'error';
+
+/**
+ * Best-effort GitHub commit status reporting for GitHub-hosted services.
+ * Respects per-service `source.githubCommitStatus === false` opt-out and never throws.
+ */
+export async function reportGithubCommitStatus(options: {
+  store: Store;
+  service: Service;
+  commitSha: string | null | undefined;
+  state: GithubCommitStatusState;
+  description: string;
+  targetUrl?: string;
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<boolean> {
+  const { store, service, commitSha, state, description, targetUrl } = options;
+  if (service.source?.type !== 'git') return false;
+  if (service.source.githubCommitStatus === false) return false;
+  if (!commitSha || !/^[a-f0-9]{40,64}$/i.test(commitSha)) return false;
+  const slug = parseGithubRepoSlug(service.source.repository);
+  if (!slug) return false;
+
+  let token: string | null = null;
+  try {
+    if (service.source.sharedGithub) {
+      token = store.vault.githubConnection()?.token ?? null;
+    } else if (service.source.credential?.secretRef) {
+      const raw = JSON.parse(store.vault.getServiceSecret(service.source.credential.secretRef, service.id, 'git')) as { token?: unknown };
+      if (typeof raw.token === 'string' && raw.token) token = raw.token;
+    } else if (service.source.credential?.token) {
+      token = service.source.credential.token;
+    }
+  } catch {
+    return false;
+  }
+  if (!token) return false;
+
+  const fetchImpl = options.fetch ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 8_000);
+  timer.unref();
+  try {
+    const url = `https://api.github.com/repos/${encodeURIComponent(slug.owner)}/${encodeURIComponent(slug.repo)}/statuses/${encodeURIComponent(commitSha)}`;
+    const response = await fetchImpl(url, {
+      method: 'POST',
+      redirect: 'error',
+      signal: controller.signal,
+      headers: {
+        accept: 'application/vnd.github+json',
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        'x-github-api-version': '2022-11-28',
+        'user-agent': 'Servus',
+      },
+      body: JSON.stringify({
+        state,
+        context: `servus/deploy/${service.name}`,
+        description: description.slice(0, 140),
+        ...(targetUrl ? { target_url: targetUrl } : {}),
+      }),
+    });
+    await response.body?.cancel();
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }

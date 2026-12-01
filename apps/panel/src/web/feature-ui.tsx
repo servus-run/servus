@@ -39,6 +39,7 @@ export function FeatureModal({
   initialFocus?: RefObject<HTMLElement | null>;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const pressedOutsideRef = useRef(false);
   const id = useId();
   useEffect(() => {
     const dialog = ref.current;
@@ -46,18 +47,32 @@ export function FeatureModal({
     initialFocus?.current?.focus();
     return () => dialog?.close();
   }, [initialFocus]);
+  const isOutsideDialog = (event: React.PointerEvent<HTMLDialogElement>, dialog: HTMLDialogElement) => {
+    const r = dialog.getBoundingClientRect();
+    return event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom;
+  };
+  const supportsClosedBy = typeof HTMLDialogElement !== "undefined" && "closedBy" in HTMLDialogElement.prototype;
   return (
     <dialog
       ref={ref}
       className="modal"
       aria-labelledby={`${id}-title`}
       aria-describedby={`${id}-description`}
+      {...({ closedby: dismissible ? "any" : "none" } as Record<string, string>)}
       onCancel={(event) => {
         if (!dismissible) event.preventDefault();
       }}
       onClose={(event) => { if (!event.currentTarget.open) onClose(); }}
-      onClick={(event) => {
-        if (dismissible && event.target === event.currentTarget) event.currentTarget.close();
+      onPointerDown={(event) => {
+        if (!dismissible || supportsClosedBy) return;
+        pressedOutsideRef.current = isOutsideDialog(event, event.currentTarget);
+      }}
+      onPointerUp={(event) => {
+        if (!dismissible || supportsClosedBy) return;
+        if (pressedOutsideRef.current && isOutsideDialog(event, event.currentTarget)) {
+          event.currentTarget.close();
+        }
+        pressedOutsideRef.current = false;
       }}
     >
       <div className="modal-heading">

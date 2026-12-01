@@ -1,7 +1,8 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUpRight, Layers, Plus } from 'lucide-react';
+import { ArrowUpRight, Layers, Plus, ShieldCheck } from 'lucide-react';
 import type { ComposeAction, ComposeCertificateStatus, ComposeConfiguration, ComposeWorkload } from '../shared/compose.js';
+import type { SecurityScanSummary } from '../shared/security.js';
 import type { ServiceMetrics } from '../shared/types.js';
 import { api } from './api.js';
 import { FeatureError, FeatureLoading, FeatureModal } from './feature-ui.js';
@@ -228,6 +229,26 @@ function ComposeItem({ workload, canWrite }: { workload: ComposeWorkload; canWri
     enabled: expanded && workload.deployedRevision !== null,
     refetchInterval: expanded ? 5000 : false,
   });
+  const security = useQuery({
+    queryKey: ['compose-security', workload.id],
+    queryFn: ({ signal }) =>
+      api<{ workloadId: string; images: string[]; latestScan: SecurityScanSummary | null; canWrite: boolean }>(
+        `/compose/${workload.id}/security`,
+        { signal },
+      ),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const scanSecurity = useMutation({
+    mutationFn: () =>
+      api<{ workloadId: string; latestScan: SecurityScanSummary | null }>(`/compose/${workload.id}/security/scan`, {
+        method: 'POST',
+        body: {},
+      }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['compose-security', workload.id] });
+    },
+  });
   const refresh = () => {
     void client.invalidateQueries({ queryKey: ['compose-project', workload.projectId] });
     void client.invalidateQueries({ queryKey: ['compose-actions', workload.id] });
@@ -258,7 +279,14 @@ function ComposeItem({ workload, canWrite }: { workload: ComposeWorkload; canWri
   });
   const busy = operation.isPending || actions.data?.some((item) => item.status === 'queued' || item.status === 'running');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmStop, setConfirmStop] = useState(false);
   const [verified, setVerified] = useState<Record<string, boolean>>({});
+  const logsPreRef = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    if (expanded && logsPreRef.current && logs.data?.logs) {
+      logsPreRef.current.scrollTop = logsPreRef.current.scrollHeight;
+    }
+  }, [expanded, logs.data?.logs]);
 
   return (
     <article className="compose-workload-card">
@@ -266,6 +294,16 @@ function ComposeItem({ workload, canWrite }: { workload: ComposeWorkload; canWri
         <h3>
           <span>{workload.name}</span>
           <span className={`badge status-${workload.state}`}>{workload.state}</span>
+          {security.data?.latestScan ? (
+            <span
+              className={`badge ${security.data.latestScan.criticalCount > 0 || security.data.latestScan.highCount > 0 || security.data.latestScan.osEosl ? 'status-failed' : 'status-running'}`}
+              title={`Last scanned ${security.data.latestScan.finishedAt ? new Date(security.data.latestScan.finishedAt).toLocaleString() : ''}`}
+            >
+              {security.data.latestScan.totalCount === 0 && !security.data.latestScan.osEosl
+                ? '0 CVEs'
+                : `${security.data.latestScan.criticalCount}C / ${security.data.latestScan.highCount}H · ${security.data.latestScan.totalCount} CVEs${security.data.latestScan.osEosl ? ' · EOL' : ''}`}
+            </span>
+          ) : null}
         </h3>
         <span className="servus-help mono">
           Rev {workload.revision} · Deployed {workload.deployedRevision ?? 'none'}
@@ -319,11 +357,29 @@ function ComposeItem({ workload, canWrite }: { workload: ComposeWorkload; canWri
                 key={type}
                 type="button"
                 disabled={busy || (type !== 'deploy' && workload.deployedRevision === null)}
-                onClick={() => operation.mutate(type)}
+                onClick={() => {
+                  if (type === 'stop') {
+                    operation.reset();
+                    setConfirmStop(true);
+                  } else {
+                    operation.mutate(type);
+                  }
+                }}
               >
                 {type[0]!.toUpperCase() + type.slice(1)}
               </button>
             ))}
+            {canWrite && (security.data?.images?.length ?? 0) > 0 ? (
+              <button
+                type="button"
+                className="button button-small"
+                disabled={scanSecurity.isPending}
+                onClick={() => scanSecurity.mutate()}
+              >
+                <ShieldCheck size={13} aria-hidden="true" />
+                {scanSecurity.isPending ? 'Scanning CVEs...' : 'Scan CVEs'}
+              </button>
+            ) : null}
             <button type="button" className="button button-small button-danger" disabled={busy} onClick={() => setConfirmDelete(true)}>
               Remove
             </button>
@@ -331,7 +387,7 @@ function ComposeItem({ workload, canWrite }: { workload: ComposeWorkload; canWri
         ) : null}
       </div>
 
-      <FeatureError error={operation.error || load.error} />
+      <FeatureError error={operation.error || load.error || scanSecurity.error} />
       {workload.lastError ? <div className="error-notice" role="alert" style={{ margin: 0 }}>{workload.lastError}</div> : null}
 
       {expanded ? (
@@ -358,9 +414,45 @@ function ComposeItem({ workload, canWrite }: { workload: ComposeWorkload; canWri
           <h4 style={{ margin: 0, fontSize: 13 }}>Runtime logs</h4>
           <FeatureError error={logs.error} />
           <div className="servus-terminal-box">
-            <pre className="servus-terminal-pre">{logs.data?.logs ?? 'No runtime logs available.'}</pre>
+            <pre ref={logsPreRef} className="servus-terminal-pre">{logs.data?.logs ?? 'No runtime logs available.'}</pre>
           </div>
         </div>
+      ) : null}
+
+      {confirmStop ? (
+        <FeatureModal
+          title={`Stop ${workload.name}?`}
+          description="Stopping this Compose workload will stop all of its containers until you start it again."
+          onClose={() => {
+            operation.reset();
+            setConfirmStop(false);
+          }}
+          dismissible={!operation.isPending}
+        >
+          <div style={{ padding: '16px 24px 0' }}><FeatureError error={operation.error} /></div>
+          <div className="sv-confirm-actions">
+            <button
+              type="button"
+              className="button"
+              autoFocus
+              disabled={operation.isPending}
+              onClick={() => {
+                operation.reset();
+                setConfirmStop(false);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="button button-danger"
+              disabled={operation.isPending}
+              onClick={() => operation.mutate('stop', { onSuccess: () => setConfirmStop(false) })}
+            >
+              Stop workload
+            </button>
+          </div>
+        </FeatureModal>
       ) : null}
 
       {confirmDelete ? (

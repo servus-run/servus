@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { digestAuthEntrySchema, digestRealmSchema, htpasswdEntrySchema } from './route-validation.js';
 
 export const composeName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/);
 export const composeGitCredentialSchema = z.object({
@@ -16,7 +17,15 @@ export const composeSourceSchema = z.discriminatedUnion('type', [
     credential: composeGitCredentialSchema.optional(),
   }).strict(),
 ]);
-export const composeDomainSchema = z.object({ hostname: z.string().min(1).max(253).toLowerCase().refine(value => value.split('.').every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))), service: composeName, port: z.number().int().min(1).max(65535), https: z.boolean().default(false), redirectHttps: z.boolean().optional() }).strict().refine(value=>!value.redirectHttps||value.https,{message:'HTTP redirects require HTTPS for the same domain',path:['redirectHttps']});
+export const composeDomainSchema = z.object({
+  hostname: z.string().min(1).max(253).toLowerCase().refine(value => value.split('.').every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))),
+  service: composeName,
+  port: z.number().int().min(1).max(65535),
+  https: z.boolean().default(false),
+  redirectHttps: z.boolean().optional(),
+  basicAuth: z.object({ users: z.array(htpasswdEntrySchema).min(1).max(20) }).strict().optional(),
+  digestAuth: z.object({ users: z.array(digestAuthEntrySchema).min(1).max(20), realm: digestRealmSchema.optional() }).strict().optional(),
+}).strict().refine(value=>!value.redirectHttps||value.https,{message:'HTTP redirects require HTTPS for the same domain',path:['redirectHttps']});
 export const composeBuildSecretSchema = z.object({
   id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/),
   value: z.string().min(1).max(32768).optional(),
@@ -32,7 +41,7 @@ export type ComposeConfiguration = z.infer<typeof composeConfigSchema>;
 export type ComposeOperationType = 'deploy' | 'start' | 'stop' | 'restart' | 'destroy';
 export interface ComposeWorkload { id: string; projectId: string; name: string; revision: number; deployedRevision: number | null; state: 'pending' | 'running' | 'stopped' | 'failed' | 'deleted'; sourceType: 'inline' | 'git'; domains: z.infer<typeof composeDomainSchema>[]; createdAt: string; updatedAt: string; lastError: string | null }
 export interface ComposeAction { id: string; workloadId: string; projectId: string; type: ComposeOperationType; status: 'queued' | 'running' | 'succeeded' | 'failed'; revision: number; error: string | null; createdAt: string; updatedAt: string; logs: string }
-export interface ComposeApplyRequest { operationId: string; workloadId: string; projectId: string; revision: number; type: ComposeOperationType; configuration: ComposeConfiguration; certificateRetry?: {hostname:string} }
+export interface ComposeApplyRequest { operationId: string; workloadId: string; projectId: string; revision: number; type: ComposeOperationType; configuration: ComposeConfiguration; certificateRetry?: {hostname:string}; allowPublishedPorts?: boolean }
 export interface ComposeApplyResult { state: 'running' | 'stopped' | 'deleted'; revision: number; logs: string }
 export interface ComposeCertificateStatus { hostname:string;checkedAt:string;status:'not_found'|'active'|'expired'|'not_yet_valid';publicVerified:boolean;eventsAvailable:boolean;notBefore?:string;expiresAt?:string;fingerprint?:string;lastFailure?:{observedAt:string;operation:'issuance'|'renewal';category:'dns'|'rate_limit'|'contact'|'challenge'|'other'} }
 export const COMPOSE_SCHEMA_SQL = `

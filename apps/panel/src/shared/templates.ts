@@ -10,9 +10,20 @@ export type ApplicationTemplateId =
   | 'gitea'
   | 'metabase';
 
+export type ApplicationTemplateCategory =
+  | 'cms'
+  | 'automation'
+  | 'monitoring'
+  | 'storage'
+  | 'analytics'
+  | 'backend'
+  | 'security'
+  | 'developer';
+
 export interface ApplicationTemplate {
   id: ApplicationTemplateId;
   name: string;
+  category: ApplicationTemplateCategory;
   description: string;
   version: string;
   images: string[];
@@ -25,6 +36,7 @@ export const APPLICATION_TEMPLATES: ApplicationTemplate[] = [
   {
     id: 'wordpress',
     name: 'WordPress',
+    category: 'cms',
     description: 'WordPress with its own MariaDB database and persistent site files.',
     version: '2026-11-17.1',
     images: ['wordpress:7.1.4-php8.4-apache', 'mariadb:11.4.13'],
@@ -34,6 +46,7 @@ export const APPLICATION_TEMPLATES: ApplicationTemplate[] = [
   {
     id: 'n8n',
     name: 'n8n',
+    category: 'automation',
     description: 'Workflow automation with persistent data and an installation-specific encryption key.',
     version: '2026-11-17.2',
     images: ['docker.n8n.io/n8nio/n8n:2.48.4'],
@@ -43,6 +56,7 @@ export const APPLICATION_TEMPLATES: ApplicationTemplate[] = [
   {
     id: 'uptime-kuma',
     name: 'Uptime Kuma',
+    category: 'monitoring',
     description: 'Availability monitoring with a persistent local database.',
     version: '2026-11-17.1',
     images: ['louislam/uptime-kuma:2.5.11'],
@@ -52,6 +66,7 @@ export const APPLICATION_TEMPLATES: ApplicationTemplate[] = [
   {
     id: 'grafana',
     name: 'Grafana',
+    category: 'monitoring',
     description: 'Dashboards and data-source management with persistent configuration.',
     version: '2026-11-17.1',
     images: ['grafana/grafana:13.3.1'],
@@ -61,6 +76,7 @@ export const APPLICATION_TEMPLATES: ApplicationTemplate[] = [
   {
     id: 'minio',
     name: 'MinIO',
+    category: 'storage',
     description: 'S3-compatible object storage with persistent data and a separate console.',
     version: '2026-11-17.1',
     images: ['ghcr.io/coollabsio/minio:RELEASE.2025-10-15T17-29-55Z'],
@@ -71,6 +87,7 @@ export const APPLICATION_TEMPLATES: ApplicationTemplate[] = [
   {
     id: 'umami',
     name: 'Umami Analytics',
+    category: 'analytics',
     description: 'Privacy-focused web analytics backed by a private PostgreSQL 17 database.',
     version: '2026-11-26.1',
     images: ['ghcr.io/umami-software/umami:postgresql-v2.15.1', 'postgres:17-alpine'],
@@ -80,6 +97,7 @@ export const APPLICATION_TEMPLATES: ApplicationTemplate[] = [
   {
     id: 'pocketbase',
     name: 'PocketBase',
+    category: 'backend',
     description: 'Lightweight Go backend with embedded SQLite, real-time subscriptions and admin dashboard.',
     version: '2026-11-26.1',
     images: ['ghcr.io/muchobien/pocketbase:0.25.8'],
@@ -89,6 +107,7 @@ export const APPLICATION_TEMPLATES: ApplicationTemplate[] = [
   {
     id: 'vaultwarden',
     name: 'Vaultwarden',
+    category: 'security',
     description: 'Bitwarden-compatible self-hosted password manager with persistent encrypted vault storage.',
     version: '2026-11-26.1',
     images: ['vaultwarden/server:1.33.2-alpine'],
@@ -98,6 +117,7 @@ export const APPLICATION_TEMPLATES: ApplicationTemplate[] = [
   {
     id: 'gitea',
     name: 'Gitea',
+    category: 'developer',
     description: 'Self-hosted Git service with repositories, issues and pull requests persisted on disk.',
     version: '2026-11-26.1',
     images: ['gitea/gitea:1.23-rootless'],
@@ -107,6 +127,7 @@ export const APPLICATION_TEMPLATES: ApplicationTemplate[] = [
   {
     id: 'metabase',
     name: 'Metabase',
+    category: 'analytics',
     description: 'Self-hosted business intelligence and SQL dashboards with persistent metadata.',
     version: '2026-11-26.1',
     images: ['metabase/metabase:v0.52.8'],

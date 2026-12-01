@@ -249,23 +249,22 @@ export async function createApp(options: AppOptions) {
   const metricsHistory = registerMetricsHistory(app,{store,serviceAccess,agentRequest:runtimeRequest,agentConnection:options.agentConnection,maintenance,startCollector:options.metricsCollector?.start,intervalMs:options.metricsCollector?.intervalMs,now:options.metricsCollector?.now,maxRows:options.metricsCollector?.maxRows});
   registerLogsHistory(app,{store,serviceAccess,agentRequest:runtimeRequest,agentConnection:options.agentConnection,maintenance,startCollector:options.logsCollector?.start,intervalMs:options.logsCollector?.intervalMs,now:options.logsCollector?.now,maxRows:options.logsCollector?.maxRows});
   registerVolumeBackups(app,{store,serviceAccess,agentConnection:options.agentConnection,agentRequest:runtimeRequest,maintenance});
-  const compose=registerCompose(app,{store,session:req=>session(req,!['GET','HEAD','OPTIONS'].includes(req.method)),projectAccess,agentRequest:runtimeRequest,agentConnection:options.agentConnection,maintenance});
-  registerTemplates(app,{session,projectAccess,createWorkload:compose.createWorkload});
-  await registerDeployWebhooks(app,{store,serviceAccess});
-  registerHostDomainRoutes(app,hostDomains,session);
-
   function administrator(req:FastifyRequest,mutation=false) {
     const auth=session(req,mutation);
     if(auth.user.role!=='admin')throw new AppError('FORBIDDEN','Administrator access required',403);
     return auth.user;
   }
+  const workspaceExtras=registerWorkspaceExtras(app,{store,session,projectAccess,administrator,agentRequest:runtimeRequest,agentConnection:options.agentConnection});
+  const alerts=registerAlerts(app,{store,administrator,metricsHistory,agentRequest:runtimeRequest,agentConnection:options.agentConnection,maintenance,startEvaluator:options.alertsEvaluator?.start,intervalMs:options.alertsEvaluator?.intervalMs,now:options.alertsEvaluator?.now,fetch:options.alertsEvaluator?.fetch});
+  const compose=registerCompose(app,{store,session:req=>session(req,!['GET','HEAD','OPTIONS'].includes(req.method)),projectAccess,agentRequest:runtimeRequest,agentConnection:options.agentConnection,maintenance,onDeployFailed:event=>alerts.notifyDeployFailure({kind:'compose',...event})});
+  registerTemplates(app,{session,projectAccess,createWorkload:compose.createWorkload});
+  await registerDeployWebhooks(app,{store,serviceAccess,workspaceExtras});
+  registerHostDomainRoutes(app,hostDomains,session);
   registerUpdates(app,{administrator,socketPath:options.updaterSocketPath,applyEnabled:options.updaterApplyEnabled,currentVersion:options.updaterCurrentVersion ?? BUILD_INFO.version});
   registerInstallationBackups(app,{administrator,socketPath:options.updaterSocketPath,applyEnabled:options.updaterApplyEnabled,approvalSecretPath:options.installationBackupApprovalSecretPath});
-  registerAlerts(app,{store,administrator,metricsHistory,agentRequest:runtimeRequest,agentConnection:options.agentConnection,maintenance,startEvaluator:options.alertsEvaluator?.start,intervalMs:options.alertsEvaluator?.intervalMs,now:options.alertsEvaluator?.now,fetch:options.alertsEvaluator?.fetch});
-  registerWorkspaceExtras(app,{store,session,projectAccess,administrator,agentRequest:runtimeRequest,agentConnection:options.agentConnection});
-  registerSecurity(app,{store,securityStore:options.securityStore,session,administrator,serviceAccess,prefix});
+  registerSecurity(app,{store,securityStore:options.securityStore,session,administrator,serviceAccess,agentRequest:runtimeRequest,agentConnection:options.agentConnection,prefix});
   registerSourceUploads(app,{dataDir:options.dataDir,store,session,projectAccess});
-  registerRemoteMcp(app,apiTokens);
+  registerRemoteMcp(app,apiTokens,store);
   registerHostAdmin(app,{store,administrator,allowedOrigins,agentConnection:options.agentConnection,runtimeRequest,maintenance,onUpgrade:req=>{upgrades.add(req);requestReleases.get(req)?.();}});
   registerDbAdminTools(app,{store,serviceAccess,runtimeRequest,agentConnection:options.agentConnection});
   registerPlatformSettings(app,{dataDir:options.dataDir,store,administrator});
@@ -775,7 +774,7 @@ export async function createApp(options: AppOptions) {
   }
   app.get<{Params:{id:string};Querystring:{tail?:string;since?:string}}>(`${prefix}/services/:id/logs`,async req=>{
     serviceAccess(req,req.params.id);
-    const tail=z.coerce.number().int().min(1).max(500).default(200).parse(req.query.tail);
+    const tail=z.coerce.number().int().min(1).max(500).default(500).parse(req.query.tail);
     const since=req.query.since?z.string().max(50).regex(/^[0-9TZ:.+\-]+$/).parse(req.query.since):undefined;
     const result=await runtimeRequest<import('../shared/types.js').ServiceLogs>(`/services/${req.params.id}/logs?tail=${tail}${since?`&since=${encodeURIComponent(since)}`:''}`);
     return {lines:store.vault.redact(result.lines.join('\n')).split('\n').filter(Boolean)};
@@ -785,6 +784,135 @@ export async function createApp(options: AppOptions) {
   app.get(`${prefix}/host/metrics`,async req=>{
     administrator(req);
     return runtimeRequest<import('../shared/types.js').HostMetrics>('/host/metrics',undefined,{...options.agentConnection,timeoutMs:10_000});
+  });
+  app.get(`${prefix}/monitor/workloads`, async req => {
+    const { user } = session(req);
+    const projects = store.listProjects(user);
+    if (!projects.length) return { sampledAt: new Date().toISOString(), projects: [] };
+    const projectMap = new Map(projects.map(p => [p.id, p]));
+    const visibleServices = store.listServices().filter(s => projectMap.has(s.projectId));
+    const composeRows = store.db.prepare(
+      'SELECT id, project_id, name, state FROM compose_workloads WHERE deleted_at IS NULL ORDER BY name ASC',
+    ).all() as Array<{ id: string; project_id: string; name: string; state: string }>;
+    const visibleCompose = composeRows.filter(c => projectMap.has(c.project_id));
+
+    type MonitorWorkload = {
+      id: string;
+      kind: 'service' | 'compose';
+      serviceKind: string;
+      projectId: string;
+      projectName: string;
+      name: string;
+      state: string;
+      containers: number;
+      cpuPercent: number;
+      memoryBytes: number;
+      memoryLimitBytes: number;
+      memoryPercent: number | null;
+      networkRxBytes: number;
+      networkTxBytes: number;
+    };
+
+    const items: MonitorWorkload[] = [];
+    const batchSize = 6;
+    const tasks: Array<() => Promise<MonitorWorkload>> = [
+      ...visibleServices.map(svc => async () => {
+        let m: import('../shared/types.js').ServiceMetrics | null = null;
+        if (svc.state === 'running') {
+          try {
+            m = await runtimeRequest<import('../shared/types.js').ServiceMetrics>(
+              `/services/${svc.id}/metrics`,
+              undefined,
+              { ...options.agentConnection, timeoutMs: 3_000 },
+            );
+          } catch {
+            const latest = metricsHistory.query(svc, '1h').samples.filter(s => s.status === 'ok').at(-1);
+            if (latest) {
+              m = {
+                cpuPercent: latest.cpuPercent ?? 0,
+                memoryBytes: latest.memoryBytes ?? 0,
+                memoryLimitBytes: latest.memoryLimitBytes ?? 0,
+                networkRxBytes: 0,
+                networkTxBytes: 0,
+                containers: latest.containers ?? 0,
+              };
+            }
+          }
+        }
+        const memoryBytes = m?.memoryBytes ?? 0;
+        const memoryLimitBytes = m?.memoryLimitBytes ?? 0;
+        return {
+          id: svc.id,
+          kind: 'service' as const,
+          serviceKind: svc.kind ?? 'app',
+          projectId: svc.projectId,
+          projectName: projectMap.get(svc.projectId)!.name,
+          name: svc.name,
+          state: svc.state,
+          containers: m?.containers ?? 0,
+          cpuPercent: m?.cpuPercent ?? 0,
+          memoryBytes,
+          memoryLimitBytes,
+          memoryPercent: memoryLimitBytes > 0 ? (memoryBytes / memoryLimitBytes) * 100 : null,
+          networkRxBytes: m?.networkRxBytes ?? 0,
+          networkTxBytes: m?.networkTxBytes ?? 0,
+        };
+      }),
+      ...visibleCompose.map(comp => async () => {
+        let m: import('../shared/types.js').ServiceMetrics | null = null;
+        if (comp.state === 'running') {
+          try {
+            m = await runtimeRequest<import('../shared/types.js').ServiceMetrics>(
+              `/compose/${comp.id}/metrics?projectId=${comp.project_id}`,
+              undefined,
+              { ...options.agentConnection, timeoutMs: 3_000 },
+            );
+          } catch { /* fallback zeros */ }
+        }
+        const memoryBytes = m?.memoryBytes ?? 0;
+        const memoryLimitBytes = m?.memoryLimitBytes ?? 0;
+        return {
+          id: comp.id,
+          kind: 'compose' as const,
+          serviceKind: 'compose',
+          projectId: comp.project_id,
+          projectName: projectMap.get(comp.project_id)!.name,
+          name: comp.name,
+          state: comp.state,
+          containers: m?.containers ?? 0,
+          cpuPercent: m?.cpuPercent ?? 0,
+          memoryBytes,
+          memoryLimitBytes,
+          memoryPercent: memoryLimitBytes > 0 ? (memoryBytes / memoryLimitBytes) * 100 : null,
+          networkRxBytes: m?.networkRxBytes ?? 0,
+          networkTxBytes: m?.networkTxBytes ?? 0,
+        };
+      }),
+    ];
+
+    for (let i = 0; i < tasks.length; i += batchSize) {
+      const slice = tasks.slice(i, i + batchSize);
+      const settled = await Promise.all(slice.map(fn => fn()));
+      items.push(...settled);
+    }
+
+    const byProject = new Map<string, { id: string; name: string; totalMemoryBytes: number; totalCpuPercent: number; workloads: MonitorWorkload[] }>();
+    for (const item of items) {
+      let group = byProject.get(item.projectId);
+      if (!group) {
+        group = { id: item.projectId, name: item.projectName, totalMemoryBytes: 0, totalCpuPercent: 0, workloads: [] };
+        byProject.set(item.projectId, group);
+      }
+      group.totalMemoryBytes += item.memoryBytes;
+      group.totalCpuPercent += item.cpuPercent;
+      group.workloads.push(item);
+    }
+    const groupedProjects = Array.from(byProject.values()).map(group => ({
+      ...group,
+      workloads: group.workloads.sort((a, b) => b.memoryBytes - a.memoryBytes || b.cpuPercent - a.cpuPercent || a.name.localeCompare(b.name)),
+    })).sort((a, b) => b.totalMemoryBytes - a.totalMemoryBytes || a.name.localeCompare(b.name));
+
+    return { sampledAt: new Date().toISOString(), projects: groupedProjects };
   });
   registerConsole(app,{store,allowedOrigins,serviceAccess,agentConnection:options.agentConnection,runtimeRequest,maintenance,
     onUpgrade:req=>{upgrades.add(req);requestReleases.get(req)?.();},onReadOnlyStream:req=>{readOnlyStreams.add(req);}});

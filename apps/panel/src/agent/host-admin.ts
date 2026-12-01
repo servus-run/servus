@@ -294,12 +294,24 @@ export function registerHostAdminAgent(
     socket.on('close', cleanup);
     socket.on('error', cleanup);
     socket.on('message', (raw, isBinary) => {
-      if (closed || isBinary) return;
+      if (closed) return;
+      if (isBinary) {
+        if (socket.readyState === 1) socket.close(1008, 'Send terminal commands as JSON');
+        cleanup();
+        return;
+      }
       try {
         const parsed = consoleInputSchema.safeParse(JSON.parse(raw.toString('utf8')));
-        if (!parsed.success) return;
+        if (!parsed.success) {
+          if (socket.readyState === 1) socket.close(1008, 'Invalid terminal command');
+          cleanup();
+          return;
+        }
         if (parsed.data.type === 'input') child.stdin.write(parsed.data.data);
-      } catch { /* ignore malformed frame */ }
+      } catch {
+        if (socket.readyState === 1) socket.close(1008, 'Invalid terminal command');
+        cleanup();
+      }
     });
   });
 }

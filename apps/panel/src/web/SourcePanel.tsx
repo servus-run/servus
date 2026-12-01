@@ -33,6 +33,7 @@ function sourceDraft(service: Service, type = initialSourceChoice(service.source
     generateEnv: (source?.type === "git" || source?.type === "dockerfile" || source?.type === "upload") && source.envFile !== undefined,
     envFile: (source?.type === "git" || source?.type === "dockerfile" || source?.type === "upload") ? source.envFile ?? ".env" : ".env",
     knownHosts:source?.type==='git'?source.ssh?.knownHosts??'':'',rotateSsh:false,
+    githubCommitStatus: source?.type === "git" ? source.githubCommitStatus !== false : true,
     registryEnabled:Boolean(service.registry),registryServer:service.registry?.server??(()=>{try{return imageRegistry(service.image);}catch{return'docker.io';}})(),registryUsername:service.registry?.username??'',registryPassword:'',
   };
 }
@@ -47,7 +48,7 @@ function draftKey(draft: SourceDraft) {
     draft.type, draft.type === "github" ? draft.githubRepository : draft.repository,
     draft.branch, draft.context, draft.dockerfile, draft.builder, draft.generateEnv, ...(draft.generateEnv ? [draft.envFile] : []),
     ...(draft.type === "git" ? [draft.privateGit, ...(draft.privateGit ? [draft.gitUsername, draft.gitToken] : [])] : []),
-    draft.knownHosts,draft.rotateSsh,
+    draft.knownHosts,draft.rotateSsh,draft.githubCommitStatus,
   ]);
 }
 
@@ -158,6 +159,7 @@ export function SourcePanel({ service, admin }: { service: Service; admin: boole
         : type === "upload" ? { type: "upload", uploadId, ...(uploadFilename ? { filename: uploadFilename } : {}), ...(uploadSha256 ? { sha256: uploadSha256 } : {}), context, dockerfile, builder, ...(generateEnv ? { envFile } : {}) }
         : {
         type: "git", repository: selectedRepository, branch, context, dockerfile, ...(builder !== "dockerfile" ? { builder } : {}), ...(generateEnv ? { envFile } : {}),
+        ...(draft.githubCommitStatus === false ? { githubCommitStatus: false } : {}),
         ...(sshSource?{ssh:{knownHosts:draft.knownHosts,...(current.type==='git'&&current.repository===selectedRepository&&current.ssh?.secretRef&&!draft.rotateSsh?{secretRef:current.ssh.secretRef,publicKey:current.ssh.publicKey}:{})}}:type === "github" && (github.data?.connected || (current.type === "git" && current.sharedGithub)) ? { sharedGithub: true }
           : type === "github" && current.type === "git" && selectedRepository === current.repository && existingCredential ? { credential: existingCredential }
           : type === "git" && privateGit ? { credential: gitToken ? { username: gitUsername, token: gitToken } : { username: gitUsername, secretRef: existingCredential?.secretRef } } : {}),
@@ -258,6 +260,17 @@ export function SourcePanel({ service, admin }: { service: Service; admin: boole
           <SourceField label="Branch or ref" name="branch" className="mono" value={branch} required maxLength={200} placeholder="main"
             help="A branch, tag or commit to build." error={fieldError("SOURCE_REPOSITORY_OR_BRANCH")}
             onChange={event => update({ branch: event.target.value })} />
+          {(type === "github" || selectedRepository.toLowerCase().startsWith("https://github.com/")) ? (
+            <label className="checkbox-label" style={{ marginTop: 8 }}>
+              <input
+                type="checkbox"
+                name="github-commit-status"
+                checked={draft.githubCommitStatus}
+                onChange={event => update({ githubCommitStatus: event.target.checked })}
+              />
+              Post deployment statuses to GitHub commits (pending / success / failure)
+            </label>
+          ) : null}
         </section>
 
         <section className="source-section">

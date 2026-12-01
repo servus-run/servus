@@ -3,11 +3,13 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { entityIdSchema } from '../shared/snowflake.js';
+import { redactMcpPayload, redactSecretPatterns } from '../shared/mcp-redaction.js';
 import { BUILD_INFO } from './generated-build-info.js';
 import type { ApiTokens } from './api-tokens.js';
+import type { Store } from './store.js';
 import { AppError } from './errors.js';
 
-function createHttpMcpServer(app: FastifyInstance, authorization: string) {
+function createHttpMcpServer(app: FastifyInstance, authorization: string, store?: Store) {
   const server = new McpServer({ name: 'servus', version: BUILD_INFO.version || '0.3.0' });
   const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
   const mutate = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
@@ -33,13 +35,17 @@ function createHttpMcpServer(app: FastifyInstance, authorization: string) {
           const parsed = JSON.parse(text) as { error?: { message?: string } };
           if (parsed.error?.message) message = parsed.error.message;
         } catch { /* fallback */ }
-        return { isError: true, content: [{ type: 'text' as const, text: message }] };
+        const safeMessage = redactSecretPatterns(store ? store.vault.redact(message) : message);
+        return { isError: true, content: [{ type: 'text' as const, text: safeMessage }] };
       }
-      return { content: [{ type: 'text' as const, text }] };
+      const redacted = redactMcpPayload(text, store ? value => store.vault.redact(value) : undefined);
+      return { content: [{ type: 'text' as const, text: redacted }] };
     } catch (error) {
+      const rawError = error instanceof Error ? error.message : 'Request failed';
+      const safeError = redactSecretPatterns(store ? store.vault.redact(rawError) : rawError);
       return {
         isError: true,
-        content: [{ type: 'text' as const, text: error instanceof Error ? error.message : 'Request failed' }],
+        content: [{ type: 'text' as const, text: safeError }],
       };
     }
   };
@@ -91,7 +97,7 @@ function createHttpMcpServer(app: FastifyInstance, authorization: string) {
   return server;
 }
 
-export function registerRemoteMcp(app: FastifyInstance, apiTokens: ApiTokens) {
+export function registerRemoteMcp(app: FastifyInstance, apiTokens: ApiTokens, store?: Store) {
   const handle = async (req: FastifyRequest, reply: import('fastify').FastifyReply) => {
     // Authenticate bearer token strictly without session cookies
     apiTokens.authenticate(req);
@@ -106,7 +112,7 @@ export function registerRemoteMcp(app: FastifyInstance, apiTokens: ApiTokens) {
       });
     }
 
-    const server = createHttpMcpServer(app, authorization);
+    const server = createHttpMcpServer(app, authorization, store);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

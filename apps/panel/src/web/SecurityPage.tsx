@@ -21,6 +21,7 @@ import {
   type SecurityOverviewResponse,
 } from "../shared/security.js";
 import { api, errorMessage } from "./api.js";
+import { useI18n } from "./i18n.js";
 import { ServiceBrandIcon } from "./ServiceIcon.js";
 import { Skeleton } from "./Skeleton.js";
 import { useWindowVirtualRows } from "./useWindowVirtualRows.js";
@@ -48,8 +49,8 @@ function relativeTimeCompact(date: string | null | undefined): string {
   return `${days}d ago`;
 }
 
-function formatNumber(value: number): string {
-  return new Intl.NumberFormat("en").format(value);
+function formatNumber(value: number, locale = "en"): string {
+  return new Intl.NumberFormat(locale).format(value);
 }
 
 function formatOsLabel(family: string | null, name: string | null): string | null {
@@ -74,6 +75,8 @@ export function SecurityPage({
   onFiltersChange?: (patch: { filter?: SecurityOverviewFilter | undefined; q?: string | undefined }) => void;
 }) {
   const client = useQueryClient();
+  const { t, locale } = useI18n();
+  const formatNum = (value: number) => formatNumber(value, locale);
   const tableCaptionId = useId();
   const [filter, setFilter] = useState<SecurityOverviewFilter>(initialFilter);
   const [search, setSearch] = useState(initialQuery);
@@ -235,7 +238,7 @@ export function SecurityPage({
       {/* Header row */}
       <header className="sv-sec-header">
         <div className="sv-sec-title-group">
-          <h1 className="sv-sec-title">Security</h1>
+          <h1 className="sv-sec-title">{t("security.title", "Security")}</h1>
           <span
             className="sv-sec-db-chip"
             title={scanner.version ? `Trivy ${scanner.version}` : "Trivy vulnerability database"}
@@ -258,7 +261,7 @@ export function SecurityPage({
                 disabled={toggleAutoScan.isPending}
                 onChange={(event) => toggleAutoScan.mutate(event.target.checked)}
               />
-              <span>Auto-scan on deploy</span>
+              <span>{t("security.autoScan", "Auto-scan on deploy")}</span>
             </label>
           ) : null}
 
@@ -289,7 +292,7 @@ export function SecurityPage({
                 ) : (
                   <>
                     <RefreshCw size={14} aria-hidden="true" />
-                    <span>Scan fleet</span>
+                    <span>{t("security.scanFleet", "Scan fleet")}</span>
                   </>
                 )}
               </button>
@@ -355,14 +358,21 @@ export function SecurityPage({
           />
         </button>
 
-        <div className={`sv-sec-kpi-card ${totals.unsupportedOs > 0 ? "is-alert-eosl" : ""}`}>
+        <button
+          type="button"
+          className={`sv-sec-kpi-card is-interactive ${totals.unsupportedOs > 0 ? "is-alert-eosl" : ""} ${filter === "eosl" ? "is-selected" : ""}`}
+          aria-pressed={filter === "eosl"}
+          onClick={() => setFilterSynced(filter === "eosl" ? "all" : "eosl")}
+        >
           <div className="sv-sec-kpi-top">
             <span className="sv-sec-kpi-label">End-of-life OS</span>
             {totals.unsupportedOs > 0 ? <AlertTriangle size={14} className="sv-sec-eosl-icon" aria-hidden="true" /> : null}
           </div>
           <div className="sv-sec-kpi-val-row">
             <strong className="sv-sec-kpi-value">{formatNumber(totals.unsupportedOs)}</strong>
-            <span className="sv-sec-kpi-sub">{totals.unsupportedOs > 0 ? "Base upgrade needed" : "All supported"}</span>
+            <span className="sv-sec-kpi-sub">
+              {filter === "eosl" ? "Filtered" : totals.unsupportedOs > 0 ? "Base upgrade needed" : "All supported"}
+            </span>
           </div>
           <progress
             className="sv-sec-progress is-eosl"
@@ -370,7 +380,7 @@ export function SecurityPage({
             max={Math.max(1, totals.scannedServices)}
             aria-label="End-of-life operating systems share"
           />
-        </div>
+        </button>
       </section>
 
       {/* Filter + Search Toolbar */}
@@ -418,8 +428,8 @@ export function SecurityPage({
             aria-pressed={filter === "all"}
             onClick={() => setFilterSynced("all")}
           >
-            <span>All</span>
-            <span className="sv-status-pill-count">{counts.all}</span>
+            <span>{t("security.filter.all", "All")}</span>
+            <span className="sv-status-pill-count">{formatNum(counts.all)}</span>
           </button>
           <button
             type="button"
@@ -427,8 +437,8 @@ export function SecurityPage({
             aria-pressed={filter === "at_risk"}
             onClick={() => setFilterSynced("at_risk")}
           >
-            <span>At risk</span>
-            <span className="sv-status-pill-count">{counts.atRisk}</span>
+            <span>{t("security.filter.atRisk", "At risk")}</span>
+            <span className="sv-status-pill-count">{formatNum(counts.atRisk)}</span>
           </button>
           <button
             type="button"
@@ -436,9 +446,20 @@ export function SecurityPage({
             aria-pressed={filter === "clean"}
             onClick={() => setFilterSynced("clean")}
           >
-            <span>Clean</span>
-            <span className="sv-status-pill-count">{counts.clean}</span>
+            <span>{t("security.filter.clean", "Clean")}</span>
+            <span className="sv-status-pill-count">{formatNum(counts.clean)}</span>
           </button>
+          {totals.unsupportedOs > 0 || filter === "eosl" ? (
+            <button
+              type="button"
+              className={`sv-status-pill is-failed ${filter === "eosl" ? "is-active" : ""}`}
+              aria-pressed={filter === "eosl"}
+              onClick={() => setFilterSynced("eosl")}
+            >
+              <span>{t("security.filter.eosl", "EOL OS")}</span>
+              <span className="sv-status-pill-count">{formatNum(totals.unsupportedOs)}</span>
+            </button>
+          ) : null}
           {counts.unscanned > 0 ? (
             <button
               type="button"
@@ -446,8 +467,8 @@ export function SecurityPage({
               aria-pressed={filter === "unscanned"}
               onClick={() => setFilterSynced("unscanned")}
             >
-              <span>Unscanned</span>
-              <span className="sv-status-pill-count">{counts.unscanned}</span>
+              <span>{t("security.filter.unscanned", "Unscanned")}</span>
+              <span className="sv-status-pill-count">{formatNum(counts.unscanned)}</span>
             </button>
           ) : null}
         </div>

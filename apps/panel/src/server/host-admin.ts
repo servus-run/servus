@@ -60,6 +60,7 @@ export function registerHostAdmin(app: FastifyInstance, options: HostAdminOption
   const { store, administrator, runtimeRequest } = options;
   const tickets = new Map<string, HostConsoleTicket>();
   const closers = new Set<() => void>();
+  let pendingConnections = 0;
   const stopAll = () => {
     for (const close of [...closers]) close();
     tickets.clear();
@@ -139,11 +140,23 @@ export function registerHostAdmin(app: FastifyInstance, options: HostAdminOption
       socket.close(1012, 'Service is temporarily unavailable');
       return;
     }
+    if (pendingConnections >= 100) {
+      socket.close(1013, 'Too many pending console connections');
+      return;
+    }
+    pendingConnections++;
     let phase: 'authentication' | 'connecting' | 'ready' = 'authentication';
+    let pendingSlot = true;
     let closed = false;
     let ticket: HostConsoleTicket | undefined;
     let upstream: WebSocket | undefined;
     let checkSession: ReturnType<typeof setInterval> | undefined;
+    const releasePending = () => {
+      if (pendingSlot) {
+        pendingSlot = false;
+        pendingConnections--;
+      }
+    };
     const timeout = setTimeout(() => {
       socket.close(1008, 'Console connection timed out');
       close();
@@ -154,6 +167,7 @@ export function registerHostAdmin(app: FastifyInstance, options: HostAdminOption
       if (closed) return;
       closed = true;
       clearTimeout(timeout);
+      releasePending();
       if (checkSession) clearInterval(checkSession);
       closers.delete(close);
       if (socket.readyState === WebSocket.OPEN) socket.close(1000, 'Host console ended');
@@ -175,6 +189,7 @@ export function registerHostAdmin(app: FastifyInstance, options: HostAdminOption
           return;
         }
         const payload = Array.isArray(data) ? Buffer.concat(data) : data instanceof ArrayBuffer ? Buffer.from(data) : data;
+        if (phase !== 'ready' && payload.length > 256) { socket.close(1008, 'Invalid console authentication'); return; }
         let parsed: unknown;
         try { parsed = JSON.parse(payload.toString('utf8')); } catch { socket.close(1008, 'Invalid terminal command'); return; }
         if (phase === 'connecting') { socket.close(1008, 'Console is not ready'); return; }
@@ -213,6 +228,7 @@ export function registerHostAdmin(app: FastifyInstance, options: HostAdminOption
           upstream.on('open', () => {
             if (closed || !isAdminActive() || socket.readyState !== WebSocket.OPEN) { close(); return; }
             phase = 'ready';
+            releasePending();
             clearTimeout(timeout);
             socket.send(JSON.stringify({ type: 'ready' }), (err) => { if (err) close(); });
           });

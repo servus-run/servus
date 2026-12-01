@@ -11,8 +11,36 @@ export const SEVERITY_RANK: Record<VulnerabilitySeverity, number> = {
   UNKNOWN: 4,
 };
 
-export const SECURITY_OVERVIEW_FILTERS = ['all', 'at_risk', 'clean', 'unscanned'] as const;
+export const SECURITY_OVERVIEW_FILTERS = ['all', 'at_risk', 'clean', 'unscanned', 'eosl'] as const;
 export type SecurityOverviewFilter = (typeof SECURITY_OVERVIEW_FILTERS)[number];
+
+export interface ImageTagCandidate {
+  tag: string;
+  image: string;
+}
+
+export interface ImageTagsResult {
+  image: string;
+  repository: string;
+  currentTag: string;
+  newerTags: ImageTagCandidate[];
+}
+
+export interface CandidateTagScanResult {
+  tag: string;
+  image: string;
+  osFamily: string | null;
+  osName: string | null;
+  osEosl: boolean;
+  criticalCount: number;
+  highCount: number;
+  mediumCount: number;
+  lowCount: number;
+  unknownCount: number;
+  fixableCount: number;
+  totalCount: number;
+  scannedAt: string;
+}
 
 export type SecurityScanStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 

@@ -131,7 +131,10 @@ export class DockerRuntime {
     if (existing) {
       if (existing.Spec.Labels?.['panel.owner'] !== OWNER) throw new Error('Ingress name belongs to another service.');
       const currentArgs=existing.Spec.TaskTemplate?.ContainerSpec?.Args??[];
-      const nextArgs=withComposeProvider(currentArgs);
+      let nextArgs=withComposeProvider(currentArgs);
+      if (!nextArgs.some(arg => arg.startsWith('--providers.swarm.refreshSeconds='))) {
+        nextArgs = [...nextArgs, '--providers.swarm.refreshSeconds=2'];
+      }
       if (existing.Spec.TaskTemplate?.RestartPolicy?.Condition !== 'any'||nextArgs.length!==currentArgs.length) {
         await this.docker.getService(INGRESS_SERVICE).update({ ...existing.Spec, version: existing.Version.Index,
           TaskTemplate: { ...existing.Spec.TaskTemplate, ContainerSpec:{...existing.Spec.TaskTemplate?.ContainerSpec,Args:nextArgs}, RestartPolicy: { ...existing.Spec.TaskTemplate?.RestartPolicy, Condition: 'any' } } });
@@ -155,6 +158,7 @@ export class DockerRuntime {
     }
     await this.pull(this.ingressImage);
     const args=withComposeProvider(['--providers.swarm.endpoint=unix:///var/run/docker.sock', '--providers.swarm.exposedbydefault=false',
+      '--providers.swarm.refreshSeconds=2',
       `--providers.swarm.network=${INGRESS_NETWORK}`, '--entrypoints.web.address=:8080', '--api.dashboard=false', '--log.level=WARN']);
     if(https)args.push('--entrypoints.websecure.address=:8443',`--certificatesresolvers.servus.acme.email=${https.email}`,
       '--certificatesresolvers.servus.acme.storage=/letsencrypt/acme.json','--certificatesresolvers.servus.acme.httpchallenge.entrypoint=web',
@@ -326,7 +330,19 @@ export class DockerRuntime {
         domains.forEach((domain, index) => {
           Object.assign(labels, compileDomainLabels(service.id, index, domain, Boolean(host && isHostApplication(domain.hostname, host))));
         });
-        const limits = service.resources || { cpu: 1, memoryMb: service.kind === 'mysql' || service.kind === 'mongodb' ? 512 : 256 };
+        const defaultMemoryMb = service.kind === 'mysql' || service.kind === 'mongodb' ? 512 : 256;
+        const resourceLimits: { MemoryBytes?: number; NanoCPUs?: number } = service.resources
+          ? {
+              ...(service.resources.memoryMb !== undefined ? { MemoryBytes: service.resources.memoryMb * 1024 * 1024 } : {}),
+              ...(service.resources.cpu !== undefined ? { NanoCPUs: Math.round(service.resources.cpu * 1e9) } : {}),
+            }
+          : { MemoryBytes: defaultMemoryMb * 1024 * 1024, NanoCPUs: 1_000_000_000 };
+        const restartPolicy =
+          service.restartPolicy === 'none'
+            ? { Condition: 'none' }
+            : service.restartPolicy === 'on-failure'
+              ? { Condition: 'on-failure', MaxAttempts: 5 }
+              : { Condition: 'any' };
         let placement;
         if (stateful(service)) {
           const node = (await this.docker.info()).Swarm?.NodeID;
@@ -343,8 +359,8 @@ export class DockerRuntime {
               ...(healthCheck ? { HealthCheck: healthCheck } : {}),
               Labels: { 'panel.owner': OWNER, 'panel.service': service.id, 'panel.revision': String(service.revision), 'panel.operation': operationId } },
             Networks: [{ Target: projectNetwork, Aliases: [service.name] }, ...(!databaseKind(service) && domains.length ? [{ Target: INGRESS_NETWORK }] : [])],
-            ...(placement ? { Placement: placement } : {}), RestartPolicy: { Condition: 'any', MaxAttempts: 3 },
-            Resources: { Limits: { MemoryBytes: limits.memoryMb * 1024 * 1024, NanoCPUs: Math.round(limits.cpu * 1e9) } } },
+            ...(placement ? { Placement: placement } : {}), RestartPolicy: restartPolicy,
+            Resources: { Limits: resourceLimits } },
           UpdateConfig: compileUpdateConfig(service, stateful(service)),
           RollbackConfig: { Parallelism: 1, Order: 'stop-first' },
         };
@@ -415,7 +431,7 @@ export class DockerRuntime {
     if (!inspected.State.Running) throw new Error('The selected container is not running.');
     return this.docker.getContainer(chosen);
   }
-  async logs(id: string, tail = 100, since?: string): Promise<ServiceLogs> {
+  async logs(id: string, tail = 500, since?: string): Promise<ServiceLogs> {
     const lines: string[] = [];
     const directory = join(this.dataDir, 'build-logs', id);
     if (existsSync(directory)) {

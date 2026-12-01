@@ -1,11 +1,14 @@
 import type { DomainConfig } from '../shared/types.js';
+import { escapeTraefikRuleValue } from '../shared/route-validation.js';
 import { httpsRedirectLabels, httpsRouteLabels } from './https-routing.js';
 
 export function compileDomainRule(domain: Pick<DomainConfig, 'hostname' | 'pathPrefix'>): string {
+  const safeHost = escapeTraefikRuleValue(domain.hostname, 'host');
   if (domain.pathPrefix && domain.pathPrefix !== '/') {
-    return `Host(\`${domain.hostname}\`) && PathPrefix(\`${domain.pathPrefix}\`)`;
+    const safePath = escapeTraefikRuleValue(domain.pathPrefix, 'path');
+    return `Host(\`${safeHost}\`) && PathPrefix(\`${safePath}\`)`;
   }
-  return `Host(\`${domain.hostname}\`)`;
+  return `Host(\`${safeHost}\`)`;
 }
 
 /**
@@ -47,6 +50,14 @@ export function compileDomainLabels(
   if (domain.basicAuth?.users.length) {
     const mw = `${route}-basicauth`;
     labels[`traefik.http.middlewares.${mw}.basicauth.users`] = domain.basicAuth.users.join(',');
+    routeMiddlewares.push(mw);
+  }
+  if (domain.digestAuth?.users.length) {
+    const mw = `${route}-digestauth`;
+    labels[`traefik.http.middlewares.${mw}.digestauth.users`] = domain.digestAuth.users.join(',');
+    if (domain.digestAuth.realm) {
+      labels[`traefik.http.middlewares.${mw}.digestauth.realm`] = domain.digestAuth.realm;
+    }
     routeMiddlewares.push(mw);
   }
   if (domain.redirectTarget) {

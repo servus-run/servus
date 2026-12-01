@@ -152,7 +152,7 @@ export function registerConsole(app:FastifyInstance,options:ConsoleOptions) {
       busy=true;
       const before=new Date(Date.now()-1000).toISOString();
       try{
-        const result=await options.runtimeRequest<import('../shared/types.js').ServiceLogs>(`/services/${req.params.id}/logs?tail=200${cursor?`&since=${encodeURIComponent(cursor)}`:''}`);
+        const result=await options.runtimeRequest<import('../shared/types.js').ServiceLogs>(`/services/${req.params.id}/logs?tail=500${cursor?`&since=${encodeURIComponent(cursor)}`:''}`);
         if(ended)return;
         const current=store.getSession(req.cookies.panel_session!),currentService=store.getService(req.params.id);
         if(!current||!currentService||!store.canAccess(current.user,currentService.projectId)){close();return;}

@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { EphemeralDbToolKind, EphemeralDbToolSession } from '../shared/db-admin.js';
 import type { SecretVault } from '../shared/secrets.js';
+import { escapeTraefikRuleValue, hostnameSchema } from '../shared/route-validation.js';
 import { entityIdSchema } from '../shared/snowflake.js';
 import type { AgentMaintenanceGate } from './maintenance.js';
 
@@ -18,7 +19,7 @@ const startToolSchema = z.object({
   user: z.string().min(1).max(63),
   passwordSecretRef: z.string().uuid(),
   ttlMinutes: z.number().int().min(5).max(60).default(15),
-  hostDomain: z.string().min(1).max(253).optional(),
+  hostDomain: hostnameSchema.optional(),
   ingressPort: z.number().int().min(1).max(65535).default(18080),
   httpsEnabled: z.boolean().default(false),
 }).strict();
@@ -156,7 +157,10 @@ export function registerDbAdminToolsAgent(
       const authPass = randomBytes(18).toString('base64url');
       const shortId = req.params.id.replaceAll('-', '').slice(0, 10);
       const nonce = randomBytes(3).toString('hex');
-      const hostname = data.hostDomain ? `dbadmin-${shortId}-${nonce}.${data.hostDomain}` : `dbadmin-${shortId}.localhost`;
+      const hostname = escapeTraefikRuleValue(
+        data.hostDomain ? `dbadmin-${shortId}-${nonce}.${data.hostDomain}` : `dbadmin-${shortId}.localhost`,
+        'host',
+      );
       const useHttps = Boolean(data.hostDomain && data.httpsEnabled);
       const url = useHttps ? `https://${hostname}/` : `http://${hostname}${data.ingressPort === 80 ? '' : `:${data.ingressPort}`}/`;
 

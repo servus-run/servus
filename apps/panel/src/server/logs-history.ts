@@ -44,7 +44,7 @@ const querySchema = z.object({
   window: z.enum(['1h', '6h', '24h', '7d']).default('24h'),
   q: z.string().max(200).default(''),
   level: z.enum(['all', 'error', 'warn', 'info']).default('all'),
-  limit: z.coerce.number().int().min(1).max(500).default(200),
+  limit: z.coerce.number().int().min(1).max(500).default(500),
 }).strict();
 
 interface LogRow {
@@ -244,7 +244,7 @@ export class LogsHistory {
 
   start() {
     if (this.timer || this.closing || this.closed) return;
-    this.timer = setInterval(() => { void this.tick(); }, this.intervalMs);
+    this.timer = setInterval(() => { void this.tick().catch(() => {}); }, this.intervalMs);
     this.timer.unref();
   }
 
@@ -254,7 +254,7 @@ export class LogsHistory {
       clearInterval(this.timer);
       this.timer = undefined;
     }
-    if (this.activeTick) await this.activeTick;
+    if (this.activeTick) await this.activeTick.catch(() => {});
     if (!this.closed) {
       this.closed = true;
       this.db.close();

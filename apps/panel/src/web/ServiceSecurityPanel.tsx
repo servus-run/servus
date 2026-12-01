@@ -15,6 +15,8 @@ import {
 } from "lucide-react";
 import {
   VULNERABILITY_SEVERITIES,
+  type CandidateTagScanResult,
+  type ImageTagsResult,
   type SecurityFinding,
   type SecurityFindingsPageResponse,
   type ServiceSecurityResponse,
@@ -23,6 +25,7 @@ import {
 import type { Service } from "../shared/types.js";
 import { api, apiDownload, errorMessage } from "./api.js";
 import { FeatureModal } from "./feature-ui.js";
+import { useI18n } from "./i18n.js";
 import { Skeleton } from "./Skeleton.js";
 import { useWindowVirtualRows } from "./useWindowVirtualRows.js";
 
@@ -63,8 +66,8 @@ function relativeTimeCompact(date: string | null | undefined): string {
   return `${days}d ago`;
 }
 
-function formatNumber(value: number): string {
-  return new Intl.NumberFormat("en").format(value);
+function formatNumber(value: number, locale = "en"): string {
+  return new Intl.NumberFormat(locale).format(value);
 }
 
 function formatOsLabel(family: string | null, name: string | null): string | null {
@@ -93,6 +96,8 @@ export function ServiceSecurityPanel({
   canWrite?: boolean;
 }) {
   const client = useQueryClient();
+  const { locale } = useI18n();
+  const formatNum = (value: number) => formatNumber(value, locale);
   const tableCaptionId = useId();
   const nativeSwitch = useMemo(() => supportsNativeSwitch(), []);
 
@@ -102,6 +107,14 @@ export function ServiceSecurityPanel({
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedFinding, setSelectedFinding] = useState<SecurityFinding | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [tagResults, setTagResults] = useState<ImageTagsResult | null>(null);
+  const [scannedTags, setScannedTags] = useState<Record<string, CandidateTagScanResult>>({});
+  const [scanningTag, setScanningTag] = useState<string | null>(null);
+  const [confirmSwitchTag, setConfirmSwitchTag] = useState<{ tag: string; image: string } | null>(null);
+  const [tagError, setTagError] = useState<string | null>(null);
+  const [switchSuccess, setSwitchSuccess] = useState<string | null>(null);
+  const isImageService = !service.source || service.source.type === "image";
+  const isDeployedDatabase = Boolean(service.kind && service.kind !== "app" && service.deployedRevision !== null);
 
   useEffect(() => {
     const id = window.setTimeout(() => setDebouncedSearch(search), 180);
@@ -194,6 +207,58 @@ export function ServiceSecurityPanel({
     onError: (err) => setExportError(errorMessage(err)),
   });
 
+  const checkNewerTags = useMutation({
+    mutationFn: () => api<ImageTagsResult>(`/services/${service.id}/security/image-tags`),
+    onMutate: () => {
+      setTagError(null);
+      setSwitchSuccess(null);
+    },
+    onSuccess: (res) => {
+      setTagResults(res);
+    },
+    onError: (err) => setTagError(errorMessage(err)),
+  });
+
+  const scanCandidateTag = useMutation({
+    mutationFn: (tag: string) =>
+      api<CandidateTagScanResult>(`/services/${service.id}/security/scan-tag`, {
+        method: "POST",
+        body: { tag },
+      }),
+    onMutate: (tag) => {
+      setTagError(null);
+      setScanningTag(tag);
+    },
+    onSuccess: (res) => {
+      setScannedTags((prev) => ({ ...prev, [res.tag]: res }));
+    },
+    onError: (err) => setTagError(errorMessage(err)),
+    onSettled: () => setScanningTag(null),
+  });
+
+  const switchImageTag = useMutation({
+    mutationFn: (tag: string) =>
+      api(`/services/${service.id}/security/switch-tag`, {
+        method: "POST",
+        body: { tag },
+      }),
+    onMutate: () => {
+      setTagError(null);
+      setSwitchSuccess(null);
+    },
+    onSuccess: (_data, tag) => {
+      setConfirmSwitchTag(null);
+      setTagResults(null);
+      setScannedTags({});
+      setSwitchSuccess(`Switched image tag to ${tag} and queued deployment.`);
+      void client.invalidateQueries({ queryKey: ["service", service.id] });
+      void client.invalidateQueries({ queryKey: ["service-actions", service.id] });
+      void client.invalidateQueries({ queryKey: ["service-security", service.id] });
+      void client.invalidateQueries({ queryKey: ["security-overview"] });
+    },
+    onError: (err) => setTagError(errorMessage(err)),
+  });
+
   const items = useMemo<SecurityFinding[]>(() => {
     const seen = new Set<string>();
     const flat: SecurityFinding[] = [];
@@ -270,6 +335,20 @@ export function ServiceSecurityPanel({
 
   return (
     <div className="sv-audit-stack">
+      {scan?.osEosl ? (
+        <div className="sv-eosl-banner" role="alert">
+          <AlertTriangle size={18} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }} />
+          <div>
+            <strong>
+              {osLabel ? `${osLabel} has reached End of Service Life (EOSL).` : "Base operating system has reached End of Service Life (EOSL)."}
+            </strong>{" "}
+            <span>
+              This base OS no longer receives upstream security updates. Upgrade to a newer supported image tag to restore security patching.
+            </span>
+          </div>
+        </div>
+      ) : null}
+
       {/* Asymmetric 2-Column Audit Hero */}
       <div className="sv-audit-hero">
         {/* Left Card: Image Audit & Severity Composition */}
@@ -322,7 +401,7 @@ export function ServiceSecurityPanel({
           {/* Proportional 8px Severity Composition Bar */}
           <div className="sv-audit-comp-section">
             <div className="sv-audit-comp-meta">
-              <strong className="sv-audit-total-num">{formatNumber(totalAll)}</strong>
+              <strong className="sv-audit-total-num">{formatNum(totalAll)}</strong>
               <span className="sv-audit-total-label">
                 {totalAll === 1 ? "advisory detected" : "advisories detected"}
               </span>
@@ -362,7 +441,7 @@ export function ServiceSecurityPanel({
               onClick={() => setSeverityFilter(null)}
             >
               <span>All</span>
-              <strong>{formatNumber(totalAll)}</strong>
+              <strong>{formatNum(totalAll)}</strong>
             </button>
             {VULNERABILITY_SEVERITIES.map((sev) => {
               const count = severityCounts[sev];
@@ -378,7 +457,7 @@ export function ServiceSecurityPanel({
                 >
                   <span className={`sv-sev-dot is-${sev.toLowerCase()}`} aria-hidden="true" />
                   <span>{SEVERITY_LABELS[sev]}</span>
-                  <strong>{formatNumber(count)}</strong>
+                  <strong>{formatNum(count)}</strong>
                 </button>
               );
             })}
@@ -413,7 +492,7 @@ export function ServiceSecurityPanel({
                 {scan ? (
                   totalAll > 0 ? (
                     <>
-                      <strong>{formatNumber(fixableCount)}</strong> of {formatNumber(totalAll)} have a fix
+                      <strong>{formatNum(fixableCount)}</strong> of {formatNum(totalAll)} have a fix
                     </>
                   ) : (
                     "No patches needed"
@@ -485,6 +564,129 @@ export function ServiceSecurityPanel({
         </div>
       ) : null}
 
+      {isImageService ? (
+        <section className="sv-tag-updates-card" aria-labelledby="svc-tag-updates-heading">
+          <div className="sv-audit-card-head" style={{ marginBottom: 0 }}>
+            <div>
+              <h2 id="svc-tag-updates-heading" style={{ fontSize: 15, margin: 0 }}>Image tag updates</h2>
+              <p className="servus-help" style={{ margin: "4px 0 0" }}>
+                Check the registry for newer compatible tags of <span className="mono">{service.image}</span>, scan them before upgrading, and switch in one click.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="button button-small"
+              disabled={checkNewerTags.isPending}
+              onClick={() => checkNewerTags.mutate()}
+            >
+              {checkNewerTags.isPending ? (
+                <>
+                  <LoaderCircle size={13} className="spin" aria-hidden="true" />
+                  <span>Checking…</span>
+                </>
+              ) : (
+                <>
+                  <RefreshCw size={13} aria-hidden="true" />
+                  <span>Check newer tags</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {tagError ? (
+            <div className="error-notice" role="alert" style={{ margin: 0 }}>
+              <ShieldAlert size={15} aria-hidden="true" />
+              <span>{tagError}</span>
+            </div>
+          ) : null}
+
+          {switchSuccess ? (
+            <div className="sv-cron-preview" role="status">
+              <ShieldCheck size={14} aria-hidden="true" />
+              <span>{switchSuccess}</span>
+            </div>
+          ) : null}
+
+          {tagResults ? (
+            tagResults.newerTags.length === 0 ? (
+              <p className="servus-help" style={{ margin: 0 }}>
+                No newer tags found for <span className="mono">{tagResults.repository}:{tagResults.currentTag}</span>.
+              </p>
+            ) : (
+              <div style={{ display: "grid", gap: 8 }}>
+                {tagResults.newerTags.map((candidate) => {
+                  const candidateScan = scannedTags[candidate.tag];
+                  const isCandidateScanning = scanningTag === candidate.tag && scanCandidateTag.isPending;
+                  const delta = candidateScan && scan ? candidateScan.totalCount - scan.totalCount : null;
+                  return (
+                    <div key={candidate.tag} className="sv-tag-row">
+                      <div style={{ display: "grid", gap: 4 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <strong className="mono">{candidate.image}</strong>
+                          {candidateScan ? (
+                            <>
+                              <span className="servus-help mono">
+                                {candidateScan.criticalCount} C · {candidateScan.highCount} H · {candidateScan.mediumCount + candidateScan.lowCount + candidateScan.unknownCount} M/L
+                              </span>
+                              {delta !== null ? (
+                                <span className={`badge ${delta <= 0 ? "status-running" : "status-failed"}`}>
+                                  {delta === 0 ? "0 delta" : delta < 0 ? `${delta} CVEs` : `+${delta} CVEs`}
+                                </span>
+                              ) : null}
+                              {candidateScan.osEosl ? (
+                                <span className="sv-sec-eol-tag" title="Candidate OS reached End of Service Life">EOL</span>
+                              ) : null}
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        {canWrite ? (
+                          <>
+                            <button
+                              type="button"
+                              className="button button-small"
+                              disabled={scanCandidateTag.isPending}
+                              onClick={() => scanCandidateTag.mutate(candidate.tag)}
+                            >
+                              {isCandidateScanning ? (
+                                <>
+                                  <LoaderCircle size={12} className="spin" aria-hidden="true" />
+                                  <span>Scanning…</span>
+                                </>
+                              ) : (
+                                <span>{candidateScan ? "Rescan" : "Scan tag"}</span>
+                              )}
+                            </button>
+                            {!isDeployedDatabase ? (
+                              <button
+                                type="button"
+                                className="button button-primary button-small"
+                                disabled={switchImageTag.isPending}
+                                onClick={() => {
+                                  switchImageTag.reset();
+                                  setConfirmSwitchTag(candidate);
+                                }}
+                              >
+                                Switch &amp; deploy
+                              </button>
+                            ) : (
+                              <span className="servus-help" title="Upgrade deployed managed databases via Database Migration">
+                                Migrate DB to upgrade
+                              </span>
+                            )}
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : null}
+        </section>
+      ) : null}
+
       {/* Bottom Card: 5-Column Advisory Findings Table with CVSS */}
       <section className="surface sv-svc-security-card sv-svc-findings-card" aria-labelledby="svc-findings-heading">
         <div className="sv-audit-findings-bar">
@@ -494,8 +696,8 @@ export function ServiceSecurityPanel({
               {scan ? (
                 totalAll > 0 ? (
                   <>
-                    <strong>{formatNumber(filteredTotal)}</strong>
-                    {filteredTotal !== totalAll ? ` of ${formatNumber(totalAll)}` : ""}
+                    <strong>{formatNum(filteredTotal)}</strong>
+                    {filteredTotal !== totalAll ? ` of ${formatNum(totalAll)}` : ""}
                     {severityFilter ? ` · ${SEVERITY_LABELS[severityFilter]}` : ""}
                     {fixableOnly ? " · Patchable" : ""}
                   </>
@@ -678,7 +880,7 @@ export function ServiceSecurityPanel({
         {scan && totalAll > 0 ? (
           <div ref={setSentinelEl} className="sv-activity-footer-bar">
             <span className="sv-activity-footer-meta">
-              Showing {formatNumber(items.length)} of {formatNumber(filteredTotal)}{" "}
+              Showing {formatNum(items.length)} of {formatNum(filteredTotal)}{" "}
               {filteredTotal === 1 ? "advisory" : "advisories"}
             </span>
             {findingsQuery.hasNextPage ? (
@@ -703,6 +905,47 @@ export function ServiceSecurityPanel({
           </div>
         ) : null}
       </section>
+
+      {confirmSwitchTag ? (
+        <FeatureModal
+          title={`Switch image to ${confirmSwitchTag.tag}?`}
+          description={`This updates ${service.name} from ${service.image} to ${confirmSwitchTag.image} and immediately queues a deployment.`}
+          onClose={() => {
+            switchImageTag.reset();
+            setConfirmSwitchTag(null);
+          }}
+          dismissible={!switchImageTag.isPending}
+        >
+          {switchImageTag.isError ? (
+            <div className="error-notice" role="alert" style={{ margin: "12px 24px 0" }}>
+              <ShieldAlert size={15} aria-hidden="true" />
+              <span>{errorMessage(switchImageTag.error)}</span>
+            </div>
+          ) : null}
+          <div className="sv-confirm-actions">
+            <button
+              type="button"
+              className="button"
+              autoFocus
+              disabled={switchImageTag.isPending}
+              onClick={() => {
+                switchImageTag.reset();
+                setConfirmSwitchTag(null);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="button button-primary"
+              disabled={switchImageTag.isPending}
+              onClick={() => switchImageTag.mutate(confirmSwitchTag.tag)}
+            >
+              {switchImageTag.isPending ? "Switching…" : "Switch & deploy"}
+            </button>
+          </div>
+        </FeatureModal>
+      ) : null}
 
       {selectedFinding ? (
         <FeatureModal

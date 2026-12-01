@@ -18,7 +18,7 @@ import { assertComposeHttpsIngress, configuredComposeHttps, composeCertificateSt
 import { composeMetrics } from './observability.js';
 
 export const AGENT_COMPOSE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS compose_operations(id TEXT PRIMARY KEY,workload_id TEXT NOT NULL,project_id TEXT NOT NULL,type TEXT NOT NULL,request_hash TEXT NOT NULL,state TEXT NOT NULL,process_group INTEGER,snapshot TEXT NOT NULL,response TEXT,error TEXT,updated_at TEXT NOT NULL); CREATE UNIQUE INDEX IF NOT EXISTS compose_running_workload ON compose_operations(workload_id) WHERE state='running';`;
-const requestSchema = z.object({ operationId: entityIdSchema, workloadId: entityIdSchema, projectId: entityIdSchema, revision: z.number().int().positive(), type: z.enum(['deploy','start','stop','restart','destroy']), configuration: composeConfigSchema, certificateRetry:z.object({hostname:z.string().min(1).max(253)}).strict().optional() }).strict().refine(value=>!value.certificateRetry||value.type==='deploy');
+const requestSchema = z.object({ operationId: entityIdSchema, workloadId: entityIdSchema, projectId: entityIdSchema, revision: z.number().int().positive(), type: z.enum(['deploy','start','stop','restart','destroy']), configuration: composeConfigSchema, certificateRetry:z.object({hostname:z.string().min(1).max(253)}).strict().optional(), allowPublishedPorts: z.boolean().optional() }).strict().refine(value=>!value.certificateRetry||value.type==='deploy');
 interface Snapshot { request: ComposeApplyRequest; definition?: ComposeDefinition; commit?: string; retries?:Record<string,ComposeCertificateRetryHint>; previous?:Snapshot|null; stage?:'prepared'|'applying'|'rolling_back'; failure?:string; retryPrepared?:boolean;images?:ComposeBuiltImages;buildStartedAt?:string }
 interface Row { id: string; workload_id: string; project_id: string; state: string; request_hash: string; process_group: number | null; snapshot: string; response: string | null; error: string | null }
 class ComposeNotDeployedError extends Error {}
@@ -64,7 +64,7 @@ export class ComposeRuntime {
     });
   }
   private async source(request: ComposeApplyRequest, directory: string,pinnedCommit?:string): Promise<{ definition: ComposeDefinition; commit?: string;checkout?:string }> {
-    if (request.configuration.source.type === 'inline') return { definition: parseComposeDefinition(request.configuration.source.yaml, 'inline', { allowSsh: Boolean(request.configuration.sshForwarding) }) };
+    if (request.configuration.source.type === 'inline') return { definition: parseComposeDefinition(request.configuration.source.yaml, 'inline', { allowSsh: Boolean(request.configuration.sshForwarding), allowPublishedPorts: request.allowPublishedPorts }) };
     const source = request.configuration.source, resolved = await resolveRepository(source.repository);
     if (source.branch.includes('..') || source.branch.endsWith('/')) throw new Error('Invalid Compose Git branch.');
     const gitConfig = ['-c','protocol.file.allow=never','-c','http.followRedirects=false','-c','core.hooksPath=/dev/null'];
@@ -101,7 +101,7 @@ export class ComposeRuntime {
     if (inside === '..' || inside.startsWith('..' + sep) || isAbsolute(inside) || !statSync(path).isFile() || statSync(path).size > 256 * 1024) throw new Error('Compose file must remain inside the repository and be at most 256 KiB.');
     const commit = (await this.run('git', ['rev-parse','HEAD'], root, request.operationId, env)).trim();
     if (!/^[a-f0-9]{40,64}$/.test(commit)||pinnedCommit&&commit!==pinnedCommit) throw new Error('Invalid Compose Git commit.');
-    return { definition: parseComposeDefinition(readFileSync(path,'utf8'),'git', { allowSsh: Boolean(request.configuration.sshForwarding) }), commit,checkout:root };
+    return { definition: parseComposeDefinition(readFileSync(path,'utf8'),'git', { allowSsh: Boolean(request.configuration.sshForwarding), allowPublishedPorts: request.allowPublishedPorts }), commit,checkout:root };
   }
   private latest(workloadId: string, projectId: string,allowFailed=false): Snapshot {
     const rows = this.journal.prepare(`SELECT snapshot FROM compose_operations WHERE workload_id=? AND project_id=? AND type='deploy' ${allowFailed?'':"AND state='succeeded'"} ORDER BY updated_at DESC,rowid DESC LIMIT 100`).all(workloadId,projectId) as { snapshot: string }[];
@@ -258,7 +258,7 @@ export class ComposeRuntime {
     const directory = mkdtempSync(join(this.config.dataDir,'compose-read-'));
     try {
       const path = join(directory,'compose.json'); writeFileSync(path,JSON.stringify(compiled.definition),{mode:0o600});
-      const operation = type === 'logs' ? ['logs','--no-color','--tail','200','--timestamps'] : ['ps','--all','--format','json'];
+      const operation = type === 'logs' ? ['logs','--no-color','--tail','500','--timestamps'] : ['ps','--all','--format','json'];
       const output = await this.run('docker',['--host',`unix://${this.config.dockerSocket}`,'compose','--project-name',compiled.prefix,'--project-directory',directory,'--file',path,...operation],directory,undefined,{},15_000);
       if (type === 'logs') return { logs: this.redact(output,snapshot.definition).slice(-32000) };
       return { containers: output.trim().split('\n').filter(Boolean).flatMap(line => { const parsed = JSON.parse(line); return (Array.isArray(parsed) ? parsed : [parsed]).map(item => ({ id:item.ID,service:item.Service,state:item.State,health:item.Health })); }) };

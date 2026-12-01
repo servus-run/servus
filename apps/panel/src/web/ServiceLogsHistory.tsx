@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
 import type { LogLevel, LogWindow, ServiceLogHistory } from '../shared/types.js';
@@ -10,11 +10,12 @@ export function ServiceLogsHistory({ serviceId }: { serviceId: string }) {
   const [level, setLevel] = useState<LogLevel | 'all'>('all');
   const [draftQuery, setDraftQuery] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
+  const outputRef = useRef<HTMLPreElement>(null);
 
   const params = new URLSearchParams({
     window,
     level,
-    limit: '200',
+    limit: '500',
     ...(submittedQuery ? { q: submittedQuery } : {}),
   });
 
@@ -25,6 +26,11 @@ export function ServiceLogsHistory({ serviceId }: { serviceId: string }) {
   });
 
   const entries = history.data?.entries ?? [];
+  useEffect(() => {
+    if (outputRef.current && entries.length > 0) {
+      outputRef.current.scrollTop = outputRef.current.scrollHeight;
+    }
+  }, [entries]);
 
   return (
     <section className="surface live-logs-card" aria-label="Archived logs search">
@@ -86,7 +92,7 @@ export function ServiceLogsHistory({ serviceId }: { serviceId: string }) {
           {history.data.earliestAvailableAt ? ` Earliest available: ${new Date(history.data.earliestAvailableAt).toLocaleString()}.` : ''}
         </p>
       ) : null}
-      <pre className="runtime-log-output" role="log" aria-label="Archived application logs">
+      <pre ref={outputRef} className="runtime-log-output" role="log" aria-label="Archived application logs">
         {history.isPending
           ? 'Loading archived logs...'
           : entries.length

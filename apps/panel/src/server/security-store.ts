@@ -235,7 +235,7 @@ function isScanAtRisk(scan: SecurityScanSummary | null): boolean {
   return scan.totalCount > 0 || scan.osEosl;
 }
 
-function summarizeFindings(findings: readonly AgentSecurityScanFinding[]) {
+export function summarizeFindings(findings: readonly AgentSecurityScanFinding[]) {
   let critical = 0;
   let high = 0;
   let medium = 0;
@@ -637,6 +637,36 @@ export class SecurityStore {
     }).immediate();
   }
 
+  recordDirectCompletedScan(
+    serviceId: string,
+    projectId: string,
+    actorId: string | null,
+    result: AgentSecurityScanResult,
+  ): SecurityScanSummary {
+    return this.db.transaction(() => {
+      const id = snowflakeId();
+      const ts = nowIso();
+      this.db.prepare(`
+        INSERT INTO security_scans (
+          id, service_id, project_id, actor_id, status, reuse_cache,
+          image_ref, image_digest, built_from_source, created_at, started_at
+        ) VALUES (?, ?, ?, ?, 'running', 0, ?, ?, 0, ?, ?)
+      `).run(
+        id,
+        serviceId,
+        projectId,
+        actorId,
+        result.imageRef,
+        result.imageDigest,
+        ts,
+        ts,
+      );
+      this.writeScanFindingsAndComplete(id, serviceId, result, ts);
+      const row = this.db.prepare('SELECT * FROM security_scans WHERE id = ?').get(id) as ScanRow;
+      return mapScanRow(row);
+    }).immediate();
+  }
+
   private writeScanFindingsAndComplete(
     scanId: string,
     serviceId: string,
@@ -954,6 +984,7 @@ export class SecurityStore {
         if (filter === 'at_risk' && !isScanAtRisk(item.latestScan)) return false;
         if (filter === 'clean' && (!item.latestScan || isScanAtRisk(item.latestScan))) return false;
         if (filter === 'unscanned' && item.latestScan !== null) return false;
+        if (filter === 'eosl' && !item.latestScan?.osEosl) return false;
         if (needle) {
           const hay = `${item.projectName} / ${item.serviceName} ${item.image} ${item.imageDigest ?? ''} ${item.latestScan?.osName ?? ''} ${item.latestScan?.osFamily ?? ''}`.toLowerCase();
           if (!hay.includes(needle)) return false;

@@ -9,7 +9,7 @@ const maximumBytes = 2 * 1024 * 1024 * 1024;
 const reserveBytes = 512 * 1024 * 1024;
 const identity = ENTITY_ID_PATTERN;
 export type BackupExtension = 'dump' | 'sql' | 'rdb' | 'archive';
-export type BackupArtifactExtension = BackupExtension | 'tar';
+export type BackupArtifactExtension = BackupExtension | 'tar' | 'tar.gz';
 
 /** Local application-data dumps only. This does not capture the control plane. */
 export class LocalDatabaseBackupStorage {
@@ -28,8 +28,16 @@ export class LocalDatabaseBackupStorage {
   }
   private path(id: string, extension: BackupArtifactExtension | 'partial') {
     this.assertRoot();
-    if (!identity.test(id) || !['dump','sql','rdb','archive','tar','partial'].includes(extension)) throw new Error('Invalid backup artifact identity.');
+    if (!identity.test(id) || !['dump','sql','rdb','archive','tar','tar.gz','partial'].includes(extension)) throw new Error('Invalid backup artifact identity.');
     return join(this.root, `${id}.${extension}`);
+  }
+  exists(id: string, extension: BackupArtifactExtension): boolean {
+    try {
+      const info = lstatSync(this.path(id, extension));
+      return info.isFile() && !info.isSymbolicLink();
+    } catch {
+      return false;
+    }
   }
   private syncDirectory() {
     const fd = openSync(this.root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);

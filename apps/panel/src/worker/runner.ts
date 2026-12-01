@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Store } from '../server/store.js';
 import type { SecurityStore } from '../server/security-store.js';
+import { AlertsManager } from '../server/alerts.js';
+import { reportGithubCommitStatus, type GithubCommitStatusState } from '../server/github-repositories.js';
 import { readBuildConcurrency } from '../server/workspace-extras.js';
 import { AgentRequestError, agentRequest, applyService, type ApplyResult } from '../agent/client.js';
 import type { ActionType, Service, ServiceState } from '../shared/types.js';
@@ -14,6 +16,8 @@ export interface WorkerOptions {
   retryDelayMs?: number;
   maxConcurrency?: () => number;
   securityStore?: SecurityStore;
+  onDeployFailed?: (event: { projectId: string; serviceId: string; serviceName: string; actionId: string; error: string }) => Promise<void> | void;
+  reportCommitStatus?: (input: { service: Service; commitSha: string | null | undefined; state: GithubCommitStatusState; description: string; targetUrl?: string }) => Promise<boolean> | void;
 }
 export type WorkerDrainResult = {status:'drained'|'uncertain'|'timeout'|'stopped'};
 function freezeSnapshot<T extends object>(value:T):T {
@@ -31,6 +35,8 @@ export class Worker {
   private readonly allowWork;
   private readonly maxConcurrency;
   private readonly securityStore?: SecurityStore;
+  private readonly onDeployFailed;
+  private readonly reportCommitStatus;
   private draining = false;
   private readonly activeJobs = new Set<Promise<boolean>>();
   private readonly uncertainActions = new Set<string>();
@@ -43,6 +49,15 @@ export class Worker {
     this.allowWork = options.allowWork ?? (() => true);
     this.maxConcurrency = options.maxConcurrency ?? (() => readBuildConcurrency(store.dataDir));
     this.securityStore = options.securityStore;
+    this.onDeployFailed = options.onDeployFailed ?? (async (event) => {
+      const alerts = new AlertsManager({ store, startEvaluator: false });
+      try {
+        await alerts.notifyDeployFailure({ kind: 'app', ...event });
+      } finally {
+        await alerts.close().catch(() => {});
+      }
+    });
+    this.reportCommitStatus = options.reportCommitStatus ?? ((input) => reportGithubCommitStatus({ store, ...input }));
   }
 
   private concurrencyLimit(): number {
@@ -104,6 +119,18 @@ export class Worker {
       event(job.recovered ? 'warn' : 'info',job.recovered ? 'Recovered an interrupted action. The agent will reconcile its durable operation journal.' : 'Worker claimed the durable deployment job.');
       if(!this.store.setActionPhase(job.actionId,this.id,'applying')) return true;
       event('info',`Applying ${job.type} for ${snapshot.image}; the configuration snapshot is revision ${snapshot.revision}.`);
+      const panelHost = this.store.vault.hostConnection()?.hostname;
+      const statusTargetUrl = panelHost ? `https://${panelHost}/services/${snapshot.id}?tab=deployments&action=${job.actionId}` : undefined;
+      const pendingCommitSha = snapshot.deploymentOptions?.commitSha;
+      if (job.type === 'deploy' && pendingCommitSha) {
+        void Promise.resolve(this.reportCommitStatus({
+          service: snapshot,
+          commitSha: pendingCommitSha,
+          state: 'pending',
+          description: `Deploying revision ${snapshot.revision}`,
+          targetUrl: statusTargetUrl,
+        })).catch(() => {});
+      }
       let uncertainAttempts = 0;
       while(!this.stopping && renew()) {
         try {
@@ -113,6 +140,18 @@ export class Worker {
           for(const line of result.messages) if(!event('info',line)) return true;
           if(this.store.completeAction(job.actionId,this.id,{...result,lastError:null})) {
             this.uncertainActions.delete(job.actionId);
+            if (job.type === 'deploy') {
+              const finalCommitSha = result.sourceCommit ?? pendingCommitSha;
+              if (finalCommitSha) {
+                void Promise.resolve(this.reportCommitStatus({
+                  service: snapshot,
+                  commitSha: finalCommitSha,
+                  state: 'success',
+                  description: `Deployed revision ${result.deployedRevision ?? snapshot.revision}`,
+                  targetUrl: statusTargetUrl,
+                })).catch(() => {});
+              }
+            }
             if (job.type === 'deploy' && this.securityStore?.isAutoScanAfterDeployEnabled()) {
               try {
                 const updatedService = this.store.getService(job.serviceId);
@@ -131,6 +170,26 @@ export class Worker {
               : this.store.failAction(job.actionId,this.id,error.message);
             if(accepted) {
               this.uncertainActions.delete(job.actionId);
+              if (job.type === 'deploy' && error.code !== 'BUILD_CANCELLED') {
+                if (pendingCommitSha) {
+                  void Promise.resolve(this.reportCommitStatus({
+                    service: snapshot,
+                    commitSha: pendingCommitSha,
+                    state: 'failure',
+                    description: `Deployment failed: ${error.message}`.slice(0, 140),
+                    targetUrl: statusTargetUrl,
+                  })).catch(() => {});
+                }
+                try {
+                  await this.onDeployFailed({
+                    projectId: snapshot.projectId,
+                    serviceId: snapshot.id,
+                    serviceName: snapshot.name,
+                    actionId: job.actionId,
+                    error: error.message,
+                  });
+                } catch { /* Never let notification errors disrupt worker failure handling. */ }
+              }
               try {
                 const observed = await this.readState(job.serviceId);
                 this.store.updateServiceRuntime(job.serviceId,{...observed,lastError:error.code === 'BUILD_CANCELLED' ? null : error.message},job.actionId);

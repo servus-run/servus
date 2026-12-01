@@ -4,12 +4,15 @@ import { ArrowUpRight, Check, KeyRound, Plus } from 'lucide-react';
 import type { Project } from '../shared/types.js';
 import { api, errorMessage } from './api.js';
 import { FeatureModal } from './feature-ui.js';
+import { useHostDomain } from './HostDomainSettings.js';
 import './ApiTokenSettings.css';
 
 interface Token { id:string;projectId:string;name:string;scope:'read'|'deploy';expiresAt:string;revokedAt:string|null }
 export function ApiTokenSettings({ canCreateProject = false }: { canCreateProject?: boolean }) {
   const client=useQueryClient(),[name,setName]=useState(''),[projectId,setProjectId]=useState(''),[scope,setScope]=useState<'read'|'deploy'>('read');
   const [open,setOpen]=useState(false),[secret,setSecret]=useState('');
+  const hostDomain=useHostDomain();
+  const panelOrigin=hostDomain.data?.ready && hostDomain.data.hostname ? `https://${hostDomain.data.hostname}` : (typeof window !== 'undefined' ? window.location.origin : '');
   const nameInput=useRef<HTMLInputElement>(null),secretInput=useRef<HTMLTextAreaElement>(null);
   useEffect(()=>{
     if (open) (secret ? secretInput.current : nameInput.current)?.focus();
@@ -49,7 +52,7 @@ export function ApiTokenSettings({ canCreateProject = false }: { canCreateProjec
     <div className="api-token-reference">
       <details>
         <summary>MCP client setup (Remote HTTP &amp; stdio)</summary>
-        <p><strong>Remote HTTP MCP:</strong> point any Streamable HTTP MCP client to <code>{typeof window !== 'undefined' ? `${window.location.origin}/api/v1/mcp` : '/api/v1/mcp'}</code> with header <code>Authorization: Bearer &lt;token&gt;</code>.</p>
+        <p><strong>Remote HTTP MCP:</strong> point any Streamable HTTP MCP client to <code>{panelOrigin ? `${panelOrigin}/api/v1/mcp` : '/api/v1/mcp'}</code> with header <code>Authorization: Bearer &lt;token&gt;</code>.</p>
         <p><strong>Local stdio MCP:</strong> from the Servus repository, launch <code>node scripts/servus-mcp.mjs</code> with <code>SERVUS_URL</code> and <code>SERVUS_TOKEN</code> set in your client environment.</p>
       </details>
       <a href="/api/v1/openapi.json" target="_blank" rel="noreferrer">OpenAPI specification<ArrowUpRight size={14} aria-hidden="true"/></a>

@@ -127,12 +127,35 @@ export function backupCronMatches(expression: string, date: Date): boolean {
   return fields[2] === '*' ? weekday : fields[4] === '*' ? day : day || weekday;
 }
 
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
+
 export function describeBackupCron(expression: string): string {
   parseBackupCron(expression);
   const fields = expression.trim().split(/\s+/);
+  const [min, hour, dom, month, dow] = fields as [string, string, string, string, string];
   if (fields.every(field => field === '*')) return 'Every minute (UTC)';
-  if (/^\*\/\d+$/.test(fields[0]!) && fields.slice(1).every(field => field === '*')) return `Every ${fields[0]!.slice(2)} minutes (UTC)`;
-  if (/^\d+$/.test(fields[0]!) && /^\d+$/.test(fields[1]!) && fields.slice(2).every(field => field === '*')) return `Every day at ${fields[1]!.padStart(2,'0')}:${fields[0]!.padStart(2,'0')} UTC`;
+  if (/^\*\/\d+$/.test(min) && fields.slice(1).every(field => field === '*')) {
+    const step = Number(min.slice(2));
+    return step === 1 ? 'Every minute (UTC)' : `Every ${step} minutes (UTC)`;
+  }
+  if (/^\d+$/.test(min) && hour === '*' && dom === '*' && month === '*' && dow === '*') {
+    return min === '0' ? 'Every hour on the hour (UTC)' : `Every hour at :${min.padStart(2, '0')} (UTC)`;
+  }
+  if (/^\d+$/.test(min) && /^\*\/\d+$/.test(hour) && dom === '*' && month === '*' && dow === '*') {
+    const step = Number(hour.slice(2));
+    const at = min === '0' ? '' : ` at :${min.padStart(2, '0')}`;
+    return step === 1 ? `Every hour${at} (UTC)` : `Every ${step} hours${at} (UTC)`;
+  }
+  if (/^\d+$/.test(min) && /^\d+$/.test(hour) && dom === '*' && month === '*' && dow === '*') {
+    return `Every day at ${hour.padStart(2, '0')}:${min.padStart(2, '0')} UTC`;
+  }
+  if (/^\d+$/.test(min) && /^\d+$/.test(hour) && dom === '*' && month === '*' && /^[0-7]$/.test(dow)) {
+    const dayName = WEEKDAY_NAMES[Number(dow)] ?? dow;
+    return `Every ${dayName} at ${hour.padStart(2, '0')}:${min.padStart(2, '0')} UTC`;
+  }
+  if (/^\d+$/.test(min) && /^\d+$/.test(hour) && /^\d+$/.test(dom) && month === '*' && dow === '*') {
+    return `Monthly on day ${Number(dom)} at ${hour.padStart(2, '0')}:${min.padStart(2, '0')} UTC`;
+  }
   const labels = ['Minutes', 'hours', 'days of month', 'months', 'weekdays (0/7 = Sunday)'];
   return fields.map((field, index) => `${labels[index]}: ${field === '*' ? 'every' : field}`).join('; ') + ' (UTC)';
 }

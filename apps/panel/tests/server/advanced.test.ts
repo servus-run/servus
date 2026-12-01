@@ -432,7 +432,7 @@ it('compares saved configuration to the actual deployed snapshot without exposin
   const patched=await app.inject({method:'PATCH',url:`/api/v1/services/${service.id}`,headers,payload:{expectedRevision:1,image:'nginx:stable',domains:[{hostname:'new.example.com',port:80,https:true,primary:true}],environment:[{name:'TOKEN',secret:true,value:'another-secret'}]}});
   expect(patched.statusCode).toBe(200);
   const result=await app.inject({method:'GET',url,headers});expect(result.statusCode).toBe(200);
-  expect(result.json()).toEqual({status:'available',sections:['Source','Domains','Environment'],deployedPrimaryDomain:{hostname:'advanced.localhost',port:80,primary:true}});
+  expect(result.json()).toEqual({status:'available',sections:['Source','Domains','Environment'],deployedPrimaryDomain:{hostname:'advanced.localhost',port:80,primary:true},deployedDomains:[{hostname:'advanced.localhost',port:80,primary:true}]});
   expect(result.body).not.toContain(secret);expect(result.body).not.toContain('another-secret');expect(result.body).not.toContain('nginx:stable');
   store.db.prepare("UPDATE services SET deployed_revision=999 WHERE id=?").run(service.id);
   expect((await app.inject({method:'GET',url,headers})).json()).toEqual({status:'unavailable',sections:[]});

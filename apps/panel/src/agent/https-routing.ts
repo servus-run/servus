@@ -1,15 +1,17 @@
 import { isEntityId } from '../shared/snowflake.js';
+import { escapeTraefikRuleValue } from '../shared/route-validation.js';
 import { canonicalDnsName } from './acme/dns01.js';
 
 /** Add a distinct HTTPS router without changing the existing HTTP router. */
 export function httpsRouteLabels(serviceId:string, index:number, hostname:string, port:number,centralCertificate=false, pathPrefix?:string):Record<string,string> {
   if (!isEntityId(serviceId) || !Number.isSafeInteger(index) || index < 0 || index > 19 || !Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('Invalid HTTPS route identity.');
-  const canonical=canonicalDnsName(hostname);
+  const canonical=escapeTraefikRuleValue(canonicalDnsName(hostname), 'host');
   if(canonical!==hostname || canonical.endsWith('.localhost'))throw new Error('HTTPS hostname must be public and canonical.');
   const route=`${serviceId.replaceAll('-','')}-${index}`;
   const secure=`${route}-https`;
   const hasPath=Boolean(pathPrefix && pathPrefix !== '/');
-  const rule=hasPath ? `Host(\`${canonical}\`) && PathPrefix(\`${pathPrefix}\`)` : `Host(\`${canonical}\`)`;
+  const safePath=hasPath ? escapeTraefikRuleValue(pathPrefix!, 'path') : undefined;
+  const rule=safePath ? `Host(\`${canonical}\`) && PathPrefix(\`${safePath}\`)` : `Host(\`${canonical}\`)`;
   return {
     [`traefik.http.routers.${secure}.rule`]:rule,
     [`traefik.http.routers.${secure}.entrypoints`]:'websecure',
@@ -70,9 +72,11 @@ export function planHttpsIngressMigration(spec:import('dockerode').ServiceSpec,n
   const task=spec.TaskTemplate,container=task && 'ContainerSpec' in task ? task.ContainerSpec : undefined;
   const args=container?.Args ?? [],ports=spec.EndpointSpec?.Ports ?? [],mounts=container?.Mounts ?? [];
   const required=['--providers.swarm.endpoint=unix:///var/run/docker.sock','--providers.swarm.exposedbydefault=false','--providers.swarm.network=panel-ingress','--entrypoints.web.address=:8080','--api.dashboard=false','--log.level=WARN'];
+  const optionalKnown=new Set(['--providers.swarm.refreshSeconds=2']);
+  const unexpectedArgs=args.filter(arg=>!required.includes(arg)&&!optionalKnown.has(arg));
   const nodeConstraints=task?.Placement?.Constraints ?? [];
   if(spec.Labels?.['panel.owner']!=='self-hosted-panel' || spec.Labels?.['panel.https'] || spec.Labels?.['panel.https-access'] || spec.Mode?.Replicated?.Replicas!==1 || !container?.Image ||
-     args.length!==required.length || required.some(arg=>!args.includes(arg)) ||
+     unexpectedArgs.length>0 || required.some(arg=>!args.includes(arg)) ||
      ports.length!==1 || ports[0]?.Protocol!=='tcp' || ports[0]?.PublishedPort!==80 || ports[0]?.TargetPort!==8080 || ports[0]?.PublishMode!=='host' ||
      mounts.length!==1 || mounts[0]?.Type!=='bind' || mounts[0]?.Source!=='/var/run/docker.sock' || mounts[0]?.Target!=='/var/run/docker.sock' || mounts[0]?.ReadOnly!==true ||
      nodeConstraints.length!==1 || !['node.role==manager',`node.id==${nodeId}`].includes(nodeConstraints[0]!)) {

@@ -1,11 +1,57 @@
-import { useState } from "react";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { Fragment, useId, useMemo, useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Activity, Box, Database, HardDrive, RefreshCw, Zap } from "lucide-react";
-import type { Project, Service, ServiceMetrics } from "../shared/types.js";
+import { Activity, Box, Database, Folder, HardDrive, Layers, RefreshCw, Search, X, Zap } from "lucide-react";
+import type { Project } from "../shared/types.js";
 import type { DockerDiskUsage, HostAuditEvent } from "../shared/host-admin.js";
 import { api, errorMessage } from "./api.js";
 import { HostSparklines } from "./HostSparklines.js";
+import { useI18n } from "./i18n.js";
+
+interface MonitorWorkloadItem {
+  id: string;
+  kind: "service" | "compose";
+  serviceKind: string;
+  projectId: string;
+  projectName: string;
+  name: string;
+  state: string;
+  containers: number;
+  cpuPercent: number;
+  memoryBytes: number;
+  memoryLimitBytes: number;
+  memoryPercent: number | null;
+  networkRxBytes: number;
+  networkTxBytes: number;
+}
+
+interface MonitorProjectGroup {
+  id: string;
+  name: string;
+  totalMemoryBytes: number;
+  totalCpuPercent: number;
+  workloads: MonitorWorkloadItem[];
+}
+
+interface MonitorWorkloadsResponse {
+  sampledAt: string;
+  projects: MonitorProjectGroup[];
+}
+
+type SortKey = "name" | "state" | "cpuPercent" | "memoryBytes" | "memoryPercent" | "networkRxBytes" | "networkTxBytes";
+type SortDir = "ascending" | "descending";
+
+const SORT_LABELS: Record<SortKey, string> = {
+  name: "Name",
+  state: "Status",
+  cpuPercent: "CPU %",
+  memoryBytes: "Memory",
+  memoryPercent: "Memory %",
+  networkRxBytes: "Network In",
+  networkTxBytes: "Network Out",
+};
+
+const NUMERIC_KEYS = new Set<SortKey>(["cpuPercent", "memoryBytes", "memoryPercent", "networkRxBytes", "networkTxBytes"]);
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -19,64 +65,100 @@ function formatBytes(bytes: number): string {
   return `${value.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
 }
 
-function ServiceMonitorRow({ project, service }: { project: Project; service: Service }) {
-  const metrics = useQuery({
-    queryKey: ["service-metrics", service.id],
-    queryFn: ({ signal }) => api<ServiceMetrics>(`/services/${service.id}/metrics`, { signal }),
-    enabled: service.state === "running",
-    refetchInterval: 10_000,
-    retry: false,
-  });
+function compareWorkloads(a: MonitorWorkloadItem, b: MonitorWorkloadItem, key: SortKey, dir: SortDir, collator: Intl.Collator): number {
+  let diff = 0;
+  if (key === "name") {
+    diff = collator.compare(a.name, b.name);
+  } else if (key === "state") {
+    diff = collator.compare(a.state, b.state);
+  } else if (key === "memoryPercent") {
+    const av = a.memoryPercent ?? -1;
+    const bv = b.memoryPercent ?? -1;
+    diff = av - bv;
+  } else {
+    diff = a[key] - b[key];
+  }
+  if (diff === 0) {
+    diff = collator.compare(a.name, b.name);
+  }
+  return dir === "ascending" ? diff : -diff;
+}
 
-  const data = metrics.data;
-  const memPct =
-    data && data.memoryLimitBytes > 0
-      ? `${((data.memoryBytes / data.memoryLimitBytes) * 100).toFixed(1)}%`
-      : "—";
+function WorkloadIcon({ item }: { item: MonitorWorkloadItem }) {
+  if (item.kind === "compose") return <Layers size={14} />;
+  if (item.serviceKind === "redis") return <Zap size={14} />;
+  if (item.serviceKind && item.serviceKind !== "app") return <Database size={14} />;
+  return <Box size={14} />;
+}
 
+function WorkloadRow({ item, showProjectPrefix }: { item: MonitorWorkloadItem; showProjectPrefix: boolean }) {
+  const memPct = item.memoryPercent !== null ? `${item.memoryPercent.toFixed(1)}%` : "—";
   return (
     <tr>
       <td>
-        <Link to="/services/$serviceId" params={{ serviceId: service.id }} className="sv-monitor-service-link">
-          <span className={`sv-dot status-dot-${service.state}`} aria-hidden="true" />
-          <span className="sv-monitor-service-icon" aria-hidden="true">
-            {service.kind === "redis" ? (
-              <Zap size={14} />
-            ) : service.kind && service.kind !== "app" ? (
-              <Database size={14} />
-            ) : (
-              <Box size={14} />
-            )}
-          </span>
-          <span className="sv-monitor-project-name">{project.name}</span>
-          <span className="sv-monitor-sep">/</span>
-          <strong>{service.name}</strong>
-        </Link>
+        {item.kind === "compose" ? (
+          <Link to="/projects/$projectId" params={{ projectId: item.projectId }} className="sv-monitor-service-link">
+            <span className={`sv-dot status-dot-${item.state}`} aria-hidden="true" />
+            <span className="sv-monitor-service-icon" aria-hidden="true">
+              <WorkloadIcon item={item} />
+            </span>
+            {showProjectPrefix ? (
+              <>
+                <span className="sv-monitor-project-name">{item.projectName}</span>
+                <span className="sv-monitor-sep">/</span>
+              </>
+            ) : null}
+            <strong>{item.name}</strong>
+            <span className="badge" style={{ marginLeft: 6, fontSize: 11 }}>compose</span>
+          </Link>
+        ) : (
+          <Link to="/services/$serviceId" params={{ serviceId: item.id }} className="sv-monitor-service-link">
+            <span className={`sv-dot status-dot-${item.state}`} aria-hidden="true" />
+            <span className="sv-monitor-service-icon" aria-hidden="true">
+              <WorkloadIcon item={item} />
+            </span>
+            {showProjectPrefix ? (
+              <>
+                <span className="sv-monitor-project-name">{item.projectName}</span>
+                <span className="sv-monitor-sep">/</span>
+              </>
+            ) : null}
+            <strong>{item.name}</strong>
+          </Link>
+        )}
       </td>
       <td>
-        <span className={`badge status-${service.state}`}>
+        <span className={`badge status-${item.state}`}>
           <span className="status-dot" />
-          {service.state.replaceAll("_", " ")}
+          {item.state.replaceAll("_", " ")}
         </span>
       </td>
-      <td className="mono">{data ? `${data.cpuPercent.toFixed(1)}%` : "0.0%"}</td>
-      <td className="mono">{data ? formatBytes(data.memoryBytes) : "0 B"}</td>
+      <td className="mono">{item.cpuPercent.toFixed(1)}%</td>
+      <td className="mono">{formatBytes(item.memoryBytes)}</td>
       <td className="mono">{memPct}</td>
-      <td className="mono">{data ? formatBytes(data.networkRxBytes) : "0 B"}</td>
-      <td className="mono">{data ? formatBytes(data.networkTxBytes) : "0 B"}</td>
+      <td className="mono">{formatBytes(item.networkRxBytes)}</td>
+      <td className="mono">{formatBytes(item.networkTxBytes)}</td>
     </tr>
   );
 }
 
-export function MonitorPage({ projects, admin }: { projects: Project[]; admin: boolean }) {
+export function MonitorPage({ projects: _projects, admin }: { projects?: Project[]; admin: boolean }) {
+  const { t, locale } = useI18n();
+  const tableCaptionId = useId();
   const [tab, setTab] = useState<"services" | "events" | "storage">("services");
+  const [search, setSearch] = useState("");
+  const [groupByProject, setGroupByProject] = useState(true);
+  const [sortKey, setSortKey] = useState<SortKey>("memoryBytes");
+  const [sortDir, setSortDir] = useState<SortDir>("descending");
+  const [sortAnnouncement, setSortAnnouncement] = useState("");
 
-  const serviceQueries = useQueries({
-    queries: projects.map((project) => ({
-      queryKey: ["services", project.id],
-      queryFn: () => api<Service[]>(`/projects/${project.id}/services`),
-      refetchInterval: 5_000,
-    })),
+  const collator = useMemo(() => new Intl.Collator(locale, { numeric: true, sensitivity: "base" }), [locale]);
+
+  const workloadsQuery = useQuery({
+    queryKey: ["monitor-workloads"],
+    queryFn: ({ signal }) => api<MonitorWorkloadsResponse>("/monitor/workloads", { signal }),
+    refetchInterval: 10_000,
+    placeholderData: keepPreviousData,
   });
 
   const eventsQuery = useQuery({
@@ -94,15 +176,89 @@ export function MonitorPage({ projects, admin }: { projects: Project[]; admin: b
     retry: false,
   });
 
-  const rows = projects.flatMap((project, idx) => {
-    const raw = serviceQueries[idx]?.data;
-    return (Array.isArray(raw) ? raw : []).map((service) => ({ project, service }));
-  });
+  const toggleSort = (nextKey: SortKey) => {
+    let nextDir: SortDir;
+    if (sortKey === nextKey) {
+      nextDir = sortDir === "descending" ? "ascending" : "descending";
+    } else {
+      nextDir = NUMERIC_KEYS.has(nextKey) ? "descending" : "ascending";
+    }
+    setSortKey(nextKey);
+    setSortDir(nextDir);
+    setSortAnnouncement(`Sorted by ${SORT_LABELS[nextKey]}, ${nextDir}.`);
+  };
+
+  const normalizedQuery = search.trim().toLowerCase();
+
+  const { groupedRows, flatRows, totalWorkloads } = useMemo(() => {
+    const groups = workloadsQuery.data?.projects ?? [];
+    const total = groups.reduce((acc, group) => acc + group.workloads.length, 0);
+    const filteredGroups: MonitorProjectGroup[] = [];
+    const flat: MonitorWorkloadItem[] = [];
+
+    for (const group of groups) {
+      const matched = normalizedQuery
+        ? group.workloads.filter(
+            (w) =>
+              w.name.toLowerCase().includes(normalizedQuery) ||
+              group.name.toLowerCase().includes(normalizedQuery) ||
+              w.state.toLowerCase().includes(normalizedQuery) ||
+              w.serviceKind.toLowerCase().includes(normalizedQuery),
+          )
+        : group.workloads;
+      if (matched.length === 0) continue;
+      const sortedWorkloads = [...matched].sort((a, b) => compareWorkloads(a, b, sortKey, sortDir, collator));
+      const totalMemoryBytes = sortedWorkloads.reduce((acc, w) => acc + w.memoryBytes, 0);
+      const totalCpuPercent = sortedWorkloads.reduce((acc, w) => acc + w.cpuPercent, 0);
+      filteredGroups.push({
+        ...group,
+        totalMemoryBytes,
+        totalCpuPercent,
+        workloads: sortedWorkloads,
+      });
+      flat.push(...sortedWorkloads);
+    }
+
+    filteredGroups.sort((a, b) => {
+      if (sortKey === "name") {
+        const diff = collator.compare(a.name, b.name);
+        return sortDir === "ascending" ? diff : -diff;
+      }
+      if (sortKey === "cpuPercent") {
+        const diff = a.totalCpuPercent - b.totalCpuPercent;
+        if (diff !== 0) return sortDir === "ascending" ? diff : -diff;
+      } else {
+        const diff = a.totalMemoryBytes - b.totalMemoryBytes;
+        if (diff !== 0) return sortDir === "ascending" ? diff : -diff;
+      }
+      return collator.compare(a.name, b.name);
+    });
+
+    flat.sort((a, b) => compareWorkloads(a, b, sortKey, sortDir, collator));
+    return { groupedRows: filteredGroups, flatRows: flat, totalWorkloads: total };
+  }, [workloadsQuery.data, normalizedQuery, sortKey, sortDir, collator]);
+
+  const renderSortHeader = (key: SortKey) => {
+    const isSorted = sortKey === key;
+    return (
+      <th scope="col" aria-sort={isSorted ? sortDir : undefined}>
+        <button
+          type="button"
+          className="sv-sort-btn"
+          aria-description="Sortable"
+          onClick={() => toggleSort(key)}
+        >
+          <span>{SORT_LABELS[key]}</span>
+          <span className="sv-sort-indicator" aria-hidden="true">▲</span>
+        </button>
+      </th>
+    );
+  };
 
   return (
     <div className="sv-page">
       <header className="sv-page-header">
-        <h1>Monitor</h1>
+        <h1>{t("monitor.title", "Monitor")}</h1>
       </header>
 
       <HostSparklines />
@@ -117,7 +273,7 @@ export function MonitorPage({ projects, admin }: { projects: Project[]; admin: b
               className={tab === "services" ? "is-active" : ""}
               onClick={() => setTab("services")}
             >
-              Services
+              {t("monitor.services", "Services")}
             </button>
             {admin ? (
               <>
@@ -128,7 +284,7 @@ export function MonitorPage({ projects, admin }: { projects: Project[]; admin: b
                   className={tab === "events" ? "is-active" : ""}
                   onClick={() => setTab("events")}
                 >
-                  Docker Events
+                  {t("monitor.events", "Docker Events")}
                 </button>
                 <button
                   type="button"
@@ -137,12 +293,23 @@ export function MonitorPage({ projects, admin }: { projects: Project[]; admin: b
                   className={tab === "storage" ? "is-active" : ""}
                   onClick={() => setTab("storage")}
                 >
-                  Storage
+                  {t("monitor.storage", "Storage")}
                 </button>
               </>
             ) : null}
           </div>
-          {tab === "storage" && admin ? (
+          {tab === "services" ? (
+            <div className="sv-framed-head-actions">
+              <button
+                type="button"
+                className="button button-small"
+                onClick={() => void workloadsQuery.refetch()}
+                disabled={workloadsQuery.isFetching}
+              >
+                <RefreshCw size={13} aria-hidden="true" /> Refresh
+              </button>
+            </div>
+          ) : tab === "storage" && admin ? (
             <div className="sv-framed-head-actions">
               <button
                 type="button"
@@ -161,27 +328,104 @@ export function MonitorPage({ projects, admin }: { projects: Project[]; admin: b
 
         <div className="sv-framed-body">
           {tab === "services" ? (
-            rows.length ? (
-              <div className="sv-table-wrap">
-                <table className="sv-data-table">
-                  <thead>
-                    <tr>
-                      <th>Project / Service</th>
-                      <th>Status</th>
-                      <th>CPU %</th>
-                      <th>Memory</th>
-                      <th>Memory %</th>
-                      <th>Network In</th>
-                      <th>Network Out</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map(({ project, service }) => (
-                      <ServiceMonitorRow key={service.id} project={project} service={service} />
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+            workloadsQuery.error && !workloadsQuery.data ? (
+              <div className="error-notice" role="alert">{errorMessage(workloadsQuery.error)}</div>
+            ) : workloadsQuery.isPending && !workloadsQuery.data ? (
+              <p className="servus-help">Loading service metrics…</p>
+            ) : totalWorkloads > 0 ? (
+              <>
+                <div className="sv-monitor-toolbar">
+                  <div className="sv-security-search-field" style={{ maxWidth: 320 }}>
+                    <Search size={14} aria-hidden="true" />
+                    <input
+                      type="search"
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
+                      placeholder="Filter by project, service, or status…"
+                      aria-label="Filter monitored workloads"
+                    />
+                    {search ? (
+                      <button
+                        type="button"
+                        className="sv-activity-clear-btn"
+                        onClick={() => setSearch("")}
+                        aria-label="Clear filter"
+                      >
+                        <X size={13} aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </div>
+                  <label className="checkbox-label" style={{ margin: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={groupByProject}
+                      onChange={(event) => setGroupByProject(event.target.checked)}
+                    />
+                    {t("monitor.groupByProject", "Group by project")}
+                  </label>
+                </div>
+
+                <div className="sv-sr-only" role="status" aria-live="polite">
+                  {sortAnnouncement}
+                </div>
+
+                {flatRows.length === 0 ? (
+                  <div className="sv-empty-inline">
+                    <Activity size={20} aria-hidden="true" />
+                    <span>No workloads match "{search.trim()}".</span>
+                  </div>
+                ) : (
+                  <div className="sv-table-region" role="region" aria-labelledby={tableCaptionId} tabIndex={0}>
+                    <table className="sv-data-table">
+                      <caption id={tableCaptionId} className="sv-sr-only">
+                        Service and Compose workload resource usage
+                      </caption>
+                      <thead>
+                        <tr>
+                          {renderSortHeader("name")}
+                          {renderSortHeader("state")}
+                          {renderSortHeader("cpuPercent")}
+                          {renderSortHeader("memoryBytes")}
+                          {renderSortHeader("memoryPercent")}
+                          {renderSortHeader("networkRxBytes")}
+                          {renderSortHeader("networkTxBytes")}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {groupByProject
+                          ? groupedRows.map((group) => (
+                              <Fragment key={group.id}>
+                                <tr className="sv-monitor-group-row">
+                                  <td colSpan={2}>
+                                    <Link
+                                      to="/projects/$projectId"
+                                      params={{ projectId: group.id }}
+                                      className="sv-monitor-service-link"
+                                    >
+                                      <Folder size={14} aria-hidden="true" />
+                                      <span>{group.name}</span>
+                                      <span className="servus-help" style={{ marginLeft: 6, fontWeight: 400 }}>
+                                        ({group.workloads.length} {group.workloads.length === 1 ? "workload" : "workloads"})
+                                      </span>
+                                    </Link>
+                                  </td>
+                                  <td className="mono">{group.totalCpuPercent.toFixed(1)}%</td>
+                                  <td className="mono">{formatBytes(group.totalMemoryBytes)}</td>
+                                  <td colSpan={3} />
+                                </tr>
+                                {group.workloads.map((item) => (
+                                  <WorkloadRow key={`${item.kind}:${item.id}`} item={item} showProjectPrefix={false} />
+                                ))}
+                              </Fragment>
+                            ))
+                          : flatRows.map((item) => (
+                              <WorkloadRow key={`${item.kind}:${item.id}`} item={item} showProjectPrefix={true} />
+                            ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
             ) : (
               <div className="sv-empty-inline">
                 <Activity size={20} aria-hidden="true" />

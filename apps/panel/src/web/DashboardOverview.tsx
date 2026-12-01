@@ -17,11 +17,14 @@ import {
   Settings,
 } from "lucide-react";
 import type { Project, RuntimeStatus, Service } from "../shared/types.js";
+import type { WorkspaceOrdering } from "../shared/workspace-extras.js";
 import { api, errorMessage } from "./api.js";
 import { DashboardActions } from "./DashboardActions.js";
 import { HostSparklines } from "./HostSparklines.js";
+import { useI18n } from "./i18n.js";
 import { ServiceBrandIcon } from "./ServiceIcon.js";
 import { Skeleton } from "./Skeleton.js";
+import { applySavedOrder } from "./useReorderableList.js";
 import "./DashboardAttention.css";
 
 type StatusFilter = "all" | "running" | "issues" | "stopped";
@@ -121,7 +124,14 @@ export function DashboardOverview({
   onCreate: () => void;
   onCreateService?: () => void;
 }) {
+  const { t } = useI18n();
   const [localStatusFilter, setLocalStatusFilter] = useState<StatusFilter>("all");
+  const orderingQuery = useQuery({
+    queryKey: ["workspace-ordering"],
+    queryFn: ({ signal }) => api<WorkspaceOrdering>("/ordering", { signal }),
+    staleTime: 30_000,
+    retry: false,
+  });
   const statusFilter = controlledStatusFilter ?? localStatusFilter;
   const setStatusFilter = (next: StatusFilter) => {
     setLocalStatusFilter(next);
@@ -180,6 +190,7 @@ export function DashboardOverview({
       .toLowerCase()
       .includes(query);
     const allServices = result.data ?? [];
+    const savedServiceOrder = orderingQuery.data?.services?.[project.id];
     const services = allServices.filter((service) => {
       const textOk =
         !query ||
@@ -189,9 +200,14 @@ export function DashboardOverview({
         service.image.toLowerCase().includes(query);
       return textOk && matchesStatusFilter(service, statusFilter);
     });
-    services.sort(
-      (a, b) => attention(b) - attention(a) || a.name.localeCompare(b.name),
-    );
+    if (savedServiceOrder?.length) {
+      const ordered = applySavedOrder(services, savedServiceOrder);
+      services.splice(0, services.length, ...ordered);
+    } else {
+      services.sort(
+        (a, b) => attention(b) - attention(a) || a.name.localeCompare(b.name),
+      );
+    }
     const score = result.isError
       ? 5
       : services.reduce((max, service) => Math.max(max, attention(service)), 0);
@@ -203,9 +219,20 @@ export function DashboardOverview({
     if (statusActive) return entry.services.length > 0;
     return entry.services.length > 0 || entry.projectMatches;
   });
-  visible.sort(
-    (a, b) => b.score - a.score || a.project.name.localeCompare(b.project.name),
-  );
+  const savedProjectOrder = orderingQuery.data?.projects;
+  if (savedProjectOrder?.length) {
+    const rank = new Map(savedProjectOrder.map((id, idx) => [id, idx]));
+    visible.sort(
+      (a, b) =>
+        (rank.get(a.project.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.project.id) ?? Number.MAX_SAFE_INTEGER) ||
+        b.score - a.score ||
+        a.project.name.localeCompare(b.project.name),
+    );
+  } else {
+    visible.sort(
+      (a, b) => b.score - a.score || a.project.name.localeCompare(b.project.name),
+    );
+  }
 
   const complete =
     !loading && !error && queries.every((result) => result.isSuccess);
@@ -232,9 +259,9 @@ export function DashboardOverview({
 
       <div className="dashboard-heading">
         <div>
-          <h1>Overview</h1>
+          <h1>{t("nav.overview", "Overview")}</h1>
           <span className="dashboard-scope">
-            {query ? "Search results" : "All projects"}
+            {query ? "Search results" : t("nav.allProjects", "All projects")}
           </span>
         </div>
         {canCreate || (canCreateService && onCreateService) ? (

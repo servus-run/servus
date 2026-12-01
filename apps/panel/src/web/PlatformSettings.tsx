@@ -56,7 +56,7 @@ export function PlatformSettings() {
               <Palette size={19} aria-hidden="true" />
               <h3>{t("settings.branding", "Branding, language & status pages")}</h3>
             </div>
-            <p>Customize instance branding, default UI language (EN/PL), and maintenance or custom error pages.</p>
+            <p>Customize instance branding, default UI language (EN / PL / 简体中文), and maintenance or custom error pages.</p>
           </div>
           <LocaleSwitcher />
         </div>
@@ -130,6 +130,7 @@ export function PlatformSettings() {
               >
                 <option value="en">English (EN)</option>
                 <option value="pl">Polski (PL)</option>
+                <option value="zh-CN">简体中文 (ZH-CN)</option>
               </select>
             </div>
           </div>

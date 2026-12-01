@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Play, Plus, Terminal, Trash2 } from "lucide-react";
+import { Clock, KeyRound, Pencil, Play, Plus, Terminal, Trash2 } from "lucide-react";
+import { describeBackupCron } from "../shared/backups.js";
 import type { Service } from "../shared/types.js";
 import type { ProjectEnvVariable, ProjectScript, ScriptExecutionResult } from "../shared/workspace-extras.js";
 import { api } from "./api.js";
@@ -32,15 +33,26 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
     onSuccess: () => void client.invalidateQueries({ queryKey: ["project-env", projectId] }),
   });
 
-  const [scriptDraft, setScriptDraft] = useState<{ id?: string; name: string; description: string; command: string; serviceId: string } | null>(null);
+  const [scriptDraft, setScriptDraft] = useState<{ id?: string; name: string; description: string; command: string; serviceId: string; cronExpression: string; scheduleEnabled: boolean } | null>(null);
   const [runResult, setRunResult] = useState<{ script: ProjectScript; result: ScriptExecutionResult } | null>(null);
+  const scriptCronPreview = useMemo(() => {
+    const raw = scriptDraft?.cronExpression.trim() ?? "";
+    if (!raw) return null;
+    try {
+      return { ok: true, text: describeBackupCron(raw) };
+    } catch (error) {
+      return { ok: false, text: error instanceof Error ? error.message : "Invalid cron expression" };
+    }
+  }, [scriptDraft?.cronExpression]);
   const saveScript = useMutation({
-    mutationFn: (draft: { id?: string; name: string; description: string; command: string; serviceId: string }) => {
+    mutationFn: (draft: { id?: string; name: string; description: string; command: string; serviceId: string; cronExpression: string; scheduleEnabled: boolean }) => {
       const payload = {
         name: draft.name,
         description: draft.description,
         command: draft.command,
         serviceId: draft.serviceId || null,
+        cronExpression: draft.cronExpression.trim() || null,
+        scheduleEnabled: draft.scheduleEnabled && Boolean(draft.cronExpression.trim()) && Boolean(draft.serviceId),
       };
       return draft.id
         ? api<{ script: ProjectScript }>(`/projects/${encodeURIComponent(projectId)}/scripts/${encodeURIComponent(draft.id)}`, { method: "PUT", body: payload })
@@ -49,6 +61,7 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
     onSuccess: () => {
       setScriptDraft(null);
       void client.invalidateQueries({ queryKey: ["project-scripts", projectId] });
+      void client.invalidateQueries({ queryKey: ["service-scripts"] });
     },
   });
   const deleteScript = useMutation({
@@ -147,7 +160,7 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
               className="button button-primary button-small"
               onClick={() => {
                 saveScript.reset();
-                setScriptDraft({ name: "", description: "", command: "", serviceId: appServices[0]?.id ?? services[0]?.id ?? "" });
+                setScriptDraft({ name: "", description: "", command: "", serviceId: appServices[0]?.id ?? services[0]?.id ?? "", cronExpression: "", scheduleEnabled: false });
               }}
             >
               <Plus size={15} aria-hidden="true" />
@@ -165,7 +178,15 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
               return (
                 <li className="settings-list-item" key={script.id}>
                   <div className="settings-list-copy">
-                    <strong>{script.name}</strong>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <strong>{script.name}</strong>
+                      {script.scheduleEnabled && script.cronExpression ? (
+                        <span className="badge status-running">
+                          <Clock size={11} aria-hidden="true" style={{ marginRight: 4 }} />
+                          {script.scheduleDescription ?? script.cronExpression}
+                        </span>
+                      ) : null}
+                    </div>
                     <span className="mono">{script.command}</span>
                     {script.description || target ? (
                       <small>{[target ? `Target: ${target.name}` : "No default target", script.description].filter(Boolean).join(" - ")}</small>
@@ -181,6 +202,25 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
                       >
                         <Play size={14} aria-hidden="true" />
                         Run
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-small"
+                        aria-label={`Edit script ${script.name}`}
+                        onClick={() => {
+                          saveScript.reset();
+                          setScriptDraft({
+                            id: script.id,
+                            name: script.name,
+                            description: script.description,
+                            command: script.command,
+                            serviceId: script.serviceId ?? "",
+                            cronExpression: script.cronExpression ?? "",
+                            scheduleEnabled: script.scheduleEnabled,
+                          });
+                        }}
+                      >
+                        <Pencil size={14} aria-hidden="true" />
                       </button>
                       <button
                         type="button"
@@ -287,11 +327,30 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
                 Description (optional)
                 <input value={scriptDraft.description} onChange={(e) => setScriptDraft({ ...scriptDraft, description: e.target.value })} />
               </label>
+              <label>
+                Cron schedule (UTC, optional — 5 fields)
+                <input className="mono" value={scriptDraft.cronExpression} placeholder="0 3 * * *" onChange={(e) => setScriptDraft({ ...scriptDraft, cronExpression: e.target.value })} />
+              </label>
+              {scriptCronPreview ? (
+                <div className={`sv-cron-preview ${scriptCronPreview.ok ? "" : "sv-cron-invalid"}`} role="status">
+                  <Clock size={14} aria-hidden="true" />
+                  <span>{scriptCronPreview.text}</span>
+                </div>
+              ) : null}
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={scriptDraft.scheduleEnabled}
+                  disabled={!scriptDraft.cronExpression.trim() || !scriptDraft.serviceId}
+                  onChange={(e) => setScriptDraft({ ...scriptDraft, scheduleEnabled: e.target.checked })}
+                />
+                Enable automatic cron schedule (requires a target service)
+              </label>
             </fieldset>
             <FeatureError error={saveScript.error} />
             <div className="settings-modal-actions">
               <button type="button" className="button" onClick={() => setScriptDraft(null)}>Cancel</button>
-              <button type="submit" className="button button-primary" disabled={saveScript.isPending}>
+              <button type="submit" className="button button-primary" disabled={saveScript.isPending || Boolean(scriptCronPreview && !scriptCronPreview.ok)}>
                 {saveScript.isPending ? "Saving..." : "Save script"}
               </button>
             </div>

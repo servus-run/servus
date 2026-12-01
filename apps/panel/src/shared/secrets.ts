@@ -17,6 +17,7 @@ export class SecretVault {
   private readonly key: Buffer;
   private readonly directory: string;
   private readonly database: string;
+  private readonly extraSecretProviders: Array<() => string[]> = [];
   constructor(dataDir: string) {
     const root = resolve(dataDir);
     this.directory = join(root, 'secrets');
@@ -153,27 +154,45 @@ export class SecretVault {
     } finally { db.close(); }
   }
 
+  addSecretProvider(provider: () => string[]): void {
+    this.extraSecretProviders.push(provider);
+  }
+
   redact(value: string): string {
     let result = value;
-    const secrets = readdirSync(this.directory).filter(reference => referencePattern.test(reference))
-      .flatMap(reference => {
-        const value = this.get(reference);
-        try {
-          const record: unknown = JSON.parse(value);
-          if(record && typeof record==='object' && 'kind' in record && record.kind==='servus-host-v1' && 'token' in record && typeof record.token==='string')return [value,record.token,Buffer.from(record.token).toString('base64')];
-          if(record && typeof record==='object' && 'kind' in record && (record.kind==='backup-storage-v1'||record.kind==='backup-global-v1') && 'destination' in record && record.destination && typeof record.destination==='object') {
-            const destination=record.destination as {accessKeyId?:unknown;secretAccessKey?:unknown};
-            return [value,...[destination.accessKeyId,destination.secretAccessKey].filter((item):item is string=>typeof item==='string'&&item.length>0)];
+    const extraSecrets: string[] = [];
+    for (const provider of this.extraSecretProviders) {
+      try {
+        for (const item of provider()) {
+          if (typeof item === 'string' && item.length >= 4) {
+            extraSecrets.push(item);
+            if (item.length >= 8) extraSecrets.push(Buffer.from(item).toString('base64'));
           }
-          if(record&&typeof record==='object'&&'kind' in record&&record.kind==='registry-credential-v1'&&'password' in record&&typeof record.password==='string'&&'username' in record&&typeof record.username==='string') {
-            const auth='server' in record&&typeof record.server==='string'?{username:record.username,password:record.password,serveraddress:record.server==='docker.io'?'https://index.docker.io/v1/':record.server}:undefined;
-            return [value,record.password,JSON.stringify(record.password).slice(1,-1),Buffer.from(record.password).toString('base64'),Buffer.from(`${record.username}:${record.password}`).toString('base64'),...(auth?[Buffer.from(JSON.stringify(auth)).toString('base64'),Buffer.from(JSON.stringify(auth)).toString('base64url')]:[])];
-          }
-          if(record&&typeof record==='object'&&'kind' in record&&record.kind==='git-ssh-v1'&&'privateKey' in record&&typeof record.privateKey==='string')return [value,record.privateKey,JSON.stringify(record.privateKey).slice(1,-1),Buffer.from(record.privateKey).toString('base64'),...record.privateKey.split(/\r?\n/).filter(line=>line.length>=32&&!line.startsWith('-----'))];
-          if (record && typeof record === 'object' && 'kind' in record && (record.kind === 'git-credential-v1' || record.kind === 'github-connection-v1') && 'token' in record && typeof record.token === 'string' && 'username' in record && typeof record.username === 'string') return [value, record.token, Buffer.from(record.token).toString('base64'), Buffer.from(`${record.username}:${record.token}`).toString('base64')];
-        } catch { /* Ordinary secrets need not contain JSON. */ }
-        return [value];
-      }).filter(Boolean).sort((left, right) => right.length - left.length);
+        }
+      } catch { /* Never fail redaction if a sidecar store is closing or unavailable. */ }
+    }
+    const secrets = Array.from(new Set([
+      ...readdirSync(this.directory).filter(reference => referencePattern.test(reference))
+        .flatMap(reference => {
+          const value = this.get(reference);
+          try {
+            const record: unknown = JSON.parse(value);
+            if(record && typeof record==='object' && 'kind' in record && record.kind==='servus-host-v1' && 'token' in record && typeof record.token==='string')return [value,record.token,Buffer.from(record.token).toString('base64')];
+            if(record && typeof record==='object' && 'kind' in record && (record.kind==='backup-storage-v1'||record.kind==='backup-global-v1') && 'destination' in record && record.destination && typeof record.destination==='object') {
+              const destination=record.destination as {accessKeyId?:unknown;secretAccessKey?:unknown;password?:unknown;privateKey?:unknown;refreshToken?:unknown;accessToken?:unknown;clientSecret?:unknown};
+              return [value,...[destination.accessKeyId,destination.secretAccessKey,destination.password,destination.privateKey,destination.refreshToken,destination.accessToken,destination.clientSecret].filter((item):item is string=>typeof item==='string'&&item.length>0)];
+            }
+            if(record&&typeof record==='object'&&'kind' in record&&record.kind==='registry-credential-v1'&&'password' in record&&typeof record.password==='string'&&'username' in record&&typeof record.username==='string') {
+              const auth='server' in record&&typeof record.server==='string'?{username:record.username,password:record.password,serveraddress:record.server==='docker.io'?'https://index.docker.io/v1/':record.server}:undefined;
+              return [value,record.password,JSON.stringify(record.password).slice(1,-1),Buffer.from(record.password).toString('base64'),Buffer.from(`${record.username}:${record.password}`).toString('base64'),...(auth?[Buffer.from(JSON.stringify(auth)).toString('base64'),Buffer.from(JSON.stringify(auth)).toString('base64url')]:[])];
+            }
+            if(record&&typeof record==='object'&&'kind' in record&&record.kind==='git-ssh-v1'&&'privateKey' in record&&typeof record.privateKey==='string')return [value,record.privateKey,JSON.stringify(record.privateKey).slice(1,-1),Buffer.from(record.privateKey).toString('base64'),...record.privateKey.split(/\r?\n/).filter(line=>line.length>=32&&!line.startsWith('-----'))];
+            if (record && typeof record === 'object' && 'kind' in record && (record.kind === 'git-credential-v1' || record.kind === 'github-connection-v1') && 'token' in record && typeof record.token === 'string' && 'username' in record && typeof record.username === 'string') return [value, record.token, Buffer.from(record.token).toString('base64'), Buffer.from(`${record.username}:${record.token}`).toString('base64')];
+          } catch { /* Ordinary secrets need not contain JSON. */ }
+          return [value];
+        }),
+      ...extraSecrets,
+    ])).filter(Boolean).sort((left, right) => right.length - left.length);
     for (const secret of secrets) {
       result = result.replaceAll(secret, '[REDACTED]');
       const encoded = encodeURIComponent(secret);

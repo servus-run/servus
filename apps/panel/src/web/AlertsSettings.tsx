@@ -23,9 +23,28 @@ export function AlertsSettings() {
 
   const [ruleName, setRuleName] = useState('');
   const [metric, setMetric] = useState<AlertMetric>('host_disk_percent');
+  const [selectedServiceId, setSelectedServiceId] = useState('');
   const [threshold, setThreshold] = useState(85);
   const [cooldownMinutes, setCooldownMinutes] = useState(15);
   const [selectedChannelId, setSelectedChannelId] = useState('');
+
+  const needsService = metric.startsWith('service_');
+  const workloadsQuery = useQuery({
+    queryKey: ['alerts-service-targets'],
+    queryFn: ({ signal }) =>
+      api<{ projects: Array<{ id: string; name: string; workloads: Array<{ id: string; kind: 'service' | 'compose'; name: string }> }> }>(
+        '/monitor/workloads',
+        { signal },
+      ),
+    enabled: needsService,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const serviceOptions = (workloadsQuery.data?.projects ?? []).flatMap((p) =>
+    p.workloads
+      .filter((w) => w.kind === 'service')
+      .map((w) => ({ id: w.id, label: `${p.name} / ${w.name}` })),
+  );
 
   const channelsQuery = useQuery({
     queryKey: ['alert-channels'],
@@ -92,11 +111,20 @@ export function AlertsSettings() {
     onSuccess: refresh,
   });
 
+  const isEventMetric = metric === 'app_deploy_failed' || metric === 'compose_deploy_failed' || metric === 'service_down';
   const createRule = useMutation({
     mutationFn: () =>
       api('/alerts/rules', {
         method: 'POST',
-        body: { name: ruleName, metric, serviceId: null, threshold, cooldownMinutes, maxPerHour: 4, channelIds: [selectedChannelId] },
+        body: {
+          name: ruleName,
+          metric,
+          serviceId: needsService ? selectedServiceId : null,
+          threshold: isEventMetric ? 1 : threshold,
+          cooldownMinutes,
+          maxPerHour: 4,
+          channelIds: [selectedChannelId],
+        },
       }),
     onSuccess: () => {
       setRuleName('');
@@ -282,7 +310,7 @@ export function AlertsSettings() {
 
         <div className="alerts-subsection">
           <div className="alerts-subsection-header">
-            <h4>Host alert rules</h4>
+            <h4>Alert rules</h4>
             <span className="servus-help">{rules.length} active</span>
           </div>
 
@@ -292,7 +320,16 @@ export function AlertsSettings() {
                 <li key={rule.id} className="settings-list-item">
                   <div className="settings-list-copy">
                     <strong>{rule.name}</strong>
-                    <span className="mono">{rule.metric} &gt;= {rule.threshold}% · cooldown {rule.cooldownMinutes}m</span>
+                    <span className="mono">
+                      {rule.metric === 'app_deploy_failed'
+                        ? 'On App deploy failure'
+                        : rule.metric === 'compose_deploy_failed'
+                          ? 'On Compose deploy failure'
+                          : rule.metric === 'service_down'
+                            ? 'On service down'
+                            : `${rule.metric} >= ${rule.threshold}%`}
+                      {' '}· cooldown {rule.cooldownMinutes}m
+                    </span>
                   </div>
                   <div className="settings-list-actions">
                     <button className="button button-small" type="button" aria-label={`Delete rule ${rule.name}`} onClick={() => deleteRule.mutate(rule.id)}>
@@ -303,7 +340,7 @@ export function AlertsSettings() {
               ))}
             </ul>
           ) : (
-            <p className="servus-help">No alert rules configured. Add a notification channel first to create threshold alerts.</p>
+            <p className="servus-help">No alert rules configured. Add a notification channel first to create threshold or deployment failure alerts.</p>
           )}
 
           {channels.length ? (
@@ -317,19 +354,43 @@ export function AlertsSettings() {
               <div className="servus-grid-2">
                 <div className="servus-field">
                   <label htmlFor={`${id}-rule-name`}>Rule name</label>
-                  <input id={`${id}-rule-name`} className="servus-input" required value={ruleName} onChange={(e) => setRuleName(e.target.value)} placeholder="High disk usage" />
+                  <input id={`${id}-rule-name`} className="servus-input" required value={ruleName} onChange={(e) => setRuleName(e.target.value)} placeholder="Deploy failure or high disk usage" />
                 </div>
                 <div className="servus-field">
-                  <label htmlFor={`${id}-rule-metric`}>Metric</label>
+                  <label htmlFor={`${id}-rule-metric`}>Event / Metric</label>
                   <select id={`${id}-rule-metric`} className="servus-select" value={metric} onChange={(e) => setMetric(e.target.value as AlertMetric)}>
                     <option value="host_disk_percent">Host disk used (%)</option>
                     <option value="host_memory_percent">Host memory used (%)</option>
+                    <option value="app_deploy_failed">App deployment failed</option>
+                    <option value="compose_deploy_failed">Compose deployment failed</option>
+                    <option value="service_down">Service down</option>
+                    <option value="service_cpu_percent">Service CPU used (%)</option>
+                    <option value="service_memory_percent">Service memory used (%)</option>
                   </select>
                 </div>
-                <div className="servus-field">
-                  <label htmlFor={`${id}-rule-threshold`}>Threshold (%)</label>
-                  <input id={`${id}-rule-threshold`} className="servus-input mono" type="number" min={1} max={100} required value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} />
-                </div>
+                {needsService ? (
+                  <div className="servus-field">
+                    <label htmlFor={`${id}-rule-service`}>Target service</label>
+                    <select
+                      id={`${id}-rule-service`}
+                      className="servus-select"
+                      required
+                      value={selectedServiceId}
+                      onChange={(e) => setSelectedServiceId(e.target.value)}
+                    >
+                      <option value="">{workloadsQuery.isPending ? 'Loading services…' : 'Select service'}</option>
+                      {serviceOptions.map((svc) => (
+                        <option key={svc.id} value={svc.id}>{svc.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                ) : null}
+                {!isEventMetric ? (
+                  <div className="servus-field">
+                    <label htmlFor={`${id}-rule-threshold`}>Threshold (%)</label>
+                    <input id={`${id}-rule-threshold`} className="servus-input mono" type="number" min={1} max={100} required value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} />
+                  </div>
+                ) : null}
                 <div className="servus-field">
                   <label htmlFor={`${id}-rule-cooldown`}>Cooldown (minutes)</label>
                   <input id={`${id}-rule-cooldown`} className="servus-input mono" type="number" min={1} max={1440} required value={cooldownMinutes} onChange={(e) => setCooldownMinutes(Number(e.target.value))} />
@@ -346,7 +407,7 @@ export function AlertsSettings() {
               </div>
               <FeatureError error={createRule.error || deleteRule.error} />
               <div>
-                <button className="button button-primary button-small" type="submit" disabled={createRule.isPending || !selectedChannelId}>
+                <button className="button button-primary button-small" type="submit" disabled={createRule.isPending || !selectedChannelId || (needsService && !selectedServiceId)}>
                   <Plus size={14} aria-hidden="true" /> Add alert rule
                 </button>
               </div>

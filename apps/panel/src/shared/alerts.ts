@@ -5,7 +5,9 @@ export type AlertMetric =
   | 'service_memory_percent'
   | 'service_down'
   | 'host_disk_percent'
-  | 'host_memory_percent';
+  | 'host_memory_percent'
+  | 'app_deploy_failed'
+  | 'compose_deploy_failed';
 
 export interface AlertChannelSummary {
   id: string;

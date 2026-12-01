@@ -1,6 +1,7 @@
 import { parseDocument } from 'yaml';
 import { z } from 'zod';
 import { composeName, type ComposeConfiguration } from '../shared/compose.js';
+import { escapeTraefikRuleValue } from '../shared/route-validation.js';
 import { httpsRouteLabels, httpsRedirectLabels } from './https-routing.js';
 
 const target = z.string().min(2).max(255).refine(value => value.startsWith('/') && !/[\\\x00-\x1f]/.test(value) && !value.split('/').includes('..') && !['/proc','/sys','/dev','/run','/var/run'].some(path => value === path || value.startsWith(path + '/')));
@@ -39,7 +40,7 @@ const definition = z.object({ version: z.string().optional(), services: z.record
 export type ComposeDefinition = z.infer<typeof definition>;
 
 /** Parse before invoking Compose, which otherwise resolves local includes and env files. */
-export function parseComposeDefinition(yaml: string, sourceType: 'inline' | 'git' = 'inline', options: { allowSsh?: boolean } = {}): ComposeDefinition {
+export function parseComposeDefinition(yaml: string, sourceType: 'inline' | 'git' = 'inline', options: { allowSsh?: boolean; allowPublishedPorts?: boolean } = {}): ComposeDefinition {
   if (Buffer.byteLength(yaml) > 256 * 1024) throw new Error('Compose source exceeds 256 KiB.');
   const document = parseDocument(yaml, { strict: true, uniqueKeys: true, merge: false, prettyErrors: false });
   if (document.errors.length || document.warnings.length) throw new Error('Invalid Compose YAML.');
@@ -51,6 +52,9 @@ export function parseComposeDefinition(yaml: string, sourceType: 'inline' | 'git
   for (const item of Object.values(config.services)) {
     if (item.build && typeof item.build !== 'string' && item.build.ssh?.length && !options.allowSsh) {
       throw new Error('Compose build SSH forwarding requires sshForwarding to be explicitly enabled.');
+    }
+    if (item.ports?.length && options.allowPublishedPorts === false) {
+      throw new Error('Only administrators can publish host ports in Compose workloads.');
     }
     if(sourceType==='inline'&&item.build&&(typeof item.build==='string'||!item.build.dockerfile_inline||!['.','./'].includes(item.build.context)))throw new Error('Inline Compose builds require dockerfile_inline and an empty context (.). File-based build contexts require a Git source.');
     for (const entry of item.volumes ?? []) {
@@ -87,19 +91,44 @@ export function compileComposeDefinition(config: ComposeDefinition, configuratio
   for (const [name, item] of Object.entries(compiled.services) as [string, any][]) {
     if(item.build){if(!/^sha256:[a-f0-9]{64}$/.test(images[name]??''))throw new Error('The Compose build image has not been resolved.');item.image=images[name];delete item.build;}
     item.labels = { ...labels, 'traefik.enable': 'false' };
-    item.networks ??= ['default']; item.restart ??= 'unless-stopped'; item.cpus ??= 1; item.mem_limit ??= '512m';
+    item.networks ??= ['default']; item.restart ??= 'unless-stopped';
+    if (item.cpus === undefined && item.mem_limit === undefined) {
+      item.cpus = 1;
+      item.mem_limit = '512m';
+    }
     item.logging = { driver: 'json-file', options: { 'max-size': '10m', 'max-file': '3' } };
     for (const [index, domain] of configuration.domains.entries()) {
       if (domain.service !== name) continue;
       const route = `compose-${workloadId.replaceAll('-', '')}-${index}`;
-      Object.assign(item.labels, { 'traefik.enable': 'true', 'traefik.docker.network': 'panel-ingress', [`traefik.http.routers.${route}.rule`]: `Host(\`${domain.hostname}\`)`, [`traefik.http.routers.${route}.entrypoints`]: 'web', [`traefik.http.routers.${route}.service`]: route, [`traefik.http.services.${route}.loadbalancer.server.port`]: String(domain.port) });
+      const safeHost = escapeTraefikRuleValue(domain.hostname, 'host');
+      Object.assign(item.labels, { 'traefik.enable': 'true', 'traefik.docker.network': 'panel-ingress', [`traefik.http.routers.${route}.rule`]: `Host(\`${safeHost}\`)`, [`traefik.http.routers.${route}.entrypoints`]: 'web', [`traefik.http.routers.${route}.service`]: route, [`traefik.http.services.${route}.loadbalancer.server.port`]: String(domain.port) });
+      const routeMiddlewares: string[] = [];
+      if (domain.basicAuth?.users.length) {
+        const mw = `${route}-basicauth`;
+        item.labels[`traefik.http.middlewares.${mw}.basicauth.users`] = domain.basicAuth.users.join(',');
+        routeMiddlewares.push(mw);
+      }
+      if (domain.digestAuth?.users.length) {
+        const mw = `${route}-digestauth`;
+        item.labels[`traefik.http.middlewares.${mw}.digestauth.users`] = domain.digestAuth.users.join(',');
+        if (domain.digestAuth.realm) {
+          item.labels[`traefik.http.middlewares.${mw}.digestauth.realm`] = domain.digestAuth.realm;
+        }
+        routeMiddlewares.push(mw);
+      }
       if (domain.https) {
         Object.assign(item.labels,composeHttpsLabels(workloadId,index,domain.hostname,domain.port,domain.redirectHttps));
+        if (routeMiddlewares.length) {
+          item.labels[`traefik.http.routers.${route}-https.middlewares`] = routeMiddlewares.join(',');
+        }
         const retry=retries[domain.hostname];
         if(retry) {
           item.labels[`panel.compose-acme-retry-${index}`]=retry.requestedAt;
           if(retry.explicitDomain)item.labels[`traefik.http.routers.${route}-https.tls.domains[0].main`]=domain.hostname;
         }
+      }
+      if (!domain.redirectHttps && routeMiddlewares.length) {
+        item.labels[`traefik.http.routers.${route}.middlewares`] = routeMiddlewares.join(',');
       }
       if (!item.networks.includes('servus-ingress')) item.networks.push('servus-ingress');
     }
