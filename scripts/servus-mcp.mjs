@@ -54,7 +54,7 @@ function redactValue(value, parentKey) {
 }
 
 export function createMcpServer(config=connection()) {
-  const server=new McpServer({name:'servus',version:'0.8.2'});
+  const server=new McpServer({name:'servus',version:'0.1.0'});
   const entityId=z.string().regex(/^(?:[1-9][0-9]{14,19}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i,'Invalid identifier');
   const read={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true};
   const mutate={readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:true};

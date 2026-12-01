@@ -331,7 +331,7 @@ function AuthForm({ setup }: { setup: boolean }) {
         <div className="sv-auth-bento">
           <div className="sv-auth-brand-row">
             <Brand />
-            <span className="sv-version-chip">v0.8.2</span>
+            <span className="sv-version-chip">v0.1.0</span>
           </div>
 
           <div className="sv-auth-copy">
@@ -802,7 +802,7 @@ function Shell() {
         setNavigationOpen(false);
       }}>
         <div className="sv-brand-header">
-          <Link to="/" className="brand-link" aria-label="Servus overview" data-tooltip={compactRail ? "Servus · v0.8.2" : undefined}>
+          <Link to="/" className="brand-link" aria-label="Servus overview" data-tooltip={compactRail ? "Servus · v0.1.0" : undefined}>
             {compactRail ? (
               <span className="brand-symbol" aria-hidden="true">
                 <ServusMark size={24} />
@@ -811,7 +811,7 @@ function Shell() {
               <Brand />
             )}
           </Link>
-          {!compactRail ? <span className="sv-version-chip">v0.8.2</span> : null}
+          {!compactRail ? <span className="sv-version-chip">v0.1.0</span> : null}
         </div>
         <nav aria-label="Main navigation">
           <Link
