@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as pause } from 'node:timers/promises';
 import { z } from 'zod';
 import type { SecretVault } from '../shared/secrets.js';
+import { isEntityId } from '../shared/snowflake.js';
 import type { RestoreJournal, RestoreVolumeBinding } from './restore-journal.js';
 import { acquireRestoreUploadLock } from './restore-upload-lock.js';
 import { readRestoreArchive } from './restore-archive.js';
@@ -32,7 +33,7 @@ export interface RedisRestoreOptions {db:Database.Database;journal:RestoreJourna
 export class RedisRestore {
   constructor(private readonly options:RedisRestoreOptions) {options.db.transaction(()=>options.db.exec(REDIS_RESTORE_SCHEMA_SQL)).immediate();}
   private row(id:string) {return this.options.db.prepare('SELECT * FROM redis_restore_plans WHERE operation_id=?').get(id) as PlanRow|undefined;}
-  private requireRecord(serviceId:string,id:string) {if(!z.string().uuid().safeParse(serviceId).success||!/^[a-f0-9]{32}$/.test(id))throw new Error('Invalid Redis restore identity.');const row=this.options.journal.get(id);if(!row||row.service_id!==serviceId||row.kind!=='redis')throw new Error('Redis restore operation not found.');return row;}
+  private requireRecord(serviceId:string,id:string) {if(!isEntityId(serviceId)||!/^[a-f0-9]{32}$/.test(id))throw new Error('Invalid Redis restore identity.');const row=this.options.journal.get(id);if(!row||row.service_id!==serviceId||row.kind!=='redis')throw new Error('Redis restore operation not found.');return row;}
   private async exclusive<T>(serviceId:string,id:string,task:()=>Promise<T>) {
     this.requireRecord(serviceId,id);const serviceLockId=createHash('sha256').update(`servus-redis-service:${serviceId}`).digest('hex').slice(0,32),lockId=createHash('sha256').update(`servus-redis-mutex:${serviceId}`).digest('hex').slice(0,32),path=join(this.options.dataDir,'restore-upload-locks',`${serviceLockId}-${lockId}.sqlite`);let release:()=>void;
     try{release=acquireRestoreUploadLock(this.options.dataDir,serviceLockId,!existsSync(path),lockId);}catch{throw Object.assign(new Error('Another process is changing this Redis service.'),{code:'REDIS_RESTORE_BUSY'});}

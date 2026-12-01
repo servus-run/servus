@@ -1,0 +1,772 @@
+import "./security.css";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  AlertTriangle,
+  ArrowRight,
+  Download,
+  ExternalLink,
+  LoaderCircle,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import {
+  VULNERABILITY_SEVERITIES,
+  type SecurityFinding,
+  type SecurityFindingsPageResponse,
+  type ServiceSecurityResponse,
+  type VulnerabilitySeverity,
+} from "../shared/security.js";
+import type { Service } from "../shared/types.js";
+import { api, apiDownload, errorMessage } from "./api.js";
+import { FeatureModal } from "./feature-ui.js";
+import { Skeleton } from "./Skeleton.js";
+import { useWindowVirtualRows } from "./useWindowVirtualRows.js";
+
+const PAGE_LIMIT = 50;
+const DESKTOP_ROW_HEIGHT = 54;
+const MOBILE_ROW_HEIGHT = 168;
+const MOBILE_BREAKPOINT = 700;
+const OVERSCAN = 10;
+
+const SEVERITY_LABELS: Record<VulnerabilitySeverity, string> = {
+  CRITICAL: "Critical",
+  HIGH: "High",
+  MEDIUM: "Medium",
+  LOW: "Low",
+  UNKNOWN: "Unknown",
+};
+
+const SEVERITY_SHORT: Record<VulnerabilitySeverity, string> = {
+  CRITICAL: "CRIT",
+  HIGH: "HIGH",
+  MEDIUM: "MED",
+  LOW: "LOW",
+  UNKNOWN: "UNK",
+};
+
+function relativeTimeCompact(date: string | null | undefined): string {
+  if (!date) return "never";
+  const ms = Date.parse(date);
+  if (!Number.isFinite(ms)) return "never";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 15) return "just now";
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const minutes = Math.floor(diffSec / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return `${days}d ago`;
+}
+
+function formatNumber(value: number): string {
+  return new Intl.NumberFormat("en").format(value);
+}
+
+function formatOsLabel(family: string | null, name: string | null): string | null {
+  if (!family && !name) return null;
+  const label = family ? family.charAt(0).toUpperCase() + family.slice(1) : "";
+  return [label, name].filter(Boolean).join(" ");
+}
+
+function cvssBand(score: number | null): string {
+  if (score === null) return "is-none";
+  if (score >= 9.0) return "is-critical";
+  if (score >= 7.0) return "is-high";
+  if (score >= 4.0) return "is-medium";
+  return "is-low";
+}
+
+function supportsNativeSwitch(): boolean {
+  return typeof HTMLInputElement !== "undefined" && "switch" in HTMLInputElement.prototype;
+}
+
+export function ServiceSecurityPanel({
+  service,
+  canWrite = false,
+}: {
+  service: Service;
+  canWrite?: boolean;
+}) {
+  const client = useQueryClient();
+  const tableCaptionId = useId();
+  const nativeSwitch = useMemo(() => supportsNativeSwitch(), []);
+
+  const [severityFilter, setSeverityFilter] = useState<VulnerabilitySeverity | null>(null);
+  const [fixableOnly, setFixableOnly] = useState(false);
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [selectedFinding, setSelectedFinding] = useState<SecurityFinding | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebouncedSearch(search), 180);
+    return () => window.clearTimeout(id);
+  }, [search]);
+
+  const summaryQuery = useQuery({
+    queryKey: ["service-security", service.id],
+    queryFn: () => api<ServiceSecurityResponse>(`/services/${service.id}/security`),
+    refetchInterval: (q) => (q.state.data?.activeScan ? 1800 : false),
+  });
+
+  const latestScanId = summaryQuery.data?.latestScan?.id ?? null;
+  const activeScanStatus = summaryQuery.data?.activeScan?.status ?? null;
+  const wasActiveRef = useRef(false);
+  const previousScanIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const isNowActive = Boolean(activeScanStatus);
+    const finishedTransition = wasActiveRef.current && !isNowActive;
+    const scanChanged = Boolean(latestScanId && previousScanIdRef.current && previousScanIdRef.current !== latestScanId);
+    if (finishedTransition || scanChanged) {
+      void client.invalidateQueries({ queryKey: ["service-security-findings", service.id] });
+      void client.invalidateQueries({ queryKey: ["security-overview"] });
+    }
+    wasActiveRef.current = isNowActive;
+    previousScanIdRef.current = latestScanId;
+  }, [activeScanStatus, latestScanId, client, service.id]);
+
+  const effectiveQuery = debouncedSearch.trim() || undefined;
+
+  const findingsQuery = useInfiniteQuery({
+    queryKey: [
+      "service-security-findings",
+      service.id,
+      latestScanId ?? "none",
+      severityFilter ?? "",
+      fixableOnly ? "1" : "0",
+      effectiveQuery ?? "",
+    ],
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams();
+      params.set("limit", String(PAGE_LIMIT));
+      if (severityFilter) params.set("severity", severityFilter);
+      if (fixableOnly) params.set("fixableOnly", "1");
+      if (effectiveQuery) params.set("q", effectiveQuery);
+      if (pageParam) params.set("cursor", pageParam);
+      return api<SecurityFindingsPageResponse>(`/services/${service.id}/security/findings?${params.toString()}`);
+    },
+    enabled: Boolean(latestScanId),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    placeholderData: keepPreviousData,
+  });
+
+  const triggerScan = useMutation({
+    mutationFn: () => api(`/services/${service.id}/security/scan`, { method: "POST", body: {} }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["service-security", service.id] });
+      void client.invalidateQueries({ queryKey: ["security-overview"] });
+    },
+  });
+
+  const exportCsv = useMutation({
+    mutationFn: async () => {
+      setExportError(null);
+      const params = new URLSearchParams();
+      if (severityFilter) params.set("severity", severityFilter);
+      if (fixableOnly) params.set("fixableOnly", "1");
+      if (effectiveQuery) params.set("q", effectiveQuery);
+      const qs = params.toString();
+      const { blob, headers } = await apiDownload(
+        `/services/${service.id}/security/export.csv${qs ? `?${qs}` : ""}`,
+        { method: "GET" },
+      );
+      const disposition = headers.get("content-disposition") || "";
+      const match = /filename="([^"]+)"/.exec(disposition);
+      const filename = match?.[1] || `servus-cve-${service.name}.csv`;
+      const url = URL.createObjectURL(blob);
+      try {
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+      } finally {
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    },
+    onError: (err) => setExportError(errorMessage(err)),
+  });
+
+  const items = useMemo<SecurityFinding[]>(() => {
+    const seen = new Set<string>();
+    const flat: SecurityFinding[] = [];
+    for (const page of findingsQuery.data?.pages ?? []) {
+      for (const item of page.items) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        flat.push(item);
+      }
+    }
+    return flat;
+  }, [findingsQuery.data]);
+
+  const {
+    setContainerEl,
+    setBodyEl,
+    setSentinelEl,
+    rowHeight,
+    startIndex,
+    endIndex,
+    topSpacerHeight,
+    bottomSpacerHeight,
+  } = useWindowVirtualRows({
+    itemCount: items.length,
+    desktopRowHeight: DESKTOP_ROW_HEIGHT,
+    mobileRowHeight: MOBILE_ROW_HEIGHT,
+    mobileBreakpoint: MOBILE_BREAKPOINT,
+    overscan: OVERSCAN,
+    hasNextPage: Boolean(findingsQuery.hasNextPage),
+    isFetchingNextPage: findingsQuery.isFetchingNextPage,
+    isFetchNextPageError: findingsQuery.isFetchNextPageError,
+    fetchNextPage: findingsQuery.fetchNextPage,
+    resetKey: `${severityFilter ?? ""}|${fixableOnly ? "1" : "0"}|${effectiveQuery ?? ""}|${latestScanId ?? ""}`,
+  });
+
+  const visibleItems = items.slice(startIndex, endIndex);
+
+  const data = summaryQuery.data;
+  const scan = data?.latestScan ?? null;
+  const activeScan = data?.activeScan ?? null;
+  const isScanning = Boolean(activeScan) || triggerScan.isPending;
+  const osLabel = scan ? formatOsLabel(scan.osFamily, scan.osName) : null;
+  const firstFindingsPage = findingsQuery.data?.pages[0];
+  const filteredTotal = firstFindingsPage?.total ?? scan?.totalCount ?? 0;
+  const totalAll = scan?.totalCount ?? 0;
+  const fixableCount = scan?.fixableCount ?? 0;
+  const fixablePct = totalAll > 0 ? Math.round((fixableCount / totalAll) * 100) : null;
+
+  const severityCounts: Record<VulnerabilitySeverity, number> = {
+    CRITICAL: scan?.criticalCount ?? 0,
+    HIGH: scan?.highCount ?? 0,
+    MEDIUM: scan?.mediumCount ?? 0,
+    LOW: scan?.lowCount ?? 0,
+    UNKNOWN: scan?.unknownCount ?? 0,
+  };
+
+  const verdict = !scan
+    ? { label: "Unscanned", tone: "is-muted" }
+    : scan.criticalCount > 0
+      ? { label: "Critical exposure", tone: "is-critical" }
+      : scan.highCount > 0 || scan.osEosl
+        ? { label: scan.osEosl ? "Unsupported OS" : "High exposure", tone: "is-high" }
+        : scan.totalCount > 0
+          ? { label: "Moderate", tone: "is-medium" }
+          : { label: "Clean image", tone: "is-clean" };
+
+  if (summaryQuery.isPending) {
+    return (
+      <div className="sv-audit-stack">
+        <Skeleton kind="table" label="Loading vulnerability audit" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="sv-audit-stack">
+      {/* Asymmetric 2-Column Audit Hero */}
+      <div className="sv-audit-hero">
+        {/* Left Card: Image Audit & Severity Composition */}
+        <section className="surface sv-audit-card sv-audit-overview-card" aria-labelledby="svc-audit-heading">
+          <div className="sv-audit-card-head">
+            <div className="sv-audit-title-row">
+              <h2 id="svc-audit-heading">Image audit</h2>
+              <span className={`sv-audit-verdict ${verdict.tone}`}>{verdict.label}</span>
+              {data?.stale ? <span className="sv-sec-stale-dot">Image changed</span> : null}
+            </div>
+            {canWrite ? (
+              <button
+                type="button"
+                className="button button-primary button-small sv-audit-scan-btn"
+                disabled={isScanning}
+                onClick={() => triggerScan.mutate()}
+              >
+                {isScanning ? (
+                  <>
+                    <LoaderCircle size={13} className="spin" aria-hidden="true" />
+                    <span>{activeScan?.status === "queued" ? "Queued" : "Scanning"}</span>
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw size={13} aria-hidden="true" />
+                    <span>Scan image</span>
+                  </>
+                )}
+              </button>
+            ) : null}
+          </div>
+
+          <div className="sv-audit-source-line">
+            <span className={data?.builtFromSource ? "sv-audit-source-text" : "sv-audit-source-text mono"} title={scan?.imageRef ?? service.image}>
+              {data?.builtFromSource ? "Built from source" : (scan?.imageRef ?? service.image)}
+            </span>
+            {osLabel ? (
+              <span className="sv-sec-os-wrap">
+                <span className="sv-svc-security-os-tag">{osLabel}</span>
+                {scan?.osEosl ? (
+                  <span className="sv-sec-eol-tag" title="Base OS reached End of Service Life">
+                    <AlertTriangle size={10} aria-hidden="true" />
+                    EOL
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
+          </div>
+
+          {/* Proportional 8px Severity Composition Bar */}
+          <div className="sv-audit-comp-section">
+            <div className="sv-audit-comp-meta">
+              <strong className="sv-audit-total-num">{formatNumber(totalAll)}</strong>
+              <span className="sv-audit-total-label">
+                {totalAll === 1 ? "advisory detected" : "advisories detected"}
+              </span>
+              {activeScan ? (
+                <span className="sv-audit-live-note" role="status">
+                  {activeScan.status === "running" ? "Scanning live image…" : "Queued for scan…"}
+                </span>
+              ) : null}
+            </div>
+            <div className="sv-audit-comp-bar" aria-hidden="true">
+              {totalAll > 0 ? (
+                VULNERABILITY_SEVERITIES.map((sev) => {
+                  const count = severityCounts[sev];
+                  if (count === 0) return null;
+                  const dimmed = severityFilter !== null && severityFilter !== sev;
+                  return (
+                    <span
+                      key={sev}
+                      className={`sv-audit-comp-seg is-${sev.toLowerCase()} ${dimmed ? "is-dimmed" : ""}`}
+                      style={{ flex: count }}
+                    />
+                  );
+                })
+              ) : (
+                <span className={`sv-audit-comp-seg ${scan ? "is-clean" : "is-empty"}`} style={{ flex: 1 }} />
+              )}
+            </div>
+          </div>
+
+          {/* Interactive Severity Filter Chips */}
+          <div className="sv-audit-sev-chips" role="group" aria-label="Filter advisories by severity">
+            <button
+              type="button"
+              className={`sv-audit-sev-chip ${severityFilter === null ? "is-active" : ""}`}
+              aria-pressed={severityFilter === null}
+              disabled={!scan}
+              onClick={() => setSeverityFilter(null)}
+            >
+              <span>All</span>
+              <strong>{formatNumber(totalAll)}</strong>
+            </button>
+            {VULNERABILITY_SEVERITIES.map((sev) => {
+              const count = severityCounts[sev];
+              const active = severityFilter === sev;
+              return (
+                <button
+                  key={sev}
+                  type="button"
+                  className={`sv-audit-sev-chip is-${sev.toLowerCase()} ${active ? "is-active" : ""}`}
+                  aria-pressed={active}
+                  disabled={!scan || count === 0}
+                  onClick={() => setSeverityFilter((prev) => (prev === sev ? null : sev))}
+                >
+                  <span className={`sv-sev-dot is-${sev.toLowerCase()}`} aria-hidden="true" />
+                  <span>{SEVERITY_LABELS[sev]}</span>
+                  <strong>{formatNumber(count)}</strong>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Right Card: Remediation Readiness & Runtime Intel */}
+        <section className="surface sv-audit-card sv-audit-remediation-card" aria-label="Remediation summary">
+          <div className="sv-audit-card-head">
+            <h2>Remediation</h2>
+            <button
+              type="button"
+              className="button button-small sv-findings-export-btn"
+              disabled={!scan || totalAll === 0 || exportCsv.isPending}
+              onClick={() => exportCsv.mutate()}
+            >
+              {exportCsv.isPending ? (
+                <LoaderCircle size={13} className="spin" aria-hidden="true" />
+              ) : (
+                <Download size={13} aria-hidden="true" />
+              )}
+              <span>Export CSV</span>
+            </button>
+          </div>
+
+          <div className="sv-audit-fix-meter">
+            <div className="sv-audit-fix-head">
+              <strong className="sv-audit-fix-pct">
+                {fixablePct !== null ? `${fixablePct}%` : scan ? "100%" : "—"}
+              </strong>
+              <span className="sv-audit-fix-ratio">
+                {scan ? (
+                  totalAll > 0 ? (
+                    <>
+                      <strong>{formatNumber(fixableCount)}</strong> of {formatNumber(totalAll)} have a fix
+                    </>
+                  ) : (
+                    "No patches needed"
+                  )
+                ) : (
+                  "Not scanned"
+                )}
+              </span>
+            </div>
+            <progress
+              className="sv-sec-progress is-fixable"
+              value={totalAll > 0 ? fixableCount : scan ? 1 : 0}
+              max={totalAll > 0 ? totalAll : 1}
+              aria-label="Patchable vulnerabilities ratio"
+            />
+          </div>
+
+          <dl className="sv-audit-meta-grid">
+            <div>
+              <dt>Scanned</dt>
+              <dd title={scan?.finishedAt ? new Date(scan.finishedAt).toLocaleString() : undefined}>
+                {scan?.finishedAt
+                  ? `${relativeTimeCompact(scan.finishedAt)}${scan.scannedRunningImage ? " · Live" : ""}`
+                  : "Never"}
+              </dd>
+            </div>
+            <div>
+              <dt>Scanner</dt>
+              <dd>{scan?.scannerVersion ? `Trivy ${scan.scannerVersion}` : "Trivy"}</dd>
+            </div>
+          </dl>
+
+          <label className="sv-switch-label sv-audit-fix-toggle">
+            <input
+              type="checkbox"
+              role="switch"
+              {...({ switch: "" } as Record<string, string>)}
+              data-native-switch={nativeSwitch ? "true" : "false"}
+              className="sv-switch-input"
+              checked={fixableOnly}
+              disabled={!scan || totalAll === 0}
+              onChange={(event) => setFixableOnly(event.target.checked)}
+            />
+            <span>Fix available only</span>
+          </label>
+        </section>
+      </div>
+
+      {triggerScan.isError ? (
+        <div className="error-notice" role="alert">
+          <ShieldAlert size={16} aria-hidden="true" />
+          <span>{errorMessage(triggerScan.error)}</span>
+        </div>
+      ) : null}
+
+      {data?.lastFailedScan ? (
+        <div className="error-notice" role="alert">
+          <ShieldAlert size={16} aria-hidden="true" />
+          <span>
+            Last scan failed ({relativeTimeCompact(data.lastFailedScan.finishedAt)}): {data.lastFailedScan.error}
+          </span>
+        </div>
+      ) : null}
+
+      {exportError ? (
+        <div className="error-notice" role="alert">
+          <ShieldAlert size={15} aria-hidden="true" />
+          <span>{exportError}</span>
+        </div>
+      ) : null}
+
+      {/* Bottom Card: 5-Column Advisory Findings Table with CVSS */}
+      <section className="surface sv-svc-security-card sv-svc-findings-card" aria-labelledby="svc-findings-heading">
+        <div className="sv-audit-findings-bar">
+          <div className="sv-audit-findings-left">
+            <h2 id="svc-findings-heading">Advisories</h2>
+            <span className="sv-findings-summary-text">
+              {scan ? (
+                totalAll > 0 ? (
+                  <>
+                    <strong>{formatNumber(filteredTotal)}</strong>
+                    {filteredTotal !== totalAll ? ` of ${formatNumber(totalAll)}` : ""}
+                    {severityFilter ? ` · ${SEVERITY_LABELS[severityFilter]}` : ""}
+                    {fixableOnly ? " · Patchable" : ""}
+                  </>
+                ) : (
+                  <span className="sv-findings-clean-note">
+                    <ShieldCheck size={14} aria-hidden="true" />
+                    0 CVEs
+                  </span>
+                )
+              ) : (
+                "No report yet"
+              )}
+            </span>
+          </div>
+
+          <div className="sv-audit-findings-right">
+            <div className="sv-findings-search-field">
+              <Search size={13} aria-hidden="true" />
+              <input
+                type="search"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Filter CVE, package, version…"
+                aria-label="Search vulnerability advisories"
+                disabled={!scan || totalAll === 0}
+              />
+              {search ? (
+                <button
+                  type="button"
+                  className="sv-activity-clear-btn"
+                  onClick={() => setSearch("")}
+                  aria-label="Clear search"
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+
+            {severityFilter || fixableOnly || search ? (
+              <button
+                type="button"
+                className="button button-small"
+                onClick={() => {
+                  setSeverityFilter(null);
+                  setFixableOnly(false);
+                  setSearch("");
+                }}
+              >
+                Clear
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {!scan ? (
+          <div className="sv-security-empty">
+            <ShieldCheck size={26} aria-hidden="true" />
+            <strong>No audit report yet</strong>
+            <p>Click "Scan image" to inspect the running Docker container image with Trivy.</p>
+          </div>
+        ) : findingsQuery.isPending && items.length === 0 ? (
+          <div style={{ padding: "8px 0 20px" }}>
+            <Skeleton kind="table" label="Loading vulnerability advisories" />
+          </div>
+        ) : items.length === 0 ? (
+          <div className="sv-security-empty">
+            <ShieldCheck size={26} aria-hidden="true" />
+            <strong>{totalAll === 0 ? "Image is clean" : "No advisories match your filter"}</strong>
+            <p>
+              {totalAll === 0
+                ? "Zero known CVEs detected across OS packages and application dependencies."
+                : "Adjust severity, patchable filter, or search query to inspect other findings."}
+            </p>
+          </div>
+        ) : (
+          <div
+            ref={setContainerEl}
+            className="sv-findings-table-wrap"
+            role="region"
+            aria-labelledby={tableCaptionId}
+          >
+            <table className="sv-findings-table is-five-col" role="table">
+              <caption id={tableCaptionId} className="sr-only">
+                Vulnerability advisories for {service.name}
+              </caption>
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th scope="col" role="columnheader" className="sv-col-advisory">ADVISORY</th>
+                  <th scope="col" role="columnheader" className="sv-col-cvss">CVSS</th>
+                  <th scope="col" role="columnheader" className="sv-col-pkg">PACKAGE</th>
+                  <th scope="col" role="columnheader" className="sv-col-installed">INSTALLED</th>
+                  <th scope="col" role="columnheader" className="sv-col-fixed">PATCH</th>
+                </tr>
+              </thead>
+              <tbody ref={setBodyEl} role="rowgroup">
+                {topSpacerHeight > 0 ? (
+                  <tr className="sv-virtual-spacer" aria-hidden="true">
+                    <td colSpan={5} style={{ height: topSpacerHeight, padding: 0, border: 0 }} />
+                  </tr>
+                ) : null}
+                {visibleItems.map((finding) => (
+                  <tr
+                    key={finding.id}
+                    role="row"
+                    className="sv-finding-row"
+                    style={{ height: rowHeight }}
+                    onClick={() => setSelectedFinding(finding)}
+                  >
+                    <th scope="row" role="rowheader" className="sv-finding-id-cell">
+                      <div className="sv-finding-advisory-wrap">
+                        <span className={`sv-sev-rail is-${finding.severity.toLowerCase()}`} aria-hidden="true" />
+                        <span className={`sv-sev-code is-${finding.severity.toLowerCase()}`}>
+                          {SEVERITY_SHORT[finding.severity]}
+                        </span>
+                        {finding.primaryUrl ? (
+                          <a
+                            href={finding.primaryUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="sv-finding-cve-link mono"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <span>{finding.vulnId}</span>
+                            <ExternalLink size={11} aria-hidden="true" />
+                          </a>
+                        ) : (
+                          <span className="sv-finding-cve-text mono">{finding.vulnId}</span>
+                        )}
+                      </div>
+                    </th>
+                    <td role="cell" className="sv-finding-cvss-cell">
+                      <span className={`sv-cvss-chip mono ${cvssBand(finding.cvssScore)}`}>
+                        {finding.cvssScore !== null ? finding.cvssScore.toFixed(1) : "—"}
+                      </span>
+                    </td>
+                    <td role="cell" className="sv-finding-pkg-cell">
+                      <div className="sv-finding-pkg-wrap">
+                        <button
+                          type="button"
+                          className="sv-finding-pkg-trigger mono"
+                          title={finding.pkgName}
+                          aria-label={`Inspect ${finding.vulnId} in ${finding.pkgName}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setSelectedFinding(finding);
+                          }}
+                        >
+                          {finding.pkgName}
+                        </button>
+                        <span className="sv-finding-pkg-type">{finding.pkgType}</span>
+                      </div>
+                    </td>
+                    <td role="cell" className="sv-finding-ver-cell">
+                      <span className="mono sv-finding-ver-text" title={finding.installedVersion}>
+                        {finding.installedVersion}
+                      </span>
+                    </td>
+                    <td role="cell" className="sv-finding-fix-cell">
+                      {finding.fixedVersion ? (
+                        <span className="sv-finding-patch-wrap" title={finding.fixedVersion}>
+                          <ArrowRight size={11} className="sv-finding-patch-arrow" aria-hidden="true" />
+                          <span className="mono sv-finding-ver-text is-fix">{finding.fixedVersion}</span>
+                        </span>
+                      ) : (
+                        <span className="sv-finding-no-fix">Unpatched</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {bottomSpacerHeight > 0 ? (
+                  <tr className="sv-virtual-spacer" aria-hidden="true">
+                    <td colSpan={5} style={{ height: bottomSpacerHeight, padding: 0, border: 0 }} />
+                  </tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {scan && totalAll > 0 ? (
+          <div ref={setSentinelEl} className="sv-activity-footer-bar">
+            <span className="sv-activity-footer-meta">
+              Showing {formatNumber(items.length)} of {formatNumber(filteredTotal)}{" "}
+              {filteredTotal === 1 ? "advisory" : "advisories"}
+            </span>
+            {findingsQuery.hasNextPage ? (
+              <button
+                type="button"
+                className="button button-small"
+                disabled={findingsQuery.isFetchingNextPage}
+                onClick={() => void findingsQuery.fetchNextPage()}
+              >
+                {findingsQuery.isFetchingNextPage ? (
+                  <>
+                    <LoaderCircle size={13} className="spin" aria-hidden="true" />
+                    <span>Loading more…</span>
+                  </>
+                ) : (
+                  <span>Load more</span>
+                )}
+              </button>
+            ) : items.length > 0 ? (
+              <span className="sv-activity-footer-end">All matching advisories loaded</span>
+            ) : null}
+          </div>
+        ) : null}
+      </section>
+
+      {selectedFinding ? (
+        <FeatureModal
+          title={`${selectedFinding.vulnId} · ${selectedFinding.pkgName}`}
+          description={selectedFinding.title || "Container image vulnerability advisory"}
+          onClose={() => setSelectedFinding(null)}
+        >
+          <div className="sv-finding-modal-body">
+            <div className="sv-finding-modal-badges">
+              <span className={`sv-sev-badge is-${selectedFinding.severity.toLowerCase()}`}>
+                {selectedFinding.severity}
+              </span>
+              {selectedFinding.cvssScore !== null ? (
+                <span className={`sv-cvss-chip mono ${cvssBand(selectedFinding.cvssScore)}`}>
+                  CVSS {selectedFinding.cvssScore.toFixed(1)}
+                </span>
+              ) : null}
+              <span className="sv-finding-pkg-type">{selectedFinding.pkgType}</span>
+            </div>
+
+            <dl className="sv-finding-modal-grid">
+              <div>
+                <dt>Package</dt>
+                <dd className="mono">{selectedFinding.pkgName}</dd>
+              </div>
+              <div>
+                <dt>Installed version</dt>
+                <dd className="mono">{selectedFinding.installedVersion}</dd>
+              </div>
+              <div>
+                <dt>Patched version</dt>
+                <dd className="mono">{selectedFinding.fixedVersion ?? "No upstream patch available yet"}</dd>
+              </div>
+              {selectedFinding.target ? (
+                <div>
+                  <dt>Target</dt>
+                  <dd className="mono">{selectedFinding.target}</dd>
+                </div>
+              ) : null}
+            </dl>
+
+            <div className="sv-finding-modal-actions">
+              {selectedFinding.primaryUrl ? (
+                <a
+                  href={selectedFinding.primaryUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="button button-primary"
+                >
+                  <span>Open advisory</span>
+                  <ExternalLink size={14} aria-hidden="true" />
+                </a>
+              ) : null}
+              <button
+                type="button"
+                className="button"
+                onClick={() => setSelectedFinding(null)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </FeatureModal>
+      ) : null}
+    </div>
+  );
+}

@@ -4,13 +4,14 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { entityIdSchema } from '../shared/snowflake.js';
 import { exportDatabase } from './database-export.js';
 import type { DockerRuntime } from './runtime.js';
 import type { AgentMaintenanceGate } from './maintenance.js';
 
 const transferSchema = z.object({
-  sourceServiceId: z.string().uuid(),
-  targetServiceId: z.string().uuid(),
+  sourceServiceId: entityIdSchema,
+  targetServiceId: entityIdSchema,
   sourceDatabase: z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,62}$/),
   sourceUser: z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,62}$/),
   targetDatabase: z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,62}$/),

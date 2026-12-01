@@ -18,6 +18,6 @@ export async function request(path,{method='GET',body,key}={},config=connection(
 }
 
 export function resourceId(value) {
-  if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value||''))throw new Error('Expected a resource UUID.');
+  if(!/^(?:[1-9][0-9]{14,19}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.test(value||''))throw new Error('Expected a resource identifier.');
   return value;
 }

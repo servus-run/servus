@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Store } from '../server/store.js';
+import type { SecurityStore } from '../server/security-store.js';
 import { readBuildConcurrency } from '../server/workspace-extras.js';
 import { AgentRequestError, agentRequest, applyService, type ApplyResult } from '../agent/client.js';
 import type { ActionType, Service, ServiceState } from '../shared/types.js';
@@ -12,6 +13,7 @@ export interface WorkerOptions {
   wait?: (milliseconds: number) => Promise<void>;
   retryDelayMs?: number;
   maxConcurrency?: () => number;
+  securityStore?: SecurityStore;
 }
 export type WorkerDrainResult = {status:'drained'|'uncertain'|'timeout'|'stopped'};
 function freezeSnapshot<T extends object>(value:T):T {
@@ -28,6 +30,7 @@ export class Worker {
   private readonly retryDelayMs;
   private readonly allowWork;
   private readonly maxConcurrency;
+  private readonly securityStore?: SecurityStore;
   private draining = false;
   private readonly activeJobs = new Set<Promise<boolean>>();
   private readonly uncertainActions = new Set<string>();
@@ -39,6 +42,7 @@ export class Worker {
     this.retryDelayMs = options.retryDelayMs ?? 1000;
     this.allowWork = options.allowWork ?? (() => true);
     this.maxConcurrency = options.maxConcurrency ?? (() => readBuildConcurrency(store.dataDir));
+    this.securityStore = options.securityStore;
   }
 
   private concurrencyLimit(): number {
@@ -107,7 +111,17 @@ export class Worker {
           if(!renew()) return true;
           if(!this.store.setActionPhase(job.actionId,this.id,'checking')) return true;
           for(const line of result.messages) if(!event('info',line)) return true;
-          if(this.store.completeAction(job.actionId,this.id,{...result,lastError:null}))this.uncertainActions.delete(job.actionId);
+          if(this.store.completeAction(job.actionId,this.id,{...result,lastError:null})) {
+            this.uncertainActions.delete(job.actionId);
+            if (job.type === 'deploy' && this.securityStore?.isAutoScanAfterDeployEnabled()) {
+              try {
+                const updatedService = this.store.getService(job.serviceId);
+                if (updatedService && !updatedService.deletedAt) {
+                  this.securityStore.enqueueScan(updatedService, null, { reuseCache: false });
+                }
+              } catch { /* Never fail or delay a completed deployment because of security scan scheduling. */ }
+            }
+          }
           return true;
         } catch(error) {
           if(!renew()) return true;

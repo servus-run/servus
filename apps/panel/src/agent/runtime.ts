@@ -90,7 +90,7 @@ export class DockerRuntime {
     const spec = current.Spec as Docker.ServiceSpec;
     if (spec.Labels?.['panel.owner'] !== OWNER || spec.Labels['panel.service'] !== serviceId || !['postgres','mariadb','redis','mysql','mongodb'].includes(spec.Labels['panel.kind'] ?? '')) throw new Error('Managed database ownership cannot be verified.');
     const projectId = spec.Labels['panel.project'];
-    if (!projectId || !/^[a-f0-9-]{36}$/.test(projectId)) throw new Error('Database project identity cannot be verified.');
+    if (!projectId || !/^(?:[1-9][0-9]{14,19}|[a-f0-9-]{36})$/.test(projectId)) throw new Error('Database project identity cannot be verified.');
     const networkName = `panel-project-${projectId}`, network = await this.docker.getNetwork(networkName).inspect();
     if (network.Labels?.['panel.owner'] !== OWNER || network.Labels['panel.project'] !== projectId) throw new Error('Database project network ownership cannot be verified.');
     const aliases = spec.TaskTemplate?.Networks?.filter(item => item.Target === networkName || item.Target === network.Id).flatMap(item => item.Aliases ?? []) ?? [];

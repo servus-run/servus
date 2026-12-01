@@ -53,7 +53,9 @@ def verify_snapshot(path, digest, backup_module, node_fd, supervisor):
         for name, checksum in files.items():
             parts = name.split('/')
             if (not isinstance(checksum, str) or not re.fullmatch(r'[a-f0-9]{64}', checksum) or
-                not (name in base or len(parts) == 2 and parts[0] in ('secrets', 'database-roots') and backup_module.UUID.fullmatch(parts[1]))):
+                not (name in base or len(parts) == 2 and (
+                    (parts[0] == 'secrets' and backup_module.UUID.fullmatch(parts[1])) or
+                    (parts[0] == 'database-roots' and backup_module.ENTITY_ID_ANY.fullmatch(parts[1]))))):
                 raise UpdateError('Invalid snapshot inventory')
 
         def check_inventory():

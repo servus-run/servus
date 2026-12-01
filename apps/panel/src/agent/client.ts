@@ -16,7 +16,7 @@ export class AgentRequestError extends Error {
   }
 }
 
-export interface AgentRequestOptions { socketPath?: string; token?: string; timeoutMs?: number }
+export interface AgentRequestOptions { socketPath?: string; token?: string; timeoutMs?: number; maxResponseBytes?: number; signal?: AbortSignal }
 const failure = z.object({ error: z.object({ code: z.string().min(1), message: z.string().min(1) }) });
 const resultSchema = z.object({
   state: z.enum(['running','stopped']), deployedRevision: z.number().int().positive(),
@@ -26,6 +26,7 @@ const resultSchema = z.object({
 export function agentRequest<T>(path: string, body?: unknown, options: AgentRequestOptions = {}): Promise<T> {
   const config = options.socketPath && options.token ? undefined : agentConfig();
   const timeoutMs = options.timeoutMs ?? 180000;
+  const maxResponseBytes = options.maxResponseBytes ?? 1024 * 1024;
   return new Promise((resolve, reject) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -33,16 +34,22 @@ export function agentRequest<T>(path: string, body?: unknown, options: AgentRequ
       if(settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
       if(error) reject(error); else resolve(value as T);
     };
     const uncertain = (message: string, cause?: unknown) => new AgentRequestError(message,'uncertain',undefined,undefined,{cause});
+    const onAbort = () => req.destroy(new AgentRequestError('Agent request was aborted.', 'uncertain', undefined, 'ABORTED'));
+    if (options.signal?.aborted) {
+      finish(new AgentRequestError('Agent request was aborted.', 'uncertain', undefined, 'ABORTED'));
+      return;
+    }
     const req = request({ socketPath: options.socketPath ?? config!.socketPath, path, method: body === undefined ? 'GET' : 'POST',
       headers: { authorization: `Bearer ${options.token ?? config!.token}`, 'content-type': 'application/json' } }, res => {
       let text = '';
       res.setEncoding('utf8');
       res.on('data', part => {
         text += part;
-        if(text.length > 1024 * 1024) req.destroy(uncertain('Agent response exceeds the supported size; operation outcome is unknown.'));
+        if(text.length > maxResponseBytes) req.destroy(uncertain('Agent response exceeds the supported size; operation outcome is unknown.'));
       });
       res.once('aborted', () => finish(uncertain('The agent connection closed before its outcome was received.')));
       res.once('error', error => finish(uncertain('The agent response could not be received.',error)));
@@ -63,6 +70,7 @@ export function agentRequest<T>(path: string, body?: unknown, options: AgentRequ
       });
     });
     req.once('error', error => finish(error instanceof AgentRequestError ? error : uncertain('The local agent connection failed; operation outcome is unknown.',error)));
+    options.signal?.addEventListener('abort', onAbort, { once: true });
     timer = setTimeout(() => req.destroy(uncertain('Agent operation timed out; operation outcome is unknown.')),timeoutMs);
     req.end(body === undefined ? undefined : JSON.stringify(body));
   });
@@ -102,7 +110,7 @@ export function agentDatabaseExport(serviceId:string, input:{kind:'postgres'|'ma
 export function agentDatabaseUpload(serviceId: string, input: {
   operationId: string; kind: 'postgres' | 'mariadb' | 'redis' | 'mysql' | 'mongodb'; size: number; stream: Readable; signal?: AbortSignal;
 }, options: AgentRequestOptions = {}): Promise<{ operationId: string; size: number; sha256: string; phase: 'reserved' }> {
-  if (!z.string().uuid().safeParse(serviceId).success || !/^[a-f0-9]{32}$/.test(input.operationId) || !['postgres','mariadb','redis','mysql','mongodb'].includes(input.kind) || !Number.isSafeInteger(input.size) || input.size < 1 || input.size > 2 * 1024 * 1024 * 1024 || !(input.stream instanceof Readable)) throw new Error('Invalid database restore upload.');
+  if (!/^(?:[1-9][0-9]{14,19}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(serviceId) || !/^[a-f0-9]{32}$/.test(input.operationId) || !['postgres','mariadb','redis','mysql','mongodb'].includes(input.kind) || !Number.isSafeInteger(input.size) || input.size < 1 || input.size > 2 * 1024 * 1024 * 1024 || !(input.stream instanceof Readable)) throw new Error('Invalid database restore upload.');
   const config = options.socketPath && options.token ? undefined : agentConfig();
   const schema = z.object({ operationId:z.literal(input.operationId), size:z.literal(input.size), sha256:z.string().regex(/^[a-f0-9]{64}$/), phase:z.literal('reserved') }).strict();
   return new Promise((resolve, reject) => {

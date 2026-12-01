@@ -9,7 +9,7 @@ import type { RestoreJournal, RestoreRecord } from './restore-journal.js';
  */
 export function cancelLegacyUploadOffline(options:{journal:RestoreJournal;dataDir:string;operationId:string;serviceId:string}):RestoreRecord {
   const {journal,operationId,serviceId,dataDir}=options;
-  if(typeof operationId!=='string'||!/^[a-f0-9]{32}$/.test(operationId)||typeof serviceId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(serviceId))throw new Error('Invalid legacy restore identity.');
+  if(typeof operationId!=='string'||!/^[a-f0-9]{32}$/.test(operationId)||typeof serviceId!=='string'||!/^(?:[1-9][0-9]{14,19}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/.test(serviceId))throw new Error('Invalid legacy restore identity.');
   const record=journal.get(operationId);
   if(!record||record.service_id!==serviceId||!['postgres','mariadb'].includes(record.kind)||record.archive_sha256!=='0'.repeat(64))throw new Error('Legacy restore identity does not match.');
   if(record.phase==='cancelled')return record;

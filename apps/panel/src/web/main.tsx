@@ -2,6 +2,19 @@ import { Skeleton } from "./Skeleton.js";
 import { deploymentFailure, deploymentProgress } from "./deployment-progress.js";
 import { applicationUrl } from "./application-url.js";
 import { DashboardOverview } from "./DashboardOverview.js";
+import { DashboardActions } from "./DashboardActions.js";
+import {
+  ActivityFeed,
+  ACTIVITY_STATUS_FILTERS,
+  ACTIVITY_TYPE_FILTERS,
+  type ActivityStatusFilter,
+} from "./ActivityPage.js";
+import {
+  SecurityPage,
+  SECURITY_OVERVIEW_FILTERS,
+  type SecurityOverviewFilter,
+} from "./SecurityPage.js";
+import { ServiceBrandIcon } from "./ServiceIcon.js";
 import React, {
   createContext,
   useContext,
@@ -12,6 +25,7 @@ import React, {
 } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  keepPreviousData,
   QueryClient,
   QueryClientProvider,
   useMutation,
@@ -31,14 +45,15 @@ import {
 } from "@tanstack/react-router";
 import {
   Activity,
+  ArrowLeft,
   ArrowRight,
+  ArrowUpCircle,
   ArrowUpRight,
   BarChart3,
   Box,
   Check,
   ChevronDown,
   ChevronRight,
-  ChevronsUpDown,
   Circle,
   CircleAlert,
   Code2,
@@ -54,7 +69,9 @@ import {
   KeyRound,
   Layers3,
   LayoutGrid,
+  List,
   LoaderCircle,
+  Zap,
   Menu,
   LogOut,
   Palette,
@@ -70,6 +87,7 @@ import {
   Sparkles,
   Square,
   Terminal,
+  UserRound,
   X,
 } from "lucide-react";
 import type {
@@ -79,6 +97,7 @@ import type {
   RuntimeStatus,
   Service,
   ServiceMetrics,
+  ServiceSecurityResponse,
   DomainConfig,
   SessionResponse,
 } from "../shared/types.js";
@@ -104,7 +123,6 @@ import { I18nProvider, LocaleSwitcher, useI18n } from "./i18n.js";
 import { ThemeProvider, SidebarThemeToggle } from "./theme.js";
 import { CommandPalette } from "./CommandPalette.js";
 import { MonitorPage } from "./MonitorPage.js";
-import { DomainsPage } from "./DomainsPage.js";
 import { PlatformSettings } from "./PlatformSettings.js";
 import { DedicatedModulesSection, ProjectMigrationSection } from "./ProjectTransferAndModules.js";
 import { AlertsSettings } from "./AlertsSettings.js";
@@ -158,13 +176,31 @@ const relative = (date: string) => {
         ? `${Math.floor(minutes / 60)}h ago`
         : `${Math.floor(minutes / 1440)}d ago`;
 };
-const shortId = (id: string) => id.slice(0, 8);
+const shortId = (id: string) => (id.length > 8 ? id.slice(-8) : id);
+
+function ServusMark({ size = 22 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 501 501"
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d="M300.555 0.783691C411.012 0.783691 500.555 90.3268 500.555 200.784C500.555 311.241 411.012 400.784 300.555 400.784H100.555L129.844 371.494C175.119 326.219 236.526 300.784 300.555 300.784C355.783 300.784 400.555 256.012 400.555 200.784C400.555 145.555 355.783 100.784 300.555 100.784H200.555C145.326 100.784 100.555 145.555 100.555 200.784V400.784L0.554688 500.784V200.784C0.554688 90.3268 90.0977 0.783691 200.555 0.783691H300.555Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
 
 function Brand({ compact = false }: { compact?: boolean }) {
   return (
     <div className={`brand ${compact ? "brand-compact" : ""}`}>
       <span className="brand-symbol" aria-hidden="true">
-        <img src="/brand/servus.svg" width="32" height="32" alt="" />
+        <ServusMark size={22} />
       </span>
       <span>
         Servus
@@ -261,25 +297,6 @@ function AuthenticatedApp({ auth, sessionClient }: { auth: SessionResponse; sess
   </SessionClientContext.Provider>;
 }
 
-function SetupIllustration() {
-  return (
-    <svg className="setup-stack" width="248" height="104" viewBox="0 0 248 104" fill="none" aria-hidden="true">
-      <path d="M4 52h23l14-14h32m94 14h30l14 14h33" stroke="currentColor" strokeOpacity=".5" strokeDasharray="3 4" />
-      <path d="M67 80 120 53 173 80 120 101Z" fill="#e9eae9" />
-      <g stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round">
-        <path d="m73 66 47 23 47-23" strokeOpacity=".55" />
-        <path d="m73 52 47 23 47-23" strokeOpacity=".75" />
-        <path d="m73 38 47-23 47 23-47 23z" fill="#fafafa" />
-        <path d="m102 38 18-9 18 9-18 9z" fill="#e9eae9" />
-      </g>
-      <circle cx="4" cy="52" r="2.5" fill="currentColor" />
-      <circle cx="244" cy="66" r="2.5" fill="currentColor" />
-      <circle className="setup-stack-signal setup-stack-signal-in" cx="4" cy="52" r="3.5" fill="currentColor" />
-      <circle className="setup-stack-signal setup-stack-signal-out" cx="167" cy="52" r="3.5" fill="currentColor" />
-    </svg>
-  );
-}
-
 function AuthForm({ setup }: { setup: boolean }) {
   const client = useQueryClient();
   const [email, setEmail] = useState("");
@@ -288,12 +305,12 @@ function AuthForm({ setup }: { setup: boolean }) {
   const [passwordMismatch, setPasswordMismatch] = useState(false);
   const confirmation = useRef<HTMLInputElement>(null);
   const [totpCode, setTotpCode] = useState("");
-  const passwordInputType = setup && showPasswords ? "text" : "password";
+  const passwordInputType = showPasswords ? "text" : "password";
   const mutation = useMutation({
     mutationFn: () =>
       api<SessionResponse>(setup ? "/setup" : "/auth/login", {
         method: "POST",
-        body: { email, password, ...(!setup&&totpCode?{totpCode}:{}) },
+        body: { email, password, ...(!setup && totpCode ? { totpCode } : {}) },
       }),
     onSuccess: async (data) => {
       await client.cancelQueries({ queryKey: ["session"], exact: true });
@@ -302,66 +319,184 @@ function AuthForm({ setup }: { setup: boolean }) {
     },
   });
   return (
-    <main className={`setup-screen${setup ? " setup-first-run" : ""}`}>
-      <header className="setup-topbar"><Brand /></header>
-      <div className={setup ? "setup-layout" : "setup-shell"}>
-        {setup ? (
-          <div className="setup-heading">
-            <SetupIllustration />
-            <h1 id="setup-form-heading" className="setup-title">
-              Create your <span>administrator account</span>
-            </h1>
+    <main className={`sv-auth-screen${setup ? " is-setup" : ""}`}>
+      <div className="sv-auth-corner">
+        <SidebarThemeToggle compact />
+      </div>
+      <div className="sv-auth-shell">
+        <div className="sv-auth-bento">
+          <div className="sv-auth-brand-row">
+            <Brand />
+            <span className="sv-version-chip">v0.7.3</span>
           </div>
-        ) : (
-          <div className="setup-intro">
-            <div className="setup-intro-copy">
-              <p className="setup-kicker">YOUR SERVER, YOUR SPACE</p>
-              <h1>Welcome back to<br /><em>your server.</em></h1>
-              <p className="setup-intro-description">Sign in to manage your applications and check their status.</p>
-            </div>
-            <div className="setup-diagram" aria-hidden="true">
-              <div className="setup-diagram-grid" />
-              <div className="setup-diagram-line" />
-              <div className="setup-diagram-orbit">
-                <div className="setup-diagram-node"><Server size={27} strokeWidth={1.4} /></div>
-              </div>
-              <div className="setup-diagram-caption"><span />YOUR LOCAL SERVER</div>
-            </div>
-          </div>
-        )}
-        <section className={setup ? "setup-form-side setup-form-card" : "setup-form-side"} aria-labelledby="setup-form-heading">
-          <div className="setup-form-inner">
-            {!setup && <h2 id="setup-form-heading">Sign in to your account</h2>}
-            <form className="setup-form" onSubmit={(event) => {
-              event.preventDefault();
-              if (setup && confirmation.current?.value !== password) {
-                setPasswordMismatch(true);
-                confirmation.current?.focus();
-                return;
-              }
-              mutation.mutate();
-            }}>
-              <label htmlFor="setup-email">Email address</label>
-              <input id="setup-email" name="email" type="email" autoComplete="username" placeholder="you@example.com" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} required />
+
+          <div className="sv-auth-copy">
+            <h1>
               {setup ? (
-                <div className="setup-password-row">
+                <>
+                  Set up your
+                  <br />
+                  <span>control plane.</span>
+                </>
+              ) : (
+                <>
+                  Your server.
+                  <br />
+                  <span>Under control.</span>
+                </>
+              )}
+            </h1>
+            <p>
+              {setup
+                ? "Create the first administrator account to unlock this Servus instance."
+                : "Deploy apps, databases, and domains from one fast private workspace."}
+            </p>
+          </div>
+
+          <div className="sv-auth-footer">
+            <a
+              href="https://servus.run/?ref=panel-login"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="sv-auth-powered"
+            >
+              <span>Powered by</span>
+              <strong>servus.run</strong>
+              <ArrowUpRight size={13} aria-hidden="true" />
+            </a>
+          </div>
+        </div>
+
+        <section className="sv-auth-form-side" aria-labelledby="setup-form-heading">
+          <div className="sv-auth-form-inner">
+            <div className="sv-auth-form-head">
+              <h2 id="setup-form-heading">
+                {setup ? "Create administrator" : "Welcome back"}
+              </h2>
+              <p>
+                {setup
+                  ? "Use a strong password with at least 8 characters."
+                  : "Sign in to your account to continue."}
+              </p>
+            </div>
+
+            <form
+              className="sv-auth-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (setup && confirmation.current?.value !== password) {
+                  setPasswordMismatch(true);
+                  confirmation.current?.focus();
+                  return;
+                }
+                mutation.mutate();
+              }}
+            >
+              <div className="sv-auth-field">
+                <label htmlFor="setup-email">Email address</label>
+                <input
+                  id="setup-email"
+                  name="email"
+                  type="email"
+                  autoComplete="username"
+                  placeholder="you@example.com"
+                  maxLength={254}
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="sv-auth-field">
+                <div className="sv-auth-field-row">
                   <label htmlFor="setup-password">Password</label>
-                  <button type="button" className="setup-password-toggle" aria-controls="setup-password setup-password-confirmation" onClick={() => setShowPasswords((visible) => !visible)}>
-                    {showPasswords ? "Hide passwords" : "Show passwords"}
+                  <button
+                    type="button"
+                    className="sv-auth-toggle-btn"
+                    aria-controls={setup ? "setup-password setup-password-confirmation" : "setup-password"}
+                    onClick={() => setShowPasswords((visible) => !visible)}
+                  >
+                    {showPasswords ? "Hide" : "Show"}
                   </button>
                 </div>
-              ) : <label htmlFor="setup-password">Password</label>}
-              <input id="setup-password" name="password" type={passwordInputType} autoComplete={setup ? "new-password" : "current-password"} placeholder={setup ? undefined : "Enter your password"} minLength={setup ? 8 : undefined} maxLength={128} spellCheck={false} autoCapitalize="none" value={password} onChange={(event) => { setPassword(event.target.value); setPasswordMismatch(false); }} required aria-describedby={setup ? "setup-password-hint" : undefined} />
-              {setup && <>
-                <p id="setup-password-hint" className="setup-password-hint">Use at least 8 characters.</p>
-                <label htmlFor="setup-password-confirmation">Confirm password</label>
-                <input id="setup-password-confirmation" name="passwordConfirmation" ref={confirmation} type={passwordInputType} autoComplete="new-password" maxLength={128} spellCheck={false} autoCapitalize="none" required onChange={() => setPasswordMismatch(false)} aria-invalid={passwordMismatch} aria-describedby={passwordMismatch ? "setup-password-error" : undefined} />
-                <p id="setup-password-error" className="setup-password-error" aria-live="polite">{passwordMismatch && "Passwords do not match."}</p>
-              </>}
-              {!setup&&(totpCode||mutation.error instanceof RequestError&&['TWO_FACTOR_REQUIRED','TWO_FACTOR_CODE_INVALID'].includes(mutation.error.code))?<><label htmlFor="signin-totp">Authenticator or recovery code</label><input id="signin-totp" name="totpCode" type="text" autoComplete="one-time-code" spellCheck={false} autoCapitalize="none" value={totpCode} maxLength={64} onChange={event=>setTotpCode(event.target.value)} required/></>:null}
+                <input
+                  id="setup-password"
+                  name="password"
+                  type={passwordInputType}
+                  autoComplete={setup ? "new-password" : "current-password"}
+                  placeholder={setup ? "At least 8 characters" : "Enter your password"}
+                  minLength={setup ? 8 : undefined}
+                  maxLength={128}
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  value={password}
+                  onChange={(event) => {
+                    setPassword(event.target.value);
+                    setPasswordMismatch(false);
+                  }}
+                  required
+                />
+              </div>
+
+              {setup ? (
+                <div className="sv-auth-field">
+                  <label htmlFor="setup-password-confirmation">Confirm password</label>
+                  <input
+                    id="setup-password-confirmation"
+                    name="passwordConfirmation"
+                    ref={confirmation}
+                    type={passwordInputType}
+                    autoComplete="new-password"
+                    placeholder="Repeat password"
+                    maxLength={128}
+                    spellCheck={false}
+                    autoCapitalize="none"
+                    required
+                    onChange={() => setPasswordMismatch(false)}
+                    aria-invalid={passwordMismatch}
+                    aria-describedby={passwordMismatch ? "setup-password-error" : undefined}
+                  />
+                  {passwordMismatch ? (
+                    <p id="setup-password-error" className="sv-auth-field-error" aria-live="polite">
+                      Passwords do not match.
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {!setup &&
+              (totpCode ||
+                (mutation.error instanceof RequestError &&
+                  ["TWO_FACTOR_REQUIRED", "TWO_FACTOR_CODE_INVALID"].includes(mutation.error.code))) ? (
+                <div className="sv-auth-field">
+                  <label htmlFor="signin-totp">Authenticator or recovery code</label>
+                  <input
+                    id="signin-totp"
+                    name="totpCode"
+                    type="text"
+                    autoComplete="one-time-code"
+                    placeholder="123 456"
+                    spellCheck={false}
+                    autoCapitalize="none"
+                    value={totpCode}
+                    maxLength={64}
+                    onChange={(event) => setTotpCode(event.target.value)}
+                    required
+                  />
+                </div>
+              ) : null}
+
               <ErrorNotice error={mutation.error} />
-              <button className="setup-submit" type="submit" disabled={mutation.isPending}>
-                {mutation.isPending ? <Spinner label={setup ? "Creating administrator" : "Signing in"} /> : <>{setup ? "Create administrator" : "Sign in"} <ArrowRight size={18} aria-hidden="true" /></>}
+
+              <button className="sv-auth-submit" type="submit" disabled={mutation.isPending}>
+                {mutation.isPending ? (
+                  <Spinner label={setup ? "Creating administrator" : "Signing in"} />
+                ) : (
+                  <>
+                    <span>{setup ? "Create administrator" : "Sign in"}</span>
+                    <ArrowRight size={16} aria-hidden="true" />
+                  </>
+                )}
               </button>
             </form>
           </div>
@@ -398,6 +533,45 @@ function useActions(projectId?: string) {
 
 const ProjectSearchContext = createContext("");
 
+type ServiceStatusFilter = "running" | "issues" | "stopped";
+type ServiceKindFilter = "app" | "db";
+type ServiceViewMode = "grid" | "list";
+type DeploymentStatusFilter = "failed" | "succeeded" | "queued" | "running" | "cancelled";
+
+const SERVICE_STATUS_FILTERS: readonly ServiceStatusFilter[] = ["running", "issues", "stopped"];
+const SERVICE_KIND_FILTERS: readonly ServiceKindFilter[] = ["app", "db"];
+const DEPLOYMENT_STATUS_FILTERS: readonly DeploymentStatusFilter[] = ["failed", "succeeded", "queued", "running", "cancelled"];
+
+function parseStringParam(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+function parseEnumParam<T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
+  return typeof value === "string" && (allowed as readonly string[]).includes(value)
+    ? (value as T)
+    : undefined;
+}
+
+function useUserPreferences() {
+  const { user } = useAuth();
+  const sessionClient = useContext(SessionClientContext)!;
+  const updatePreferences = (patch: Partial<NonNullable<SessionResponse["user"]["preferences"]>>) => {
+    const merged = { ...user.preferences, ...patch };
+    sessionClient.setQueryData<SessionResponse | null>(["session"], (prev) =>
+      prev ? { ...prev, user: { ...prev.user, preferences: merged } } : prev,
+    );
+    try {
+      if (patch.dashboardView) localStorage.setItem(`servus-dashboard-view:${user.id}`, patch.dashboardView);
+      if (patch.projectServicesView) localStorage.setItem(`servus-project-services-view:${user.id}`, patch.projectServicesView);
+    } catch { /* ignore */ }
+    void api<{ preferences: NonNullable<SessionResponse["user"]["preferences"]> }>("/auth/preferences", {
+      method: "PATCH",
+      body: patch,
+    }).catch(() => { /* fallback to localStorage in static fixtures */ });
+  };
+  return { preferences: user.preferences, updatePreferences };
+}
+
 function formatCompactBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -415,6 +589,7 @@ function serviceTabIcon(id: ServiceTab) {
     case "overview": return <LayoutGrid size={15} aria-hidden="true" />;
     case "source": return <Code2 size={15} aria-hidden="true" />;
     case "deployments": return <Rocket size={15} aria-hidden="true" />;
+    case "security": return <ShieldCheck size={15} aria-hidden="true" />;
     case "environment": return <KeyRound size={15} aria-hidden="true" />;
     case "domains": return <Globe2 size={15} aria-hidden="true" />;
     case "storage": return <HardDrive size={15} aria-hidden="true" />;
@@ -494,8 +669,44 @@ function Shell() {
   });
   const projectId = currentService.data?.projectId ?? routeProjectId;
   const currentProject = projects.data?.find((project) => project.id === projectId);
-  const [projectSearch, setProjectSearch] = useState("");
+  const navigate = useNavigate();
+  const routeSearch = useRouterState({
+    select: (state) => state.location.search as Record<string, unknown>,
+  });
+  const isOverviewPage = path === "/";
+  const urlOverviewQuery = isOverviewPage ? (parseStringParam(routeSearch.q) ?? "") : "";
+  const urlOverviewStatus = isOverviewPage ? parseEnumParam(routeSearch.status, SERVICE_STATUS_FILTERS) : undefined;
+  const [projectSearch, setProjectSearch] = useState(urlOverviewQuery);
+  useEffect(() => {
+    setProjectSearch(urlOverviewQuery);
+  }, [urlOverviewQuery]);
+  const [overviewSidebarFilter, setOverviewSidebarFilter] = useState("");
   const [keyboardNavigation, setKeyboardNavigation] = useState(false);
+  const updateOverviewSearch = (nextValue: string) => {
+    setProjectSearch(nextValue);
+    void navigate({
+      to: "/",
+      search: {
+        q: nextValue.trim() ? nextValue : undefined,
+        status: urlOverviewStatus,
+      },
+      replace: true,
+      resetScroll: false,
+    });
+  };
+  const routeSectionKey = path.startsWith("/services/")
+    ? "service"
+    : path.startsWith("/projects/")
+      ? "project"
+      : path === "/activity"
+        ? "activity"
+        : path === "/monitor"
+          ? "monitor"
+          : path === "/security"
+            ? "security"
+            : path === "/settings"
+              ? "settings"
+              : "overview";
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Tab") setKeyboardNavigation(true); };
     const onPointerDown = () => setKeyboardNavigation(false);
@@ -520,14 +731,14 @@ function Shell() {
         ? "Activity"
         : path === "/monitor"
           ? "Monitor"
-          : path === "/domains"
-            ? "Domains"
+          : path === "/security"
+            ? "Security"
             : path === "/settings"
               ? "Settings"
               : "Overview";
-  const compactRail = isDualPane && !mobileNavigation;
+  const compactRail = !mobileNavigation;
   return (
-    <div className={`app-layout ${isDualPane ? "is-rail-mode" : ""}`}>
+    <div className={`app-layout ${compactRail ? "is-rail-mode" : ""} ${isDualPane ? "is-dual-pane-shell" : ""}`}>
       <a className="skip-link" href="#main-content">
         Skip to content
       </a>
@@ -537,10 +748,10 @@ function Shell() {
         setNavigationOpen(false);
       }}>
         <div className="sv-brand-header">
-          <Link to="/" className="brand-link" aria-label="Servus overview">
+          <Link to="/" className="brand-link" aria-label="Servus overview" data-tooltip={compactRail ? "Servus · v0.7.3" : undefined}>
             {compactRail ? (
               <span className="brand-symbol" aria-hidden="true">
-                <img src="/brand/servus.svg" width="22" height="22" alt="" />
+                <ServusMark size={24} />
               </span>
             ) : (
               <Brand />
@@ -553,7 +764,7 @@ function Shell() {
             to="/"
             aria-current={path === "/" ? "page" : undefined}
             className={`nav-item ${path === "/" || path.startsWith("/projects/") || path.startsWith("/services/") ? "active" : ""}`}
-            title={t("nav.overview", "Overview")}
+            data-tooltip={compactRail ? t("nav.overview", "Overview") : undefined}
           >
             <Home size={17} aria-hidden="true" />
             <span className="sv-nav-text">Overview</span>
@@ -562,7 +773,7 @@ function Shell() {
             to="/activity"
             aria-current={path === "/activity" ? "page" : undefined}
             className={`nav-item ${path === "/activity" ? "active" : ""}`}
-            title={t("nav.activity", "Activity")}
+            data-tooltip={compactRail ? t("nav.activity", "Activity") : undefined}
           >
             <Activity size={17} aria-hidden="true" />
             <span className="sv-nav-text">Activity</span>
@@ -571,25 +782,25 @@ function Shell() {
             to="/monitor"
             aria-current={path === "/monitor" ? "page" : undefined}
             className={`nav-item ${path === "/monitor" ? "active" : ""}`}
-            title={t("nav.monitor", "Monitor")}
+            data-tooltip={compactRail ? t("nav.monitor", "Monitor") : undefined}
           >
             <BarChart3 size={17} aria-hidden="true" />
             <span className="sv-nav-text">Monitor</span>
           </Link>
           <Link
-            to="/domains"
-            aria-current={path === "/domains" ? "page" : undefined}
-            className={`nav-item ${path === "/domains" ? "active" : ""}`}
-            title={t("nav.domains", "Domains")}
+            to="/security"
+            aria-current={path === "/security" ? "page" : undefined}
+            className={`nav-item ${path === "/security" ? "active" : ""}`}
+            data-tooltip={compactRail ? t("nav.security", "Security") : undefined}
           >
-            <Globe2 size={17} aria-hidden="true" />
-            <span className="sv-nav-text">Domains</span>
+            <ShieldCheck size={17} aria-hidden="true" />
+            <span className="sv-nav-text">Security</span>
           </Link>
           <Link
             to="/settings"
             aria-current={path === "/settings" ? "page" : undefined}
             className={`nav-item ${path === "/settings" ? "active" : ""}`}
-            title={t("nav.settings", "Settings")}
+            data-tooltip={compactRail ? t("nav.settings", "Settings") : undefined}
           >
             <Settings size={17} aria-hidden="true" />
             <span className="sv-nav-text">Settings</span>
@@ -597,13 +808,12 @@ function Shell() {
         </nav>
 
         <div className="sidebar-bottom">
-          {availableUpdate ? (
+          {!compactRail && availableUpdate ? (
             <Link
               to="/settings"
               hash="updates"
               className="sidebar-update"
               aria-label={`Update available: ${availableUpdate.tag}`}
-              title={`Update available: ${availableUpdate.tag}`}
             >
               <RefreshCw size={15} aria-hidden="true" />
               <span><strong>Update available</strong><small>{availableUpdate.tag}</small></span>
@@ -613,23 +823,35 @@ function Shell() {
 
           {compactRail ? (
             <>
-              <button
-                type="button"
-                className="sv-rail-btn"
-                onClick={() => setPaletteOpen(true)}
-                aria-label="Quick search"
-                title="Quick search (⌘K)"
-              >
-                <Search size={17} aria-hidden="true" />
-              </button>
+              {user.role === "admin" || availableUpdate ? (
+                <Link
+                  to="/settings"
+                  hash="updates"
+                  className={`sv-rail-btn sv-rail-update-btn ${availableUpdate ? "has-update" : ""}`}
+                  aria-label={availableUpdate ? `Update available: ${availableUpdate.tag}` : "Updates"}
+                  data-tooltip={availableUpdate ? `Update available · ${availableUpdate.tag}` : "Updates · Up to date"}
+                >
+                  <ArrowUpCircle size={17} aria-hidden="true" />
+                  {availableUpdate ? <span className="sv-rail-dot" aria-hidden="true" /> : null}
+                </Link>
+              ) : null}
               <SidebarThemeToggle compact />
+              <Link
+                to="/settings"
+                hash="account-access"
+                className="sv-rail-btn sv-rail-profile-btn"
+                aria-label={`Profile and account settings (${user.email})`}
+                data-tooltip={`${user.email} · Profile & settings`}
+              >
+                <UserRound size={17} aria-hidden="true" />
+              </Link>
               <button
                 type="button"
                 className="sv-rail-btn logout-button"
                 onClick={() => logout.mutate()}
                 disabled={logout.isPending}
                 aria-label="Sign out"
-                title="Sign out"
+                data-tooltip="Sign out"
               >
                 <LogOut size={17} aria-hidden="true" />
               </button>
@@ -676,7 +898,72 @@ function Shell() {
           )}
         </div>
       </aside>
-      <div className="app-main">
+      <div className={`app-main ${isOverviewPage ? "has-overview-sidebar" : ""}`}>
+        {isOverviewPage ? (
+          <aside className="sv-context-sidebar sv-overview-projects-sidebar" aria-label="Projects quick select">
+            <div className="sv-context-section-head">
+              <span className="sv-context-section-label">Projects</span>
+              {user.role === "admin" ? (
+                <button
+                  type="button"
+                  className="sv-context-add-btn"
+                  onClick={() => setQuickCreateProject(true)}
+                  aria-label="Create project"
+                  title="New project"
+                >
+                  <Plus size={14} aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+
+            <Link
+              to="/"
+              className="sv-context-service-item is-active"
+              aria-current="page"
+            >
+              <LayoutGrid size={14} aria-hidden="true" />
+              <span className="truncate">All projects</span>
+              <span className="sv-context-service-kind">
+                {(projects.data ?? []).reduce((sum, p) => sum + (p.serviceCount ?? 0), 0)}
+              </span>
+            </Link>
+
+            {(projects.data?.length ?? 0) > 0 ? <div className="sv-context-divider" /> : null}
+
+            {(projects.data?.length ?? 0) >= 6 ? (
+              <div className="sv-context-filter">
+                <Search size={13} aria-hidden="true" />
+                <input
+                  type="search"
+                  value={overviewSidebarFilter}
+                  onChange={(event) => setOverviewSidebarFilter(event.target.value)}
+                  placeholder="Filter projects…"
+                  aria-label="Filter projects in sidebar"
+                />
+              </div>
+            ) : null}
+
+            <nav className="sv-context-project-list" aria-label="Quick project navigation">
+              {(projects.data ?? [])
+                .filter((project) => {
+                  const q = overviewSidebarFilter.trim().toLowerCase();
+                  return !q || project.name.toLowerCase().includes(q);
+                })
+                .map((project) => (
+                  <Link
+                    key={project.id}
+                    to="/projects/$projectId"
+                    params={{ projectId: project.id }}
+                    className="sv-context-service-item"
+                  >
+                    <Folder size={14} aria-hidden="true" />
+                    <span className="truncate">{project.name}</span>
+                    <span className="sv-context-service-kind">{project.serviceCount}</span>
+                  </Link>
+                ))}
+            </nav>
+          </aside>
+        ) : null}
         <div className="sv-sheet-container">
           <header className={`topbar ${path === "/" ? "topbar-dashboard" : ""}`}>
             <nav className="breadcrumbs" aria-label="Breadcrumb">
@@ -691,13 +978,15 @@ function Shell() {
             <div className="topbar-right">
               {path === "/" ? <div className={`search-field topbar-search ${keyboardNavigation ? "keyboard-navigation" : ""}`}>
                 <Search size={16} aria-hidden="true" />
-                <input aria-label="Search projects and services" placeholder="Search projects and services..." value={projectSearch} onChange={(event) => setProjectSearch(event.target.value)} />
+                <input aria-label="Search projects and services" placeholder="Search projects and services..." value={projectSearch} onChange={(event) => updateOverviewSearch(event.target.value)} />
                 <button type="button" className="sv-search-pill-action" onClick={() => setPaletteOpen(true)} aria-label="Open quick search" title="Quick search (⌘K)">⌘K</button>
               </div> : null}
             </div>
           </header>
           <main id="main-content" className={`content ${path === "/" ? "content-dashboard" : ""} ${isDualPane ? "is-dual-pane" : ""}`} ref={mainRef} tabIndex={-1}>
-            <ProjectSearchContext.Provider value={projectSearch}><Outlet /></ProjectSearchContext.Provider>
+            <div key={routeSectionKey} className="sv-route-stage">
+              <ProjectSearchContext.Provider value={projectSearch}><Outlet /></ProjectSearchContext.Provider>
+            </div>
           </main>
         </div>
       </div>
@@ -832,13 +1121,50 @@ function CreateProject({ onClose }: { onClose: () => void }) {
 
 function Dashboard() {
   const { user } = useAuth();
+  const { preferences, updatePreferences } = useUserPreferences();
   const projects = useProjects();
+  const navigate = useNavigate();
+  const dashboardSearch = dashboardRoute.useSearch();
   const search = useContext(ProjectSearchContext);
   const [showCreate, setShowCreate] = useState(false);
+  const [showCreateService, setShowCreateService] = useState(false);
+  const writableProjects = (projects.data ?? []).filter((project) => project.canWrite === true);
   return <>
-    <DashboardOverview projects={projects.data} loading={projects.isPending} error={projects.error}
-      userId={user.id} canCreate={user.role === "admin"} search={search} onCreate={() => setShowCreate(true)} />
+    <DashboardOverview
+      projects={projects.data}
+      loading={projects.isPending}
+      error={projects.error}
+      userId={user.id}
+      canCreate={user.role === "admin"}
+      canCreateService={writableProjects.length > 0}
+      statusFilter={dashboardSearch.status ?? "all"}
+      onStatusFilterChange={(next) => {
+        void navigate({
+          to: "/",
+          search: {
+            ...dashboardSearch,
+            status: next === "all" ? undefined : next,
+          },
+          replace: true,
+          resetScroll: false,
+        });
+      }}
+      preferredViewMode={preferences?.dashboardView}
+      onViewModeChange={(next) => updatePreferences({ dashboardView: next })}
+      search={search}
+      onCreate={() => setShowCreate(true)}
+      onCreateService={() => setShowCreateService(true)}
+    />
     {showCreate ? <CreateProject onClose={() => setShowCreate(false)} /> : null}
+    {showCreateService && writableProjects.length > 0 ? (
+      <CreateService
+        projectId={writableProjects[0]!.id}
+        projects={writableProjects}
+        admin={user.role === "admin"}
+        serviceNames={[]}
+        onClose={() => setShowCreateService(false)}
+      />
+    ) : null}
   </>;
 }
 
@@ -846,49 +1172,34 @@ type ProjectTab = "services" | "compose" | "templates" | "settings" | "environme
 const PROJECT_TABS: readonly ProjectTab[] = ["services", "compose", "templates", "settings", "environment", "activity", "migration"];
 
 function ProjectContextSidebar({
-  projects,
-  currentProject,
+  projectName,
   services,
   activeServiceId,
   canWrite,
   onAddService,
   children,
 }: {
-  projects: Project[];
-  currentProject: Project | undefined;
+  projectName?: string;
   services: Service[];
   activeServiceId?: string;
   canWrite: boolean;
   onAddService?: () => void;
   children?: React.ReactNode;
 }) {
-  const navigate = useNavigate();
-  const safeProjects = Array.isArray(projects) ? projects : [];
+  const [sidebarFilter, setSidebarFilter] = useState("");
   const safeServices = Array.isArray(services) ? services : [];
+  const normalizedFilter = sidebarFilter.trim().toLowerCase();
+  const filteredServices = normalizedFilter
+    ? safeServices.filter(
+        (svc) =>
+          svc.name.toLowerCase().includes(normalizedFilter) ||
+          (svc.kind ?? "app").toLowerCase().includes(normalizedFilter),
+      )
+    : safeServices;
   return (
     <aside className="sv-context-sidebar" aria-label="Project navigation">
-      <div className="sv-project-switcher">
-        <Folder size={15} aria-hidden="true" />
-        <select
-          aria-label="Switch project"
-          value={currentProject?.id ?? ""}
-          onChange={(event) => {
-            if (event.target.value) {
-              void navigate({ to: "/projects/$projectId", params: { projectId: event.target.value } });
-            }
-          }}
-        >
-          {safeProjects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-        <ChevronsUpDown size={14} className="sv-project-switcher-chevron" aria-hidden="true" />
-      </div>
-
       <div className="sv-context-section-head">
-        <span>Services</span>
+        <span className="sv-context-section-label">Services</span>
         {canWrite && onAddService ? (
           <button
             type="button"
@@ -902,21 +1213,60 @@ function ProjectContextSidebar({
         ) : null}
       </div>
 
+      <Link to="/" className="sv-context-service-item sv-context-back-btn">
+        <ArrowLeft size={14} className="sv-context-back-icon" aria-hidden="true" />
+        <span className="truncate">All projects</span>
+        {projectName ? (
+          <span className="sv-context-back-project" title={projectName}>
+            {projectName}
+          </span>
+        ) : null}
+      </Link>
+
+      <div className="sv-context-divider" />
+
+      {safeServices.length >= 6 ? (
+        <div className="sv-context-filter">
+          <Search size={13} aria-hidden="true" />
+          <input
+            type="search"
+            value={sidebarFilter}
+            onChange={(event) => setSidebarFilter(event.target.value)}
+            placeholder="Filter services…"
+            aria-label="Filter project services"
+          />
+        </div>
+      ) : null}
+
       <div className="sv-context-service-list">
-        {safeServices.length ? (
-          safeServices.map((svc) => (
+        {filteredServices.length ? (
+          filteredServices.map((svc) => (
             <Link
               key={svc.id}
               to="/services/$serviceId"
               params={{ serviceId: svc.id }}
+              viewTransition={false}
               className={`sv-context-service-item ${activeServiceId === svc.id ? "is-active" : ""}`}
             >
               <span className={`sv-dot status-dot-${svc.state}`} aria-hidden="true" />
               <span className="truncate">{svc.name}</span>
+              {svc.kind && svc.kind !== "app" ? (
+                <span className="sv-context-service-kind" aria-hidden="true">
+                  {svc.kind === "postgres"
+                    ? "pg"
+                    : svc.kind === "mariadb"
+                      ? "mdb"
+                      : svc.kind === "mongodb"
+                        ? "mongo"
+                        : svc.kind}
+                </span>
+              ) : null}
             </Link>
           ))
         ) : (
-          <p className="sidebar-hint" style={{ paddingInline: 8, margin: "4px 0" }}>No services yet</p>
+          <p className="sidebar-hint" style={{ paddingInline: 8, margin: "4px 0" }}>
+            {safeServices.length ? "No matching services" : "No services yet"}
+          </p>
         )}
       </div>
 
@@ -932,13 +1282,67 @@ function ProjectContextSidebar({
 
 function ProjectPage() {
   const { user } = useAuth();
+  const { preferences, updatePreferences } = useUserPreferences();
   const { projectId } = useParams({ strict: false });
-  const { tab: requestedTab } = projectRoute.useSearch();
+  const {
+    tab: requestedTab,
+    q: urlQuery,
+    status: urlStatus,
+    kind: urlKind,
+  } = projectRoute.useSearch();
   const navigate = useNavigate();
   const projects = useProjects();
   const project = projects.data?.find((item) => item.id === projectId);
   const actions = useActions(projectId);
   const [create, setCreate] = useState(false);
+  const [serviceFilter, setServiceFilter] = useState(urlQuery ?? "");
+  useEffect(() => {
+    setServiceFilter(urlQuery ?? "");
+  }, [urlQuery]);
+  const statusFilter: "all" | ServiceStatusFilter = urlStatus ?? "all";
+  const kindFilter: "all" | ServiceKindFilter = urlKind ?? "all";
+  const [savedViewMode, setSavedViewMode] = useState<ServiceViewMode>(() => {
+    if (preferences?.projectServicesView) return preferences.projectServicesView;
+    try {
+      return localStorage.getItem(`servus-project-services-view:${user.id}`) === "grid" ? "grid" : "list";
+    } catch {
+      return "list";
+    }
+  });
+  const viewMode: ServiceViewMode = preferences?.projectServicesView ?? savedViewMode;
+  const updateProjectSearch = (patch: {
+    q?: string | undefined;
+    status?: ServiceStatusFilter | undefined;
+    kind?: ServiceKindFilter | undefined;
+  }) => {
+    if (!projectId) return;
+    void navigate({
+      to: "/projects/$projectId",
+      params: { projectId },
+      search: {
+        tab: requestedTab,
+        q: "q" in patch ? patch.q : urlQuery,
+        status: "status" in patch ? patch.status : urlStatus,
+        kind: "kind" in patch ? patch.kind : urlKind,
+      },
+      replace: true,
+      resetScroll: false,
+    });
+  };
+  const setStatusFilter = (next: "all" | ServiceStatusFilter) =>
+    updateProjectSearch({ status: next === "all" ? undefined : next });
+  const setKindFilter = (next: "all" | ServiceKindFilter) =>
+    updateProjectSearch({ kind: next === "all" ? undefined : next });
+  const updateServiceFilter = (next: string) => {
+    setServiceFilter(next);
+    updateProjectSearch({ q: next.trim() ? next : undefined });
+  };
+
+  const runtime = useQuery({
+    queryKey: ["runtime"],
+    queryFn: () => api<RuntimeStatus>("/runtime"),
+    refetchInterval: 30_000,
+  });
 
   // Normalize legacy deep links into the clean Servus workspace views:
   // - templates / compose -> Templates & Create Hub (with sub-tabs Templates | Modules | Compose)
@@ -965,8 +1369,56 @@ function ProjectPage() {
     queryKey: ["services", projectId],
     queryFn: () => api<Service[]>(`/projects/${projectId}/services`),
     enabled: !!projectId,
+    placeholderData: keepPreviousData,
     refetchInterval: 2_000,
   });
+
+  const allServices = services.data ?? [];
+  const runningCount = allServices.filter((s) => s.state === "running").length;
+  const stoppedCount = allServices.filter((s) => s.state === "stopped").length;
+  const issuesCount = allServices.filter(
+    (s) =>
+      s.state === "failed" ||
+      s.state === "unknown" ||
+      s.state === "pending" ||
+      (s.deployedRevision !== null && s.revision !== s.deployedRevision),
+  ).length;
+  const hasApps = allServices.some((s) => !s.kind || s.kind === "app");
+  const hasDbs = allServices.some((s) => s.kind && s.kind !== "app");
+
+  const filterNeedle = serviceFilter.trim().toLowerCase();
+  const filteredServices = allServices
+    .filter((s) => {
+      const textOk =
+        !filterNeedle ||
+        s.name.toLowerCase().includes(filterNeedle) ||
+        (s.hostname ?? "").toLowerCase().includes(filterNeedle) ||
+        s.image.toLowerCase().includes(filterNeedle) ||
+        (s.kind ?? "app").toLowerCase().includes(filterNeedle);
+      if (!textOk) return false;
+      if (kindFilter === "app" && s.kind && s.kind !== "app") return false;
+      if (kindFilter === "db" && (!s.kind || s.kind === "app")) return false;
+      if (statusFilter === "running") return s.state === "running";
+      if (statusFilter === "stopped") return s.state === "stopped";
+      if (statusFilter === "issues") {
+        return (
+          s.state === "failed" ||
+          s.state === "unknown" ||
+          s.state === "pending" ||
+          (s.deployedRevision !== null && s.revision !== s.deployedRevision)
+        );
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const rank = (s: Service) => (s.state === "failed" ? 3 : s.state === "unknown" ? 2 : s.state === "deploying" ? 1 : 0);
+      return rank(b) - rank(a) || a.name.localeCompare(b.name);
+    });
+
+  const setPersistedView = (next: ServiceViewMode) => {
+    setSavedViewMode(next);
+    updatePreferences({ projectServicesView: next });
+  };
 
   const openView = (next: "services" | "templates" | "settings" | "activity") => {
     if (!projectId) return;
@@ -982,9 +1434,8 @@ function ProjectPage() {
   return (
     <div className="sv-dual-layout">
       <ProjectContextSidebar
-        projects={projects.data ?? (project ? [project] : [])}
-        currentProject={project}
-        services={services.data ?? []}
+        projectName={project?.name}
+        services={allServices}
         canWrite={project?.canWrite === true}
         onAddService={() => setCreate(true)}
       />
@@ -1042,82 +1493,289 @@ function ProjectPage() {
           </div>
 
           {resolvedView === "services" ? (
-            <>
+            <div className="sv-project-services-wrap">
               <ErrorNotice error={services.error} />
               {services.isPending ? (
                 <Skeleton kind="table" label="Loading services" />
-              ) : services.error ? null : services.data?.length ? (
-                <div className="sv-framed-card">
-                  <div className="sv-framed-head">
-                    <span>Services ({services.data.length})</span>
-                  </div>
-                  <div className="sv-framed-body" style={{ padding: 0, overflow: "hidden" }}>
-                    <div className="services-table" style={{ border: 0, borderRadius: 0 }}>
-                      <div className="service-table-head">
-                        <span>Service</span>
-                        <span>Source</span>
-                        <span>Status</span>
-                        <span>Configuration</span>
-                        <span />
-                      </div>
-                      {services.data.map((service) => (
-                        <Link
-                          to="/services/$serviceId"
-                          params={{ serviceId: service.id }}
-                          key={service.id}
-                          className="service-row"
-                        >
-                          <div className="service-name">
-                            <span className="service-glyph">
-                              {service.kind && service.kind !== "app" ? <Database size={17} /> : <Box size={17} />}
-                            </span>
-                            <span>
-                              <strong>{service.name}</strong>
-                              <small>{service.hostname}</small>
-                            </span>
-                          </div>
-                          <span
-                            className="mono truncate"
-                            title={
-                              service.source?.type === "git"
-                                ? `${service.source.repository} · ${service.source.branch}`
-                                : service.source?.type === "dockerfile"
-                                  ? "Inline Dockerfile"
-                                  : service.source?.type === "upload"
-                                    ? `Upload · ${service.source.filename ?? service.source.uploadId}`
-                                    : service.image
-                            }
+              ) : services.error ? null : allServices.length ? (
+                <>
+                  <div className="sv-project-toolbar">
+                    <div className="sv-project-search">
+                      <Search size={14} aria-hidden="true" />
+                      <input
+                        type="search"
+                        value={serviceFilter}
+                        onChange={(event) => updateServiceFilter(event.target.value)}
+                        placeholder={`Filter ${allServices.length} services by name, image, domain…`}
+                        aria-label="Filter services in project"
+                      />
+                    </div>
+
+                    <div className="sv-project-toolbar-right">
+                      <div className="sv-status-pills" role="group" aria-label="Filter by status">
+                        {(
+                          [
+                            { key: "all", label: "All", count: allServices.length },
+                            { key: "running", label: "Running", count: runningCount },
+                            ...(issuesCount > 0
+                              ? [{ key: "issues" as const, label: "Attention", count: issuesCount }]
+                              : []),
+                            ...(stoppedCount > 0
+                              ? [{ key: "stopped" as const, label: "Stopped", count: stoppedCount }]
+                              : []),
+                          ] as const
+                        ).map((item) => (
+                          <button
+                            key={item.key}
+                            type="button"
+                            aria-pressed={statusFilter === item.key}
+                            className={`sv-status-pill ${statusFilter === item.key ? "is-active" : ""} ${item.key === "issues" ? "is-warn" : ""}`}
+                            onClick={() => setStatusFilter(item.key)}
                           >
-                            {service.source?.type === "git"
+                            <span>{item.label}</span>
+                            <span className="sv-status-pill-count">{item.count}</span>
+                          </button>
+                        ))}
+                      </div>
+
+                      {hasApps && hasDbs ? (
+                        <div className="sv-status-pills" role="group" aria-label="Filter by type">
+                          {(
+                            [
+                              { key: "all", label: "All types" },
+                              { key: "app", label: "Apps" },
+                              { key: "db", label: "Databases" },
+                            ] as const
+                          ).map((item) => (
+                            <button
+                              key={item.key}
+                              type="button"
+                              aria-pressed={kindFilter === item.key}
+                              className={`sv-status-pill ${kindFilter === item.key ? "is-active" : ""}`}
+                              onClick={() => setKindFilter(item.key)}
+                            >
+                              <span>{item.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      <div className="sv-view-toggle" role="group" aria-label="Services layout">
+                        <button
+                          type="button"
+                          aria-label="List view"
+                          title="Dense table"
+                          aria-pressed={viewMode === "list"}
+                          className={viewMode === "list" ? "is-active" : ""}
+                          onClick={() => setPersistedView("list")}
+                        >
+                          <List size={14} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Grid view"
+                          title="Compact cards"
+                          aria-pressed={viewMode === "grid"}
+                          className={viewMode === "grid" ? "is-active" : ""}
+                          onClick={() => setPersistedView("grid")}
+                        >
+                          <LayoutGrid size={14} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {!filteredServices.length ? (
+                    <div className="surface no-results">
+                      <span>No services match the current filters.</span>
+                      <button
+                        type="button"
+                        className="button button-small"
+                        onClick={() => {
+                          setServiceFilter("");
+                          updateProjectSearch({ q: undefined, status: undefined, kind: undefined });
+                        }}
+                      >
+                        Clear filters
+                      </button>
+                    </div>
+                  ) : viewMode === "grid" ? (
+                    <div className="dashboard-services-grid sv-project-cards-grid">
+                      {filteredServices.map((service) => {
+                        const kind = service.kind ?? "app";
+                        const tone = kind === "postgres" ? "postgres" : kind === "redis" ? "redis" : kind !== "app" ? "db" : "app";
+                        const kindLabel =
+                          kind === "app"
+                            ? "Application"
+                            : kind === "postgres"
+                              ? "PostgreSQL"
+                              : kind === "mariadb"
+                                ? "MariaDB"
+                                : kind === "mysql"
+                                  ? "MySQL"
+                                  : kind === "mongodb"
+                                    ? "MongoDB"
+                                    : "Redis";
+                        const primaryDomain =
+                          service.domains?.find((d) => d.primary)?.hostname ??
+                          service.domains?.[0]?.hostname ??
+                          (service.hostname && !service.hostname.endsWith(".internal") ? service.hostname : null);
+                        const subtitleKind =
+                          kind !== "app" ? "database" : primaryDomain ? "domain" : "image";
+                        const subtitle =
+                          kind !== "app"
+                            ? `${service.image} · :${service.port}`
+                            : primaryDomain ?? service.image;
+                        const pendingDeploy =
+                          service.deployedRevision !== null && service.revision !== service.deployedRevision;
+                        const showErrorLine = service.state === "failed" && Boolean(service.lastError);
+                        return (
+                          <article
+                            key={service.id}
+                            className={`dashboard-service-entry ${service.state === "failed" ? "has-failure" : ""}`}
+                          >
+                            <Link
+                              to="/services/$serviceId"
+                              params={{ serviceId: service.id }}
+                              viewTransition={false}
+                              className="dashboard-service-card"
+                            >
+                              <span className="dashboard-service-identity">
+                                <ServiceBrandIcon service={service} size={22} />
+                                <span className="dashboard-service-title-stack">
+                                  <span className="dashboard-service-name-row">
+                                    <strong title={service.name}>{service.name}</strong>
+                                    <span className="sr-only">{service.state.replaceAll("_", " ")}</span>
+                                    {service.state !== "running" && service.state !== "failed" ? (
+                                      <span className={`sv-state-chip status-${service.state}`}>
+                                        {service.state.replaceAll("_", " ")}
+                                      </span>
+                                    ) : null}
+                                    {pendingDeploy && service.state !== "failed" ? (
+                                      <span className="sv-state-chip status-pending" title="Pending deployment">
+                                        <GitBranch size={10} aria-hidden="true" />
+                                        Pending
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                  {showErrorLine ? (
+                                    <span className="dashboard-error-line is-static" title={service.lastError ?? undefined}>
+                                      <CircleAlert size={11} aria-hidden="true" />
+                                      <span>{service.lastError}</span>
+                                    </span>
+                                  ) : (
+                                    <span className="dashboard-service-endpoint" title={subtitle}>
+                                      {subtitleKind === "domain" ? (
+                                        <Globe2 size={11} aria-hidden="true" />
+                                      ) : subtitleKind === "database" ? (
+                                        <Database size={11} aria-hidden="true" />
+                                      ) : (
+                                        <Box size={11} aria-hidden="true" />
+                                      )}
+                                      <span>{subtitle}</span>
+                                    </span>
+                                  )}
+                                </span>
+                              </span>
+                            </Link>
+                            <DashboardActions
+                              service={service}
+                              canWrite={project?.canWrite === true}
+                              ingressPort={runtime.data?.ingressPort ?? 18080}
+                            />
+                          </article>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="sv-framed-card sv-dense-services-card">
+                      <div className="sv-dense-table-head">
+                        <span>Service</span>
+                        <span>Source / Image</span>
+                        <span>Status</span>
+                        <span>Runtime</span>
+                        <span className="sv-dense-col-end">Actions</span>
+                      </div>
+                      <div className="sv-dense-table-body">
+                        {filteredServices.map((service) => {
+                          const kind = service.kind ?? "app";
+                          const tone = kind === "postgres" ? "postgres" : kind === "redis" ? "redis" : kind !== "app" ? "db" : "app";
+                          const primaryDomain =
+                            service.domains?.find((d) => d.primary)?.hostname ??
+                            service.domains?.[0]?.hostname ??
+                            (service.hostname && !service.hostname.endsWith(".internal") ? service.hostname : null);
+                          const sourceSummary =
+                            service.source?.type === "git"
                               ? `Git · ${service.source.branch}`
                               : service.source?.type === "dockerfile"
                                 ? "Inline Dockerfile"
                                 : service.source?.type === "upload"
                                   ? `Upload · ${service.source.filename ?? "archive"}`
-                                  : service.image}
-                          </span>
-                          <Badge status={service.state} />
-                          <span
-                            className={`revision-indicator ${service.revision !== service.deployedRevision ? "has-changes" : ""}`}
-                          >
-                            {service.revision === service.deployedRevision ? (
-                              <>
-                                <Check size={14} />
-                                Up to date
-                              </>
-                            ) : (
-                              <>
-                                <Circle size={9} />
-                                Pending deployment
-                              </>
-                            )}
-                          </span>
-                          <ChevronRight size={16} />
-                        </Link>
-                      ))}
+                                  : service.image;
+                          const pendingDeploy =
+                            service.deployedRevision !== null && service.revision !== service.deployedRevision;
+                          return (
+                            <article
+                              key={service.id}
+                              className={`sv-dense-service-row ${service.state === "failed" ? "has-failure" : ""}`}
+                            >
+                              <Link
+                                to="/services/$serviceId"
+                                params={{ serviceId: service.id }}
+                                viewTransition={false}
+                                className="sv-dense-row-link"
+                              >
+                                <ServiceBrandIcon service={service} size={19} />
+                                <span className="sv-dense-row-name">
+                                  <strong title={service.name}>{service.name}</strong>
+                                  <small title={primaryDomain ?? service.hostname}>
+                                    {primaryDomain ?? (kind === "app" ? "Internal" : `${kind} · :${service.port}`)}
+                                  </small>
+                                </span>
+                              </Link>
+
+                              <span className="sv-dense-row-source mono truncate" title={sourceSummary}>
+                                {sourceSummary}
+                              </span>
+
+                              <span className="sv-dense-row-status">
+                                <Badge status={service.state} />
+                                {pendingDeploy ? (
+                                  <span className="sv-dense-pending" title="Pending deployment">
+                                    <GitBranch size={12} aria-hidden="true" />
+                                  </span>
+                                ) : null}
+                              </span>
+
+                              <span className="sv-dense-row-runtime mono">
+                                {service.replicas}× · r{service.revision}
+                              </span>
+
+                              <div className="sv-dense-row-actions">
+                                <Link
+                                  to="/services/$serviceId"
+                                  params={{ serviceId: service.id }}
+                                  search={{ tab: "logs" }}
+                                  viewTransition={false}
+                                  className="sv-row-quick-btn"
+                                  title={`Logs for ${service.name}`}
+                                  aria-label={`Logs for ${service.name}`}
+                                >
+                                  <FileText size={14} aria-hidden="true" />
+                                </Link>
+                                <DashboardActions
+                                  service={service}
+                                  canWrite={project?.canWrite === true}
+                                  ingressPort={runtime.data?.ingressPort ?? 18080}
+                                />
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                </div>
+                  )}
+                </>
               ) : (
                 <div className="surface empty-services">
                   <div className="empty-service-icon">
@@ -1151,7 +1809,7 @@ function ProjectPage() {
                   ) : null}
                 </div>
               )}
-            </>
+            </div>
           ) : resolvedView === "templates" && projectId ? (
             <div className="sv-page">
               <div className="sv-segmented" role="tablist" aria-label="Create options">
@@ -1211,10 +1869,7 @@ function ProjectPage() {
               ) : null}
             </div>
           ) : resolvedView === "activity" ? (
-            <>
-              <ErrorNotice error={actions.error} />
-              {!actions.error ? <ActionsTable actions={actions.data ?? []} loading={actions.isPending} /> : null}
-            </>
+            <ActivityFeed scopedProjectId={projectId} />
           ) : null}
         </div>
       </div>
@@ -1325,18 +1980,19 @@ function ActionsTable({
 
 const compactServiceLayout = "(max-width: 980px)";
 const serviceTabGroups: { title: string; sections: ServiceTab[] }[] = [
-  { title: "Observe", sections: ["overview", "deployments", "logs", "console"] },
+  { title: "Observe", sections: ["overview", "deployments", "security", "logs", "console"] },
   { title: "Configure", sections: ["source", "environment", "domains", "resources"] },
   { title: "Data", sections: ["storage", "backups"] },
 ];
 
 function ServiceSections({
-  serviceId, tab, selectedAction, actionCount, compact,
+  serviceId, tab, selectedAction, actionCount, criticalCount = 0, compact,
 }: {
   serviceId: string;
   tab: ServiceTab;
   selectedAction?: string;
   actionCount: number;
+  criticalCount?: number;
   compact: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -1359,6 +2015,7 @@ function ServiceSections({
           <span>{item.label}</span>
         </span>
         {item.id === "deployments" && actionCount > 0 ? <span className="tab-count">{actionCount}</span> : null}
+        {item.id === "security" && criticalCount > 0 ? <span className="tab-count is-critical">{criticalCount}</span> : null}
       </Link>
     );
   }
@@ -1405,12 +2062,26 @@ function ServicePage() {
   const { user } = useAuth();
   const runtime = useRuntime();
   const projects = useProjects();
-  const { tab = "overview", action: selectedAction } = serviceRoute.useSearch();
+  const { tab = "overview", action: selectedAction, status: urlDeploymentStatus } = serviceRoute.useSearch();
   const [compact, setCompact] = useState(() => window.matchMedia(compactServiceLayout).matches);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [createInProject, setCreateInProject] = useState(false);
   const secondaryDisclosure = useRef<HTMLDetailsElement>(null);
-  const [deploymentStatus, setDeploymentStatus] = useState("");
+  const deploymentStatus = urlDeploymentStatus ?? "";
+  const setDeploymentStatus = (next: string) => {
+    if (!serviceId) return;
+    void navigate({
+      to: "/services/$serviceId",
+      params: { serviceId },
+      search: {
+        tab: "deployments",
+        action: selectedAction,
+        status: parseEnumParam(next, DEPLOYMENT_STATUS_FILTERS),
+      },
+      replace: true,
+      resetScroll: false,
+    });
+  };
   useEffect(() => {
     const media = window.matchMedia(compactServiceLayout);
     const update = () => {
@@ -1422,8 +2093,8 @@ function ServicePage() {
   }, []);
   const selectAction = (action: string) => void navigate({
     to: "/services/$serviceId", params: { serviceId: serviceId! },
-    search: { tab: "deployments", action },
-    viewTransition: false,
+    search: { tab: "deployments", action, status: urlDeploymentStatus },
+    replace: true,
     resetScroll: false,
   });
   const [destroying, setDestroying] = useState(false);
@@ -1432,12 +2103,23 @@ function ServicePage() {
     queryFn: () => api<Service>(`/services/${serviceId}`),
     enabled: !!serviceId,
     refetchInterval: destroying ? false : 2_000,
+    placeholderData: keepPreviousData,
+    initialData: () => {
+      if (!serviceId) return undefined;
+      for (const [, list] of client.getQueriesData<Service[]>({ queryKey: ["services"] })) {
+        const hit = Array.isArray(list) ? list.find((item) => item.id === serviceId) : undefined;
+        if (hit) return hit;
+      }
+      return undefined;
+    },
+    initialDataUpdatedAt: 0,
   });
   const projectServicesQuery = useQuery({
     queryKey: ["services", serviceQuery.data?.projectId],
     queryFn: () => api<Service[]>(`/projects/${serviceQuery.data!.projectId}/services`),
     enabled: !!serviceQuery.data?.projectId,
     refetchInterval: 5_000,
+    placeholderData: keepPreviousData,
   });
   const liveMetricsQuery = useQuery({
     queryKey: ["service-metrics", serviceId],
@@ -1445,6 +2127,13 @@ function ServicePage() {
     enabled: !!serviceId && serviceQuery.data?.state === "running",
     refetchInterval: 5_000,
     retry: false,
+  });
+  const serviceSecurityQuery = useQuery({
+    queryKey: ["service-security", serviceId],
+    queryFn: () => api<ServiceSecurityResponse>(`/services/${serviceId}/security`),
+    enabled: !!serviceId,
+    retry: false,
+    staleTime: 30_000,
   });
   const changesQuery = useQuery({
     queryKey: ["configuration-changes", serviceId, serviceQuery.data?.revision, serviceQuery.data?.deployedRevision],
@@ -1545,15 +2234,21 @@ function ServicePage() {
   return (
     <div className="sv-dual-layout">
       <ProjectContextSidebar
-        projects={projects.data ?? (currentProject ? [currentProject] : [])}
-        currentProject={currentProject}
+        projectName={currentProject?.name}
         services={projectServices}
         activeServiceId={service.id}
         canWrite={canWrite}
         onAddService={() => setCreateInProject(true)}
       >
         {!compact ? (
-          <ServiceSections serviceId={service.id} tab={tab} selectedAction={selectedAction} actionCount={actions.length} compact={false} />
+          <ServiceSections
+            serviceId={service.id}
+            tab={tab}
+            selectedAction={selectedAction}
+            actionCount={actions.length}
+            criticalCount={serviceSecurityQuery.data?.latestScan?.criticalCount ?? 0}
+            compact={false}
+          />
         ) : null}
       </ProjectContextSidebar>
 
@@ -1660,7 +2355,14 @@ function ServicePage() {
           </div>
 
           {compact ? (
-            <ServiceSections serviceId={service.id} tab={tab} selectedAction={selectedAction} actionCount={actions.length} compact={true} />
+            <ServiceSections
+              serviceId={service.id}
+              tab={tab}
+              selectedAction={selectedAction}
+              actionCount={actions.length}
+              criticalCount={serviceSecurityQuery.data?.latestScan?.criticalCount ?? 0}
+              compact={true}
+            />
           ) : null}
 
           <ErrorNotice error={execute.error} />
@@ -2014,35 +2716,69 @@ function ActionLog({ actionId, service, busy = false, onRedeployed }: {
 }
 
 function ActivityPage() {
-  const actions = useActions();
-  const { action: selected } = activityRoute.useSearch();
+  const {
+    action: selected,
+    q: urlQuery,
+    status: urlStatus,
+    project: urlProject,
+    type: urlType,
+  } = activityRoute.useSearch();
   const navigate = useNavigate();
+  const [totalCount, setTotalCount] = useState<number | null>(null);
+
+  const updateActivitySearch = (patch: {
+    action?: string | undefined;
+    q?: string | undefined;
+    status?: ActivityStatusFilter | undefined;
+    project?: string | undefined;
+    type?: Action["type"] | undefined;
+  }) => {
+    void navigate({
+      to: "/activity",
+      search: {
+        action: "action" in patch ? patch.action : selected,
+        q: "q" in patch ? patch.q : urlQuery,
+        status: "status" in patch ? patch.status : urlStatus,
+        project: "project" in patch ? patch.project : urlProject,
+        type: "type" in patch ? patch.type : urlType,
+      },
+      replace: true,
+      resetScroll: false,
+    });
+  };
+
   return (
-    <>
-      <div className="page-heading">
+    <div className="sv-page sv-activity-page">
+      <header className="sv-page-header">
         <div>
-          <div className="eyebrow">OPERATION HISTORY</div>
           <h1>Activity</h1>
-          <p>
-            Deployment progress, service changes, and the details behind them.
+          <p className="sv-page-subtitle">
+            Recent deployments, restarts, and service operations across all projects.
           </p>
         </div>
-        <span className="subtle-count">
-          {actions.data?.length ?? 0} operations
-        </span>
-      </div>
-      <ErrorNotice error={actions.error} />
-      <ActionsTable
-        actions={actions.data ?? []}
-        loading={actions.isPending}
-        onSelect={(action) => void navigate({ to: "/activity", search: { action: action.id } })}
+        {totalCount !== null ? (
+          <span className="subtle-count">{totalCount} operations</span>
+        ) : null}
+      </header>
+      <ActivityFeed
+        initialSearch={urlQuery ?? ""}
+        initialStatus={urlStatus ?? "all"}
+        initialProject={urlProject ?? ""}
+        initialType={urlType ?? ""}
+        onFiltersChange={(patch) => updateActivitySearch(patch)}
+        onInspectAction={(action) => updateActivitySearch({ action: action.id })}
+        onTotalChange={setTotalCount}
       />
       {selected ? (
-        <div className="activity-log">
+        <FeatureModal
+          title="Operation output"
+          description="Persisted operation timeline and deployment logs."
+          onClose={() => updateActivitySearch({ action: undefined })}
+        >
           <ActionLog key={selected} actionId={selected} />
-        </div>
+        </FeatureModal>
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -2052,10 +2788,28 @@ function MonitorRoutePage() {
   return <MonitorPage projects={projects.data ?? []} admin={user.role === "admin"} />;
 }
 
-function DomainsRoutePage() {
-  const projects = useProjects();
-  const runtime = useRuntime();
-  return <DomainsPage projects={projects.data ?? []} runtime={runtime.data} />;
+function SecurityRoutePage() {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const { filter, q } = securityRoute.useSearch();
+  return (
+    <SecurityPage
+      admin={user.role === "admin"}
+      initialFilter={filter ?? "all"}
+      initialQuery={q ?? ""}
+      onFiltersChange={(patch) => {
+        void navigate({
+          to: "/security",
+          search: {
+            filter: "filter" in patch ? patch.filter : filter,
+            q: "q" in patch ? patch.q : q,
+          },
+          replace: true,
+          resetScroll: false,
+        });
+      }}
+    />
+  );
 }
 
 function SettingsPage() {
@@ -2240,30 +2994,60 @@ const rootRoute = createRootRoute({
 const dashboardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
+  validateSearch: (search: Record<string, unknown>): {
+    q?: string;
+    status?: ServiceStatusFilter;
+  } => ({
+    q: parseStringParam(search.q),
+    status: parseEnumParam(search.status, SERVICE_STATUS_FILTERS),
+  }),
   component: Dashboard,
 });
 const projectRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/projects/$projectId",
-  validateSearch: (search: Record<string, unknown>): { tab?: ProjectTab } => ({
+  validateSearch: (search: Record<string, unknown>): {
+    tab?: ProjectTab;
+    q?: string;
+    status?: ServiceStatusFilter;
+    kind?: ServiceKindFilter;
+  } => ({
     tab: typeof search.tab === "string" && (PROJECT_TABS as readonly string[]).includes(search.tab) ? (search.tab as ProjectTab) : undefined,
+    q: parseStringParam(search.q),
+    status: parseEnumParam(search.status, SERVICE_STATUS_FILTERS),
+    kind: parseEnumParam(search.kind, SERVICE_KIND_FILTERS),
   }),
   component: ProjectPage,
 });
 const serviceRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/services/$serviceId",
-  validateSearch: (search: Record<string, unknown>): { tab?: ServiceTab; action?: string } => ({
+  validateSearch: (search: Record<string, unknown>): {
+    tab?: ServiceTab;
+    action?: string;
+    status?: DeploymentStatusFilter;
+  } => ({
     tab: serviceTabs.find((item) => item.id === search.tab)?.id,
     action: typeof search.action === "string" ? search.action : undefined,
+    status: parseEnumParam(search.status, DEPLOYMENT_STATUS_FILTERS),
   }),
   component: ServicePage,
 });
 const activityRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/activity",
-  validateSearch: (search: Record<string, unknown>): { action?: string } => ({
+  validateSearch: (search: Record<string, unknown>): {
+    action?: string;
+    q?: string;
+    status?: ActivityStatusFilter;
+    project?: string;
+    type?: Action["type"];
+  } => ({
     action: typeof search.action === "string" ? search.action : undefined,
+    q: parseStringParam(search.q),
+    status: parseEnumParam(search.status, ACTIVITY_STATUS_FILTERS),
+    project: parseStringParam(search.project),
+    type: parseEnumParam(search.type, ACTIVITY_TYPE_FILTERS),
   }),
   component: ActivityPage,
 });
@@ -2272,10 +3056,17 @@ const monitorRoute = createRoute({
   path: "/monitor",
   component: MonitorRoutePage,
 });
-const domainsRoute = createRoute({
+const securityRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "/domains",
-  component: DomainsRoutePage,
+  path: "/security",
+  validateSearch: (search: Record<string, unknown>): {
+    filter?: SecurityOverviewFilter;
+    q?: string;
+  } => ({
+    filter: parseEnumParam(search.filter, SECURITY_OVERVIEW_FILTERS),
+    q: parseStringParam(search.q),
+  }),
+  component: SecurityRoutePage,
 });
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -2289,13 +3080,24 @@ const router = createRouter({
     serviceRoute,
     activityRoute,
     monitorRoute,
-    domainsRoute,
+    securityRoute,
     settingsRoute,
   ]),
   defaultPreload: "intent",
-  defaultViewTransition: typeof CSS !== "undefined" && CSS.supports("selector(:active-view-transition-type(a))")
-    ? { types: ({ fromLocation, pathChanged }) => fromLocation && pathChanged ? [] : false }
-    : false,
+  defaultViewTransition: false,
+  parseSearch: (searchStr) => {
+    const out: Record<string, string> = {};
+    for (const [k, v] of new URLSearchParams(searchStr)) out[k] = v;
+    return out;
+  },
+  stringifySearch: (search) => {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(search ?? {})) {
+      if (v !== undefined && v !== null && v !== "") params.set(k, String(v));
+    }
+    const qs = params.toString();
+    return qs ? `?${qs}` : "";
+  },
 });
 declare module "@tanstack/react-router" {
   interface Register {

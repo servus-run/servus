@@ -1,9 +1,10 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { snowflakeId } from '../shared/snowflake.js';
 import type { Action, ActionEvent, ActionType, ClaimedJob, DomainConfig, Project, Service, ServiceInput, ServicePatch, ServiceState, User } from '../shared/types.js';
 import { AppError } from './errors.js';
 import * as schema from './schema.js';
@@ -189,13 +190,21 @@ export class Store {
       }
       this.db.pragma('user_version = 9');
     }).immediate();
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS user_preferences (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        dashboard_view TEXT NOT NULL DEFAULT 'grid' CHECK(dashboard_view IN ('grid','list')),
+        project_services_view TEXT NOT NULL DEFAULT 'list' CHECK(project_services_view IN ('grid','list')),
+        updated_at TEXT NOT NULL
+      );
+    `);
     this.orm = drizzle(this.db, { schema });
     this.vault = new SecretVault(dataDir);
   }
   close() { this.db.close(); }
   isSetup() { return (this.db.prepare('SELECT count(*) AS count FROM users WHERE role = ?').get('admin') as { count: number }).count > 0; }
   createUser(email: string, passwordHash: string, role: User['role'] = 'member'): User {
-    const user = { id: randomUUID(), email: email.toLowerCase(), role, createdAt: now() };
+    const user = { id: snowflakeId(), email: email.toLowerCase(), role, createdAt: now() };
     this.db.prepare('INSERT INTO users VALUES (?,?,?,?,?)').run(user.id, user.email, 'external-credentials', role, user.createdAt);
     this.db.prepare('INSERT INTO local_credentials VALUES (?,?)').run(user.id,passwordHash);
     return user;
@@ -245,12 +254,34 @@ export class Store {
     })();
     return { token, csrfToken };
   }
+  getUserPreferences(userId: string): NonNullable<User['preferences']> {
+    const row = this.db
+      .prepare('SELECT dashboard_view AS dashboardView, project_services_view AS projectServicesView FROM user_preferences WHERE user_id = ?')
+      .get(userId) as { dashboardView: 'grid' | 'list'; projectServicesView: 'grid' | 'list' } | undefined;
+    return {
+      dashboardView: row?.dashboardView ?? 'grid',
+      projectServicesView: row?.projectServicesView ?? 'list',
+    };
+  }
+  updateUserPreferences(userId: string, patch: NonNullable<User['preferences']>): NonNullable<User['preferences']> {
+    const current = this.getUserPreferences(userId);
+    const next = {
+      dashboardView: patch.dashboardView ?? current.dashboardView ?? 'grid',
+      projectServicesView: patch.projectServicesView ?? current.projectServicesView ?? 'list',
+    };
+    this.db
+      .prepare(`INSERT INTO user_preferences (user_id, dashboard_view, project_services_view, updated_at)
+        VALUES (?,?,?,?)
+        ON CONFLICT(user_id) DO UPDATE SET dashboard_view=excluded.dashboard_view, project_services_view=excluded.project_services_view, updated_at=excluded.updated_at`)
+      .run(userId, next.dashboardView, next.projectServicesView, now());
+    return next;
+  }
   getSession(token: string) {
     const row = this.db.prepare(`SELECT u.id,u.email,u.role,u.created_at AS createdAt,s.csrf_token AS csrfToken,s.expires_at AS expiresAt,s.absolute_expires_at AS absoluteExpiresAt FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?`).get(hashToken(token)) as (User & { csrfToken: string; expiresAt: string; absoluteExpiresAt: string }) | undefined;
     if (!row || row.expiresAt <= now() || row.absoluteExpiresAt <= now()) { this.deleteSession(token); return null; }
     const expires = new Date(Math.min(Date.now() + 86_400_000, Date.parse(row.absoluteExpiresAt))).toISOString();
     this.db.prepare('UPDATE sessions SET expires_at=? WHERE token_hash=?').run(expires, hashToken(token));
-    return { user: { id: row.id, email: row.email, role: row.role, createdAt: row.createdAt } as User, csrfToken: row.csrfToken };
+    return { user: { id: row.id, email: row.email, role: row.role, createdAt: row.createdAt, preferences: this.getUserPreferences(row.id) } as User, csrfToken: row.csrfToken };
   }
   deleteSession(token: string) { this.db.prepare('DELETE FROM sessions WHERE token_hash=?').run(hashToken(token)); }
   addMember(projectId: string, userId: string, role: 'editor' | 'viewer') { this.db.prepare('INSERT INTO memberships VALUES (?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET role=excluded.role').run(projectId, userId, role); }
@@ -267,7 +298,7 @@ export class Store {
   getProject(id: string, includeDeleted=false): Project | undefined { return this.db.prepare(`SELECT p.id,COALESCE(p.display_name,p.name) AS name,p.description,p.created_at AS createdAt,((SELECT count(*) FROM services s WHERE s.project_id=p.id AND s.deleted_at IS NULL)+(SELECT count(*) FROM compose_workloads c WHERE c.project_id=p.id AND c.deleted_at IS NULL)) AS serviceCount FROM projects p WHERE p.id=? ${includeDeleted?'':'AND p.deleted_at IS NULL'}`).get(id) as Project|undefined; }
   createProject(name: string, description = '', actorId?:string): Project {
     return this.db.transaction(()=>{
-      const project = { id: randomUUID(), name, description, createdAt: now(), serviceCount: 0 };
+      const project = { id: snowflakeId(), name, description, createdAt: now(), serviceCount: 0 };
       try { this.db.prepare('INSERT INTO projects(id,name,description,created_at) VALUES (?,?,?,?)').run(project.id, name, description, project.createdAt); }
       catch (error) { this.constraintError(error); }
       if(actorId)this.recordAudit(actorId,'project.create',project.id);
@@ -316,7 +347,7 @@ export class Store {
           return {service:JSON.parse(snapshot.snapshot) as Service,action:this.getAction(previous.action_id)!};
         }
       }
-      const service: Service = { id: randomUUID(), projectId, ...input, replicas: input.replicas ?? 1, revision: 1, deployedRevision: null, state: 'pending', lastError: null, createdAt: now(), updatedAt: now() };
+      const service: Service = { id: snowflakeId(), projectId, ...input, replicas: input.replicas ?? 1, revision: 1, deployedRevision: null, state: 'pending', lastError: null, createdAt: now(), updatedAt: now() };
       validateConfiguration(service);
       assertDatabasePortAvailable(this,service);
       this.assertApplicationPortsAvailable(service);
@@ -377,7 +408,7 @@ export class Store {
       if(service.deletedAt)throw new AppError('SERVICE_DELETED','This service has been destroyed',410);
       if(type==='deploy')assertDatabasePortAvailable(this,service);
       if (this.db.prepare("SELECT id FROM jobs WHERE service_id=? AND status IN ('queued','running')").get(serviceId)) throw new AppError('SERVICE_BUSY', 'Another operation is already queued or running for this service', 409);
-      const action: Action = { id: randomUUID(), projectId: service.projectId, serviceId, type, status: 'queued', phase: 'queued', error: null, createdAt: now(), updatedAt: now(), finishedAt: null };
+      const action: Action = { id: snowflakeId(), projectId: service.projectId, serviceId, type, status: 'queued', phase: 'queued', error: null, createdAt: now(), updatedAt: now(), finishedAt: null };
       this.db.prepare('INSERT INTO actions VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(action.id,action.projectId,serviceId,actorId,type,action.status,action.phase,null,action.createdAt,action.updatedAt,null);
       let snapshot = service;
       // Pin the current shared credential to the queued job; later rotations must not change an existing snapshot.
@@ -405,7 +436,7 @@ export class Store {
         }
       }
       if(deploymentOptions?.forceRebuild)snapshot={...snapshot,deploymentOptions:{forceRebuild:true}};
-      this.db.prepare('INSERT INTO jobs (id,action_id,service_id,snapshot,status,created_at) VALUES (?,?,?,?,?,?)').run(randomUUID(),action.id,serviceId,JSON.stringify(snapshot),'queued',now());
+      this.db.prepare('INSERT INTO jobs (id,action_id,service_id,snapshot,status,created_at) VALUES (?,?,?,?,?,?)').run(snowflakeId(),action.id,serviceId,JSON.stringify(snapshot),'queued',now());
       this.db.prepare('INSERT INTO idempotency VALUES (?,?,?,?)').run(actorId,key,requestHash,action.id);
       this.appendEvent(action.id,'info',`${type[0]!.toUpperCase()}${type.slice(1)} queued for configuration revision ${service.revision}`);
       return action;
@@ -431,11 +462,11 @@ export class Store {
       const commit=events.find(event=>/^Source commit: [a-f0-9]{40,64}$/.test(event.message))?.message.slice('Source commit: '.length);
       if(!image || !/^(?:sha256:[a-f0-9]{64}|[a-zA-Z0-9][a-zA-Z0-9._/:@-]*@sha256:[a-f0-9]{64})$/.test(image))throw new AppError('HISTORY_UNAVAILABLE','This deployment does not have a verified immutable image',409);
       if(historical.source?.type==='git' && !commit)throw new AppError('HISTORY_UNAVAILABLE','The source commit for this deployment is unavailable',409);
-      const action:Action={id:randomUUID(),projectId:service.projectId,serviceId,type:'deploy',status:'queued',phase:'queued',error:null,createdAt:now(),updatedAt:now(),finishedAt:null};
+      const action:Action={id:snowflakeId(),projectId:service.projectId,serviceId,type:'deploy',status:'queued',phase:'queued',error:null,createdAt:now(),updatedAt:now(),finishedAt:null};
       const snapshot:Service={...historical,state:service.state,deployedRevision:service.deployedRevision,rollbackImage:image,...(commit?{rollbackCommit:commit}:{})};
       delete snapshot.deploymentOptions;
       this.db.prepare('INSERT INTO actions VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(action.id,action.projectId,serviceId,actorId,action.type,action.status,action.phase,null,action.createdAt,action.updatedAt,null);
-      this.db.prepare('INSERT INTO jobs (id,action_id,service_id,snapshot,status,created_at) VALUES (?,?,?,?,?,?)').run(randomUUID(),action.id,serviceId,JSON.stringify(snapshot),'queued',now());
+      this.db.prepare('INSERT INTO jobs (id,action_id,service_id,snapshot,status,created_at) VALUES (?,?,?,?,?,?)').run(snowflakeId(),action.id,serviceId,JSON.stringify(snapshot),'queued',now());
       this.db.prepare('INSERT INTO idempotency VALUES (?,?,?,?)').run(actorId,key,requestHash,action.id);
       this.reserveDomains(service);
       this.appendEvent(action.id,'info',`Historical deployment queued from operation ${originalActionId}; application data and database migrations are not reverted.`);
@@ -443,12 +474,185 @@ export class Store {
       return action;
     }).immediate();
   }
+  private hydrateActionRow(row: Action & { serviceConfig?: string | null; serviceDeleted?: number }): Action {
+    const { serviceConfig, serviceDeleted, serviceName, serviceImage, projectName, ...base } = row;
+    let serviceKind: import('../shared/types.js').ServiceKind | undefined;
+    if (serviceConfig) {
+      try {
+        const parsed = JSON.parse(serviceConfig) as { kind?: import('../shared/types.js').ServiceKind };
+        serviceKind = parsed.kind ?? 'app';
+      } catch {
+        serviceKind = 'app';
+      }
+    }
+    return {
+      ...base,
+      ...(serviceName ? { serviceName } : {}),
+      ...(serviceImage ? { serviceImage } : {}),
+      ...(serviceKind ? { serviceKind } : {}),
+      ...(serviceDeleted ? { serviceDeleted: true } : {}),
+      ...(projectName ? { projectName } : {}),
+    };
+  }
   getAction(id: string): Action | undefined { return this.db.prepare(`SELECT ${actionColumns} FROM actions WHERE id=?`).get(id) as Action | undefined; }
   listActions(projectId?: string, serviceId?: string): Action[] {
     const where: string[] = [], params: string[] = [];
-    if (projectId) { where.push('project_id=?'); params.push(projectId); }
-    if (serviceId) { where.push('service_id=?'); params.push(serviceId); }
-    return this.db.prepare(`SELECT ${actionColumns} FROM actions ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC LIMIT 200`).all(...params) as Action[];
+    if (projectId) { where.push('a.project_id=?'); params.push(projectId); }
+    if (serviceId) { where.push('a.service_id=?'); params.push(serviceId); }
+    const rows = this.db.prepare(`
+      SELECT a.id, a.project_id AS projectId, a.service_id AS serviceId, a.type, a.status, a.phase, a.error,
+        a.created_at AS createdAt, a.updated_at AS updatedAt, a.finished_at AS finishedAt,
+        COALESCE(s.display_name, s.name) AS serviceName,
+        s.image AS serviceImage,
+        s.config AS serviceConfig,
+        CASE WHEN s.deleted_at IS NOT NULL THEN 1 ELSE 0 END AS serviceDeleted,
+        COALESCE(p.display_name, p.name) AS projectName
+      FROM actions a
+      LEFT JOIN services s ON s.id = a.service_id
+      LEFT JOIN projects p ON p.id = a.project_id
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY a.created_at DESC, a.id DESC
+      LIMIT 200
+    `).all(...params) as Array<Action & { serviceConfig?: string | null; serviceDeleted?: number }>;
+    return rows.map((row) => this.hydrateActionRow(row));
+  }
+  listActionsPage(options: {
+    user: User;
+    projectId?: string;
+    serviceId?: string;
+    status?: 'active' | 'failed' | 'succeeded' | 'cancelled';
+    type?: ActionType;
+    q?: string;
+    cursor?: string;
+    limit?: number;
+  }): import('../shared/types.js').ActionPageResponse {
+    const limit = Math.max(10, Math.min(100, options.limit ?? 50));
+    const scopeWhere: string[] = [];
+    const scopeParams: Array<string | number> = [];
+
+    if (options.user.role !== 'admin') {
+      scopeWhere.push('EXISTS (SELECT 1 FROM memberships m WHERE m.project_id = a.project_id AND m.user_id = ?)');
+      scopeParams.push(options.user.id);
+    }
+    if (options.projectId) {
+      scopeWhere.push('a.project_id = ?');
+      scopeParams.push(options.projectId);
+    }
+    if (options.serviceId) {
+      scopeWhere.push('a.service_id = ?');
+      scopeParams.push(options.serviceId);
+    }
+
+    const baseJoin = `
+      FROM actions a
+      LEFT JOIN services s ON s.id = a.service_id
+      LEFT JOIN projects p ON p.id = a.project_id
+    `;
+
+    // Status counts & distinct projects within the caller's authorized scope
+    const scopeSql = scopeWhere.length ? `WHERE ${scopeWhere.join(' AND ')}` : '';
+    const countRow = this.db.prepare(`
+      SELECT
+        COUNT(*) AS allCount,
+        SUM(CASE WHEN a.status IN ('queued', 'running') THEN 1 ELSE 0 END) AS activeCount,
+        SUM(CASE WHEN a.status = 'failed' THEN 1 ELSE 0 END) AS failedCount,
+        SUM(CASE WHEN a.status = 'succeeded' THEN 1 ELSE 0 END) AS succeededCount,
+        SUM(CASE WHEN a.status = 'cancelled' THEN 1 ELSE 0 END) AS cancelledCount
+      ${baseJoin}
+      ${scopeSql}
+    `).get(...scopeParams) as {
+      allCount: number;
+      activeCount: number | null;
+      failedCount: number | null;
+      succeededCount: number | null;
+      cancelledCount: number | null;
+    };
+
+    const projects = this.db.prepare(`
+      SELECT DISTINCT a.project_id AS id, COALESCE(p.display_name, p.name, a.project_id) AS name
+      ${baseJoin}
+      ${scopeSql}
+      ORDER BY name COLLATE NOCASE ASC
+    `).all(...scopeParams) as Array<{ id: string; name: string }>;
+
+    const filterWhere = [...scopeWhere];
+    const filterParams = [...scopeParams];
+
+    if (options.status === 'active') {
+      filterWhere.push("a.status IN ('queued', 'running')");
+    } else if (options.status) {
+      filterWhere.push('a.status = ?');
+      filterParams.push(options.status);
+    }
+    if (options.type) {
+      filterWhere.push('a.type = ?');
+      filterParams.push(options.type);
+    }
+    const needle = options.q?.trim().toLowerCase();
+    if (needle) {
+      const like = `%${needle.replace(/[\\%_]/g, '\\$&')}%`;
+      filterWhere.push(`(
+        LOWER(COALESCE(s.display_name, s.name, '')) LIKE ? ESCAPE '\\'
+        OR LOWER(COALESCE(p.display_name, p.name, '')) LIKE ? ESCAPE '\\'
+        OR LOWER(COALESCE(s.image, '')) LIKE ? ESCAPE '\\'
+        OR LOWER(a.type) LIKE ? ESCAPE '\\'
+        OR LOWER(a.status) LIKE ? ESCAPE '\\'
+        OR LOWER(a.phase) LIKE ? ESCAPE '\\'
+        OR LOWER(COALESCE(a.error, '')) LIKE ? ESCAPE '\\'
+        OR LOWER(a.id) LIKE ? ESCAPE '\\'
+      )`);
+      for (let i = 0; i < 8; i++) filterParams.push(like);
+    }
+
+    const filterSql = filterWhere.length ? `WHERE ${filterWhere.join(' AND ')}` : '';
+    const totalRow = this.db.prepare(`SELECT COUNT(*) AS total ${baseJoin} ${filterSql}`).get(...filterParams) as { total: number };
+
+    const pageWhere = [...filterWhere];
+    const pageParams = [...filterParams];
+    if (options.cursor) {
+      const sep = options.cursor.indexOf('|');
+      if (sep > 0) {
+        const cursorCreatedAt = options.cursor.slice(0, sep);
+        const cursorId = options.cursor.slice(sep + 1);
+        pageWhere.push('(a.created_at < ? OR (a.created_at = ? AND a.id < ?))');
+        pageParams.push(cursorCreatedAt, cursorCreatedAt, cursorId);
+      }
+    }
+
+    const pageSql = pageWhere.length ? `WHERE ${pageWhere.join(' AND ')}` : '';
+    const rows = this.db.prepare(`
+      SELECT a.id, a.project_id AS projectId, a.service_id AS serviceId, a.type, a.status, a.phase, a.error,
+        a.created_at AS createdAt, a.updated_at AS updatedAt, a.finished_at AS finishedAt,
+        COALESCE(s.display_name, s.name) AS serviceName,
+        s.image AS serviceImage,
+        s.config AS serviceConfig,
+        CASE WHEN s.deleted_at IS NOT NULL THEN 1 ELSE 0 END AS serviceDeleted,
+        COALESCE(p.display_name, p.name) AS projectName
+      ${baseJoin}
+      ${pageSql}
+      ORDER BY a.created_at DESC, a.id DESC
+      LIMIT ?
+    `).all(...pageParams, limit + 1) as Array<Action & { serviceConfig?: string | null; serviceDeleted?: number }>;
+
+    const hasMore = rows.length > limit;
+    const sliced = hasMore ? rows.slice(0, limit) : rows;
+    const items = sliced.map((row) => this.hydrateActionRow(row));
+    const last = items[items.length - 1];
+    const nextCursor = hasMore && last ? `${last.createdAt}|${last.id}` : null;
+
+    return {
+      items,
+      nextCursor,
+      total: totalRow.total,
+      counts: {
+        all: countRow.allCount,
+        active: countRow.activeCount ?? 0,
+        failed: countRow.failedCount ?? 0,
+        succeeded: countRow.succeededCount ?? 0,
+        cancelled: countRow.cancelledCount ?? 0,
+      },
+      projects,
+    };
   }
   configurationChanges(serviceId:string): {status:'not_deployed'|'unavailable'|'available';sections:string[];deployedPrimaryDomain?:DomainConfig|null} {
     const service=this.getService(serviceId);
@@ -470,13 +674,13 @@ export class Store {
   }
   getEvents(actionId: string): ActionEvent[] { return this.db.prepare('SELECT id,action_id AS actionId,sequence,level,message,created_at AS createdAt FROM action_events WHERE action_id=? ORDER BY sequence DESC LIMIT 500').all(actionId).reverse() as ActionEvent[]; }
   appendEvent(actionId: string, level: ActionEvent['level'], message: string) {
-    this.db.prepare('INSERT INTO action_events SELECT ?,?,COALESCE(MAX(sequence),0)+1,?,?,? FROM action_events WHERE action_id=?').run(randomUUID(),actionId,level,this.vault.redact(message).slice(0,8000),now(),actionId);
+    this.db.prepare('INSERT INTO action_events SELECT ?,?,COALESCE(MAX(sequence),0)+1,?,?,? FROM action_events WHERE action_id=?').run(snowflakeId(),actionId,level,this.vault.redact(message).slice(0,8000),now(),actionId);
   }
   appendOwnedEvent(actionId: string, workerId: string, level: ActionEvent['level'], message: string): boolean {
     return this.db.prepare(`INSERT INTO action_events (id,action_id,sequence,level,message,created_at)
       SELECT ?,?,COALESCE((SELECT MAX(sequence) FROM action_events WHERE action_id=?),0)+1,?,?,?
       WHERE EXISTS (SELECT 1 FROM jobs WHERE action_id=? AND worker_id=? AND status='running' AND lease_until>?)`)
-      .run(randomUUID(),actionId,actionId,level,this.vault.redact(message).slice(0,8000),now(),actionId,workerId,now()).changes===1;
+      .run(snowflakeId(),actionId,actionId,level,this.vault.redact(message).slice(0,8000),now(),actionId,workerId,now()).changes===1;
   }
   claimNextJob(workerId: string, leaseMs: number): ClaimedJob | null {
     return this.db.transaction(() => {
@@ -681,7 +885,7 @@ export class Store {
     if(reveal&&database.passwordSecretRef){this.requireOwnedSecret(serviceId,database.passwordSecretRef,'database');result.password=this.vault.get(database.passwordSecretRef);}
     return result;
   }
-  recordAudit(actorId:string,operation:string,resourceId:string) {this.db.prepare('INSERT INTO audit_events(id,actor_id,operation,resource_id,created_at) VALUES (?,?,?,?,?)').run(randomUUID(),actorId,operation,resourceId,now());}
+  recordAudit(actorId:string,operation:string,resourceId:string) {this.db.prepare('INSERT INTO audit_events(id,actor_id,operation,resource_id,created_at) VALUES (?,?,?,?,?)').run(snowflakeId(),actorId,operation,resourceId,now());}
   private assertApplicationPortsAvailable(service: Service) {
     if (!service.ports?.length) return;
     const requested = new Set(service.ports.map(p => `${p.publishedPort}/${p.protocol ?? 'tcp'}`));

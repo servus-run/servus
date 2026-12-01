@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { entityIdSchema } from './snowflake.js';
 
 /** Docker image registry identities never contain a scheme, path or user information. */
 export function canonicalRegistry(server: string): string {
@@ -25,7 +26,7 @@ export const registryCredentialSchema = z.object({
   secretRef: z.string().uuid().optional(),
 }).strict().refine(value=>Boolean(value.password)!==Boolean(value.secretRef),'Supply a new password or preserve the saved reference');
 export type RegistryCredential = z.infer<typeof registryCredentialSchema>;
-export const registryRecordSchema = z.object({kind:z.literal('registry-credential-v1'),serviceId:z.string().uuid(),server:z.string(),username:z.string().min(1).max(256),password:z.string().min(1).max(4096)}).strict();
+export const registryRecordSchema = z.object({kind:z.literal('registry-credential-v1'),serviceId:entityIdSchema,server:z.string(),username:z.string().min(1).max(256),password:z.string().min(1).max(4096)}).strict();
 
 export interface GitSshCredential { knownHosts:string;secretRef?:string;publicKey?:string }
 export interface GitSshRecord {kind:'git-ssh-v1';serviceId:string;repository:string;privateKey:string;publicKey:string;knownHosts:string}
@@ -48,4 +49,4 @@ export function normalizeKnownHosts(value:string,repository:string):string {
 }
 
 export const gitSshCredentialSchema=z.object({knownHosts:z.string().min(1).max(4096),secretRef:z.string().uuid().optional(),publicKey:z.string().max(1024).optional()}).strict();
-export const gitSshRecordSchema=z.object({kind:z.literal('git-ssh-v1'),serviceId:z.string().uuid(),repository:z.string().max(1000),privateKey:z.string().min(64).max(16384),publicKey:z.string().min(64).max(1024),knownHosts:z.string().min(1).max(4096)}).strict();
+export const gitSshRecordSchema=z.object({kind:z.literal('git-ssh-v1'),serviceId:entityIdSchema,repository:z.string().max(1000),privateKey:z.string().min(64).max(16384),publicKey:z.string().min(64).max(1024),knownHosts:z.string().min(1).max(4096)}).strict();

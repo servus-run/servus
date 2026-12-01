@@ -1,11 +1,11 @@
 import Database from 'better-sqlite3';
-import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { agentRequest as defaultAgentRequest, type AgentRequestOptions } from '../agent/client.js';
 import type { SecretVault } from '../shared/secrets.js';
+import { entityIdSchema, snowflakeId } from '../shared/snowflake.js';
 import type { User } from '../shared/types.js';
 import type { BuildConcurrencySettings, ProjectEnvVariable, ProjectScript, ScriptExecutionResult } from '../shared/workspace-extras.js';
 import { AppError } from './errors.js';
@@ -51,11 +51,11 @@ const scriptInputSchema = z.object({
   name: z.string().trim().min(1).max(80).refine(v => !/[\r\n\x00-\x1f\x7f]/.test(v), 'Invalid script name'),
   description: z.string().trim().max(300).refine(v => !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v), 'Invalid script description').default(''),
   command: z.string().trim().min(1).max(2000).refine(v => !v.includes('\0'), 'Script command cannot contain NUL bytes'),
-  serviceId: z.string().uuid().nullable().optional(),
+  serviceId: entityIdSchema.nullable().optional(),
 }).strict();
 
 const scriptRunSchema = z.object({
-  serviceId: z.string().uuid().optional(),
+  serviceId: entityIdSchema.optional(),
   timeoutSeconds: z.number().int().min(1).max(60).default(30),
 }).strict();
 
@@ -202,7 +202,7 @@ export class WorkspaceExtras {
   }
 
   getScript(projectId: string, scriptId: string): ProjectScript {
-    const id = z.string().uuid().parse(scriptId);
+    const id = entityIdSchema.parse(scriptId);
     const row = this.db.prepare('SELECT * FROM project_scripts WHERE id=? AND project_id=?').get(id, projectId) as ScriptRow | undefined;
     if (!row) throw new AppError('NOT_FOUND', 'Saved script not found', 404);
     return this.toScript(row);
@@ -220,7 +220,7 @@ export class WorkspaceExtras {
     const count = (this.db.prepare('SELECT count(*) AS n FROM project_scripts WHERE project_id=?').get(projectId) as { n: number }).n;
     if (count >= 50) throw new AppError('SCRIPT_LIMIT', 'Maximum 50 saved scripts per project', 409);
     const serviceId = this.assertServiceBelongsToProject(projectId, parsed.serviceId);
-    const id = randomUUID(), timestamp = new Date().toISOString();
+    const id = snowflakeId(), timestamp = new Date().toISOString();
     this.db.prepare('INSERT INTO project_scripts(id, project_id, service_id, name, description, command, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, projectId, serviceId, parsed.name, parsed.description, parsed.command, timestamp, timestamp);
     this.store.recordAudit(actorId, 'project.script.create', id);
@@ -284,19 +284,19 @@ export function registerWorkspaceExtras(app: FastifyInstance, options: Workspace
   // Shared Project Environment Variables
   app.get<{ Params: { id: string } }>('/api/v1/projects/:id/env', async req => {
     const { user } = options.session(req);
-    const projectId = z.string().uuid().parse(req.params.id);
+    const projectId = entityIdSchema.parse(req.params.id);
     options.projectAccess(user, projectId);
     return { variables: extras.listProjectEnv(projectId) };
   });
   app.put<{ Params: { id: string } }>('/api/v1/projects/:id/env', async req => {
     const { user } = options.session(req, true);
-    const projectId = z.string().uuid().parse(req.params.id);
+    const projectId = entityIdSchema.parse(req.params.id);
     options.projectAccess(user, projectId, true);
     return { variables: extras.saveProjectEnv(projectId, user.id, req.body) };
   });
   app.delete<{ Params: { id: string; name: string } }>('/api/v1/projects/:id/env/:name', async req => {
     const { user } = options.session(req, true);
-    const projectId = z.string().uuid().parse(req.params.id);
+    const projectId = entityIdSchema.parse(req.params.id);
     options.projectAccess(user, projectId, true);
     extras.deleteProjectEnv(projectId, req.params.name, user.id);
     return { success: true };
@@ -305,32 +305,32 @@ export function registerWorkspaceExtras(app: FastifyInstance, options: Workspace
   // Saved Operational Scripts
   app.get<{ Params: { id: string } }>('/api/v1/projects/:id/scripts', async req => {
     const { user } = options.session(req);
-    const projectId = z.string().uuid().parse(req.params.id);
+    const projectId = entityIdSchema.parse(req.params.id);
     options.projectAccess(user, projectId);
     return { scripts: extras.listScripts(projectId) };
   });
   app.post<{ Params: { id: string } }>('/api/v1/projects/:id/scripts', async (req, reply) => {
     const { user } = options.session(req, true);
-    const projectId = z.string().uuid().parse(req.params.id);
+    const projectId = entityIdSchema.parse(req.params.id);
     options.projectAccess(user, projectId, true);
     return reply.code(201).send({ script: extras.createScript(projectId, user.id, req.body) });
   });
   app.put<{ Params: { id: string; scriptId: string } }>('/api/v1/projects/:id/scripts/:scriptId', async req => {
     const { user } = options.session(req, true);
-    const projectId = z.string().uuid().parse(req.params.id);
+    const projectId = entityIdSchema.parse(req.params.id);
     options.projectAccess(user, projectId, true);
     return { script: extras.updateScript(projectId, req.params.scriptId, user.id, req.body) };
   });
   app.delete<{ Params: { id: string; scriptId: string } }>('/api/v1/projects/:id/scripts/:scriptId', async req => {
     const { user } = options.session(req, true);
-    const projectId = z.string().uuid().parse(req.params.id);
+    const projectId = entityIdSchema.parse(req.params.id);
     options.projectAccess(user, projectId, true);
     extras.deleteScript(projectId, req.params.scriptId, user.id);
     return { success: true };
   });
   app.post<{ Params: { id: string; scriptId: string } }>('/api/v1/projects/:id/scripts/:scriptId/run', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async req => {
     const { user } = options.session(req, true);
-    const projectId = z.string().uuid().parse(req.params.id);
+    const projectId = entityIdSchema.parse(req.params.id);
     options.projectAccess(user, projectId, true);
     const script = extras.getScript(projectId, req.params.scriptId);
     const input = scriptRunSchema.parse(req.body ?? {});

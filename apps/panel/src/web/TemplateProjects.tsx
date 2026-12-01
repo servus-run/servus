@@ -5,6 +5,7 @@ import type { ApplicationTemplate } from '../shared/templates.js';
 import type { ComposeAction, ComposeWorkload } from '../shared/compose.js';
 import { api } from './api.js';
 import { FeatureError, FeatureLoading } from './feature-ui.js';
+import { ServiceBrandIcon } from './ServiceIcon.js';
 
 export function TemplateProjects({
   projectId,
@@ -105,7 +106,10 @@ export function TemplateProjects({
                   }}
                 >
                   <div className="template-choice-head">
-                    <strong>{item.name}</strong>
+                    <span className="template-choice-title">
+                      <ServiceBrandIcon templateId={item.id} image={item.images[0]} name={item.name} size={16} />
+                      <strong>{item.name}</strong>
+                    </span>
                     <span className="template-choice-pill">{item.images.length} img</span>
                   </div>
                   <p className="template-choice-desc">{item.description}</p>

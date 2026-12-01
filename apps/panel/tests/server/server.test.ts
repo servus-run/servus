@@ -198,4 +198,49 @@ describe('durable job ownership',()=>{
     expect(store.updateServiceRuntime(service.id,{state:'failed',lastError:'stale observation'},action.id)).toBe(false);
     expect(store.getService(service.id)!.state).toBe('running');
   });
+  it('paginates, filters, enriches and isolates actions by membership',async()=>{
+    const {app,store,auth,headers}=await fixture();
+    const p1=store.createProject('alpha'),p2=store.createProject('beta');
+    const s1=store.createService(p1.id,{name:'api-alpha',image:'node:22-alpine',port:3000,hostname:'alpha.localhost'},auth.user.id);
+    const s2=store.createService(p2.id,{name:'web-beta',image:'nginx:alpine',port:80,hostname:'beta.localhost'},auth.user.id);
+    store.claimNextJob('w1',60_000);store.failAction(s1.action.id,'w1','boom error');
+    store.claimNextJob('w1',60_000);store.completeAction(s2.action.id,'w1',{state:'running',deployedRevision:1});
+    for(let i=0;i<10;i++) {
+      const act=store.createAction(s2.service.id,'restart',auth.user.id,`restart-${i}`);
+      store.claimNextJob('w1',60_000);store.completeAction(act.id,'w1',{state:'running',deployedRevision:1});
+    }
+
+    const page1=await app.inject({method:'GET',url:'/api/v1/actions?paginated=1&limit=10',headers});
+    expect(page1.statusCode).toBe(200);
+    const body1=page1.json() as import('../../src/shared/types.js').ActionPageResponse;
+    expect(body1.total).toBe(12);
+    expect(body1.items).toHaveLength(10);
+    expect(body1.nextCursor).toBeTruthy();
+    expect(body1.counts).toMatchObject({all:12,failed:1,succeeded:11,active:0,cancelled:0});
+
+    const page2=await app.inject({method:'GET',url:`/api/v1/actions?paginated=1&limit=10&cursor=${encodeURIComponent(body1.nextCursor!)}`,headers});
+    expect(page2.statusCode).toBe(200);
+    const body2=page2.json() as import('../../src/shared/types.js').ActionPageResponse;
+    expect(body2.items).toHaveLength(2);
+    expect(body2.nextCursor).toBeNull();
+    expect(new Set([...body1.items,...body2.items].map(i=>i.id)).size).toBe(12);
+
+    const failedOnly=await app.inject({method:'GET',url:'/api/v1/actions?paginated=1&status=failed&q=boom',headers});
+    expect(failedOnly.statusCode).toBe(200);
+    const failedBody=failedOnly.json() as import('../../src/shared/types.js').ActionPageResponse;
+    expect(failedBody.total).toBe(1);
+    expect(failedBody.items[0]!.serviceName).toBe('api-alpha');
+    expect(failedBody.items[0]!.projectName).toBe('alpha');
+
+    // Member with access only to alpha must not see beta actions, counts, or projects
+    const member=store.createUser('member@example.test',await hashPassword('member-password-long'));
+    store.addMember(p1.id,member.id,'viewer');
+    const memberSession=store.createSession(member.id);
+    const scoped=await app.inject({method:'GET',url:'/api/v1/actions?paginated=1',headers:{cookie:`panel_session=${memberSession.token}`}});
+    expect(scoped.statusCode).toBe(200);
+    const scopedBody=scoped.json() as import('../../src/shared/types.js').ActionPageResponse;
+    expect(scopedBody.total).toBe(1);
+    expect(scopedBody.counts.all).toBe(1);
+    expect(scopedBody.projects.map(p=>p.name)).toEqual(['alpha']);
+  });
 });

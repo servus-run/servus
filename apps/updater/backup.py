@@ -34,6 +34,8 @@ import sys
 import time
 
 UUID = re.compile(r'^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$', re.I)
+ENTITY_ID = re.compile(r'^(?:[1-9][0-9]{14,19}|[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$', re.I)
+ENTITY_ID_ANY = re.compile(r'^(?:[1-9][0-9]{14,19}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$', re.I)
 MAX_FILE = 1024 * 1024
 MAX_DATABASE = 64 * 1024 ** 2
 MEMORY_RESERVE = 512 * 1024 ** 2
@@ -341,7 +343,8 @@ def _reader(sock, source_fd, source_uid, source_gid, deadline, parent_pid):
             names=os.listdir(directory)
             if len(names)>MAX_SECRETS: raise CaptureError('Inventory limit exceeded')
             for name in sorted(names):
-                if not UUID.fullmatch(name): raise CaptureError('Unexpected inventory entry')
+                valid_entry = UUID.fullmatch(name) if directory_name == 'secrets' else ENTITY_ID_ANY.fullmatch(name)
+                if not valid_entry: raise CaptureError('Unexpected inventory entry')
                 fd,info=_file(directory,name,source_uid,source.st_dev)
                 try:
                     total+=info.st_size
@@ -384,7 +387,8 @@ def _collect(sock,dest_fd,deadline):
                 target, leaf=dest_fd,name; limit=MAX_DATABASE if name.endswith('.sqlite') else MAX_FILE
             else:
                 parts=name.split('/')
-                if len(parts)!=2 or parts[0] not in children or not UUID.fullmatch(parts[1]): raise CaptureError('Capture inventory is invalid')
+                valid_leaf = len(parts)==2 and ((parts[0]=='secrets' and UUID.fullmatch(parts[1])) or (parts[0]=='database-roots' and ENTITY_ID_ANY.fullmatch(parts[1])))
+                if not valid_leaf: raise CaptureError('Capture inventory is invalid')
                 target,leaf=children[parts[0]],parts[1]; limit=MAX_FILE; total+=size
                 if len(seen)>MAX_SECRETS*2+4 or total>MAX_TOTAL: raise CaptureError('Inventory limit exceeded')
             if size<0 or size>limit: raise CaptureError('Inventory limit exceeded')
@@ -492,10 +496,10 @@ def _agent_schema(db):
         for table,terminal in (('volume_backup_operations',('completed','failed')),('volume_restore_operations',('completed','cancelled','failed','rolled_back'))):
             for ident,service,phase,sealed in db.execute(f'SELECT id,service_id,phase,sealed_plan FROM {table}'):
                 if phase not in terminal: raise CaptureError('Unresolved application volume operation requires recovery')
-                if not all(isinstance(value,str) and UUID.fullmatch(value) for value in (ident,service)) or not isinstance(sealed,str) or not sealed.startswith('enc:v1:'):
+                if not all(isinstance(value,str) and ENTITY_ID.fullmatch(value) for value in (ident,service)) or not isinstance(sealed,str) or not sealed.startswith('enc:v1:'):
                     raise CaptureError('Application volume operation metadata is invalid')
         for service,target,name,volume,ident,created in db.execute('SELECT service_id,mount_target,mount_name,volume_name,operation_id,created_at FROM volume_restore_bindings'):
-            if (not all(isinstance(value,str) and UUID.fullmatch(value) for value in (service,ident)) or
+            if (not all(isinstance(value,str) and ENTITY_ID.fullmatch(value) for value in (service,ident)) or
                 volume!='panel-volume-restore-'+ident or not isinstance(target,str) or not target.startswith('/') or
                 not isinstance(name,str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,62}',name) or
                 not isinstance(created,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z',created) or
@@ -504,7 +508,7 @@ def _agent_schema(db):
     if has_compose:
         for ident,workload,project,operation,state,group,snapshot in db.execute('SELECT id,workload_id,project_id,type,state,process_group,snapshot FROM compose_operations'):
             if state=='running': raise CaptureError('A Compose operation is still running')
-            if (not all(isinstance(value,str) and UUID.fullmatch(value) for value in (ident,workload,project)) or
+            if (not all(isinstance(value,str) and ENTITY_ID.fullmatch(value) for value in (ident,workload,project)) or
                 operation not in ('deploy','start','stop','restart','destroy') or state not in ('succeeded','failed') or
                 group is not None or not isinstance(snapshot,str) or not snapshot.startswith('enc:v1:')):
                 raise CaptureError('Compose operation metadata is invalid')
@@ -514,7 +518,7 @@ def _agent_schema(db):
         if phase not in ('completed', 'cancelled'):
             raise CaptureError('Unresolved database restore requires recovery')
         if (not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{32}',ident) or
-            not isinstance(service,str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',service) or
+            not isinstance(service,str) or not ENTITY_ID_ANY.fullmatch(service) or
             kind not in ('postgres','mariadb','redis','mysql','mongodb') or not isinstance(digest,str) or not re.fullmatch(r'[a-f0-9]{64}',digest) or
             not isinstance(updated,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z',updated)):
             raise CaptureError('Database restore journal is invalid')
@@ -533,7 +537,7 @@ def _agent_schema(db):
         seen=set();retained_volumes=set()
         for ident,service,volume,reason,created in db.execute('SELECT operation_id,service_id,volume_name,reason,created_at FROM restore_retained_volumes'):
             if (not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{32}',ident) or ident in seen or
-                not isinstance(service,str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',service) or
+                not isinstance(service,str) or not ENTITY_ID_ANY.fullmatch(service) or
                 not isinstance(volume,str) or volume in retained_volumes or reason not in ('rollback_candidate','pre_restore_source') or not isinstance(created,str) or
                 not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z',created) or
                 not db.execute('SELECT 1 FROM restore_operations WHERE id=? AND service_id=? AND phase=?',(ident,service,'cancelled' if reason=='rollback_candidate' else 'completed')).fetchone()):
@@ -547,7 +551,7 @@ def _agent_schema(db):
     if has_bindings:
         seen_services=set();seen_operations=set();seen_volumes=set()
         for service,ident,volume,kind,created in db.execute('SELECT service_id,operation_id,volume_name,kind,created_at FROM restore_volume_bindings'):
-            if (not isinstance(service,str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',service) or service in seen_services or
+            if (not isinstance(service,str) or not ENTITY_ID_ANY.fullmatch(service) or service in seen_services or
                 not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{32}',ident) or ident in seen_operations or
                 volume!='panel-restore-'+ident or volume in seen_volumes or kind not in ('postgres','mariadb','redis','mysql','mongodb') or
                 not isinstance(created,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z',created) or
@@ -559,7 +563,7 @@ def _agent_schema(db):
         for ident,service,sealed,phase,updated in db.execute('SELECT operation_id,service_id,sealed_plan,phase,updated_at FROM redis_restore_plans'):
             if phase not in ('completed','rolled_back'): raise CaptureError('Unresolved Redis restore plan requires recovery')
             if (not isinstance(ident,str) or not re.fullmatch(r'[a-f0-9]{32}',ident) or
-                not isinstance(service,str) or not UUID.fullmatch(service) or not isinstance(sealed,str) or not sealed.startswith('enc:v1:') or
+                not isinstance(service,str) or not ENTITY_ID.fullmatch(service) or not isinstance(sealed,str) or not sealed.startswith('enc:v1:') or
                 not isinstance(updated,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z',updated) or
                 not db.execute('SELECT 1 FROM restore_operations WHERE id=? AND service_id=? AND kind=? AND phase=?',(ident,service,'redis','completed' if phase=='completed' else 'cancelled')).fetchone()):
                 raise CaptureError('Redis restore plan metadata is invalid')
@@ -731,7 +735,7 @@ def _validate_staging(dest_fd,node_fd):
         if version>=9:
             profile_ids=set()
             for ident,reference,active in db.execute('SELECT id,destination_ref,active FROM backup_storage_profiles'):
-                if not isinstance(ident,str) or not UUID.fullmatch(ident) or type(active) is not int or active not in (0,1):
+                if not isinstance(ident,str) or not ENTITY_ID.fullmatch(ident) or type(active) is not int or active not in (0,1):
                     raise CaptureError('Backup storage profile metadata is invalid')
                 profile_ids.add(ident)
                 if reference is not None:

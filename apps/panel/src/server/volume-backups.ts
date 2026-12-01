@@ -10,6 +10,7 @@ import { type VolumeBackup, type VolumeBackupSettings, type VolumeRestore } from
 import { destinationPrefix, redactBackupDestination, remoteDestinationSchema, type BackupDestination, type BackupStorageSelection, type RemoteBackupDestination } from '../shared/storage-target.js';
 import { loadBackupDestination, profileDestination, type ProfileRow } from './backup-providers.js';
 import type { Service, SessionResponse, User } from '../shared/types.js';
+import { entityIdSchema, snowflakeId } from '../shared/snowflake.js';
 import type { Store } from './store.js';
 import type { MaintenanceGate } from './maintenance.js';
 import { AppError } from './errors.js';
@@ -30,7 +31,7 @@ const mountSchema=z.string().min(2).max(255).startsWith('/').refine(value=>!/[\\
 const manualSchema=z.object({mountTarget:mountSchema,name:z.string().trim().min(1).max(100).regex(/^[^\x00-\x1f\x7f]+$/).optional()}).strict();
 const settingsSchema=z.object({mountTarget:mountSchema,enabled:z.boolean(),cron:z.string().trim().min(1).max(128),retention:z.number().int().min(1).max(100)}).strict();
 const captureResult=z.object({phase:z.literal('completed'),size:z.number().int().min(1).max(2*1024*1024*1024),sha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
-const restoreResult=z.object({id:z.string().uuid(),backupId:z.string().uuid(),serviceId:z.string().uuid(),mountTarget:mountSchema,phase:z.enum(['preparing','prepared','switching','completed','rolling_back','rolled_back','cancelled','failed','needs_review']),candidateVolume:z.string().regex(/^panel-volume-restore-[a-f0-9-]{36}$/).nullable(),previousVolume:z.string().max(255).nullable(),error:z.string().max(1000).nullable(),createdAt:z.string().datetime(),updatedAt:z.string().datetime()}).strict();
+const restoreResult=z.object({id:entityIdSchema,backupId:entityIdSchema,serviceId:entityIdSchema,mountTarget:mountSchema,phase:z.enum(['preparing','prepared','switching','completed','rolling_back','rolled_back','cancelled','failed','needs_review']),candidateVolume:z.string().regex(/^panel-volume-restore-(?:[1-9][0-9]{14,19}|[a-f0-9-]{36})$/).nullable(),previousVolume:z.string().max(255).nullable(),error:z.string().max(1000).nullable(),createdAt:z.string().datetime(),updatedAt:z.string().datetime()}).strict();
 const activeRestore="('preparing','prepared','switching','rolling_back','needs_review')";
 const leaseMs=15*60_000;
 const summary=(row:BackupRow):VolumeBackup=>({id:row.id,serviceId:row.service_id,mountTarget:row.mount_target,name:row.name,status:row.status,trigger:row.trigger,createdAt:row.created_at,finishedAt:row.finished_at,size:row.size,sha256:row.sha256,error:row.error,destination:row.destination_ref?'s3':'local',deletionPending:['succeeded','failed'].includes(row.status)&&row.owner_id!==null});
@@ -94,7 +95,7 @@ export class VolumeBackups {
       const existing=db.prepare('SELECT * FROM volume_backups WHERE actor_id=? AND service_id=? AND idempotency_key=?').get(actor.id,service.id,key) as BackupRow|undefined;
       if(existing){if(existing.request_hash!==hash)throw new AppError('IDEMPOTENCY_CONFLICT','This key was used for a different volume backup.',409);return summary(existing);}
       this.idle(service.id);
-      const id=randomUUID(),timestamp=this.now().toISOString(),reference=this.setting(service.id,input.mountTarget)?.destination_ref??null,destination=reference?loadBackupDestination(this.options.store,service.id,reference):null;
+      const id=snowflakeId(),timestamp=this.now().toISOString(),reference=this.setting(service.id,input.mountTarget)?.destination_ref??null,destination=reference?loadBackupDestination(this.options.store,service.id,reference):null;
       const objectKey=destination?`${destinationPrefix(destination)?destinationPrefix(destination)+'/':''}servus-volumes/${service.id}/${id}.tar`:null;
       db.prepare("INSERT INTO volume_backups(id,service_id,mount_target,actor_id,name,status,trigger,idempotency_key,request_hash,created_at,destination_ref,object_key) VALUES(?,?,?,?,?,'queued',?,?,?,?,?,?)").run(id,service.id,input.mountTarget,actor.id,input.name??`Volume backup ${timestamp}`,trigger,key,hash,timestamp,reference,objectKey);
       this.options.store.recordAudit(actor.id,'volume.backup.queued',service.id);return summary(this.row(id)!);
@@ -156,12 +157,12 @@ export class VolumeBackups {
     } finally {release?.();}
   }
   prepareRestore(service:Service,actor:User,backupId:string,key:unknown) {
-    const backup=this.row(z.string().uuid().parse(backupId));if(!backup||backup.service_id!==service.id||backup.status!=='succeeded')throw new AppError('VOLUME_BACKUP_NOT_FOUND','Completed volume backup not found.',404);requireMount(service,backup.mount_target);
+    const backup=this.row(entityIdSchema.parse(backupId));if(!backup||backup.service_id!==service.id||backup.status!=='succeeded')throw new AppError('VOLUME_BACKUP_NOT_FOUND','Completed volume backup not found.',404);requireMount(service,backup.mount_target);
     const idempotencyKey=idempotency(key),db=this.options.store.db;
     const result=db.transaction(()=>{
       const available=this.row(backupId);if(!available||available.status!=='succeeded'||available.owner_id)throw new AppError('VOLUME_BACKUP_BUSY','This archive is being deleted and cannot be restored. Retry its deletion before using another backup.',409);
       const duplicate=db.prepare('SELECT * FROM volume_restores WHERE actor_id=? AND service_id=? AND idempotency_key=?').get(actor.id,service.id,idempotencyKey) as RestoreRow|undefined;if(duplicate){if(duplicate.backup_id!==backupId)throw new AppError('IDEMPOTENCY_CONFLICT','This key was used for a different volume restore.',409);return restoreSummary(duplicate);}
-      this.idle(service.id);const id=randomUUID(),now=this.now().toISOString();db.prepare("INSERT INTO volume_restores(id,backup_id,service_id,mount_target,actor_id,phase,created_at,updated_at,idempotency_key) VALUES(?,?,?,?,?,'preparing',?,?,?)").run(id,backup.id,service.id,backup.mount_target,actor.id,now,now,idempotencyKey);this.options.store.recordAudit(actor.id,'volume.restore.prepare',service.id);return restoreSummary(this.restoreRow(id)!);
+      this.idle(service.id);const id=snowflakeId(),now=this.now().toISOString();db.prepare("INSERT INTO volume_restores(id,backup_id,service_id,mount_target,actor_id,phase,created_at,updated_at,idempotency_key) VALUES(?,?,?,?,?,'preparing',?,?,?)").run(id,backup.id,service.id,backup.mount_target,actor.id,now,now,idempotencyKey);this.options.store.recordAudit(actor.id,'volume.restore.prepare',service.id);return restoreSummary(this.restoreRow(id)!);
     }).immediate();this.tick();return result;
   }
   private async runRestore(row:RestoreRow) {
@@ -190,7 +191,7 @@ export class VolumeBackups {
     } finally {clearInterval(heartbeat);release?.();}
   }
   action(service:Service,actor:User,restoreId:string,action:'commit'|'rollback') {
-    const db=this.options.store.db,id=z.string().uuid().parse(restoreId);
+    const db=this.options.store.db,id=entityIdSchema.parse(restoreId);
     const result=db.transaction(()=>{
       const row=this.restoreRow(id);if(!row||row.service_id!==service.id)throw new AppError('NOT_FOUND','Volume restore not found.',404);
       if(action==='commit'&&row.phase==='completed'||action==='rollback'&&row.phase==='rolled_back')return restoreSummary(row);
@@ -201,7 +202,7 @@ export class VolumeBackups {
     }).immediate();this.tick();return result;
   }
   async cancel(service:Service,actor:User,id:string) {
-    z.string().uuid().parse(id);const db=this.options.store.db,cancelOwner=randomUUID();
+    entityIdSchema.parse(id);const db=this.options.store.db,cancelOwner=randomUUID();
     const row=db.transaction(()=>{
       const current=this.restoreRow(id);if(!current||current.service_id!==service.id)throw new AppError('NOT_FOUND','Volume restore not found.',404);
       if(current.phase==='cancelled')return current;
@@ -224,7 +225,7 @@ export class VolumeBackups {
     }
   }
   async read(serviceId:string,id:string) {
-    const row=z.string().uuid().safeParse(id).success?this.row(id):undefined;if(!row||row.service_id!==serviceId||row.status!=='succeeded'||!row.size||!row.sha256)throw new AppError('VOLUME_BACKUP_NOT_FOUND','Volume backup not found.',404);
+    const row=entityIdSchema.safeParse(id).success?this.row(id):undefined;if(!row||row.service_id!==serviceId||row.status!=='succeeded'||!row.size||!row.sha256)throw new AppError('VOLUME_BACKUP_NOT_FOUND','Volume backup not found.',404);
     if(row.owner_id)throw new AppError('VOLUME_BACKUP_BUSY','This archive is being deleted and cannot be downloaded.',409);
     try{const stream=row.destination_ref?await readS3Backup(loadBackupDestination(this.options.store,serviceId,row.destination_ref),this.remote(row)):this.storage.read(row.id,'tar',row.size,row.sha256),current=this.row(id);if(!current||current.status!=='succeeded'||current.owner_id){stream.destroy();throw new Error('Archive deletion began during storage lookup.');}return {backup:summary(row),stream};}catch{throw new AppError('VOLUME_BACKUP_UNAVAILABLE','The volume archive could not be verified.',409);}
   }
@@ -248,10 +249,10 @@ export class VolumeBackups {
     }
   }
   async remove(service:Service,actor:User,id:string) {
-    await this.deleteArchive(service.id,z.string().uuid().parse(id));this.options.store.recordAudit(actor.id,'volume.backup.deleted',service.id);
+    await this.deleteArchive(service.id,entityIdSchema.parse(id));this.options.store.recordAudit(actor.id,'volume.backup.deleted',service.id);
   }
   async recover(service:Service,id:string) {
-    const row=this.row(z.string().uuid().parse(id));if(!row||row.service_id!==service.id)throw new AppError('VOLUME_BACKUP_NOT_FOUND','Volume backup not found.',404);
+    const row=this.row(entityIdSchema.parse(id));if(!row||row.service_id!==service.id)throw new AppError('VOLUME_BACKUP_NOT_FOUND','Volume backup not found.',404);
     const result=z.object({phase:z.enum(['completed','failed'])}).strict().parse(await this.request('/volume-backups/recover',{serviceId:service.id,operationId:row.id}));
     this.options.store.db.transaction(()=>{
       const current=this.row(id);if(!current||current.service_id!==service.id)return;
@@ -277,7 +278,7 @@ export function registerVolumeBackups(app:FastifyInstance,options:VolumeBackupOp
   app.put<{Params:{id:string}}>(`${prefix}/volume-backup-destination`,async request=>{
     let access=options.serviceAccess(request,request.params.id,true);
     if(request.body&&typeof request.body==='object'&&'profileId' in request.body){
-      const input=z.object({mountTarget:mountSchema,profileId:z.string().uuid().nullable()}).strict().parse(request.body);requireMount(access.service,input.mountTarget);
+      const input=z.object({mountTarget:mountSchema,profileId:entityIdSchema.nullable()}).strict().parse(request.body);requireMount(access.service,input.mountTarget);
       const profile=input.profileId?options.store.db.prepare('SELECT * FROM backup_storage_profiles WHERE id=? AND active=1').get(input.profileId) as ProfileRow|undefined:undefined;
       if(input.profileId&&!profile)throw new AppError('BACKUP_PROFILE_NOT_FOUND','Choose an available backup storage profile.',400);
       const destination=profile?profileDestination(options.store,profile):null;

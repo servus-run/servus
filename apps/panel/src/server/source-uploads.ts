@@ -1,9 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { SourceUploadRecord } from '../shared/host-admin.js';
+import { entityIdSchema, isEntityId, snowflakeId } from '../shared/snowflake.js';
 import type { User } from '../shared/types.js';
 import { AppError } from './errors.js';
 import type { Store } from './store.js';
@@ -19,7 +20,7 @@ function projectUploadDir(dataDir: string, projectId: string): string {
 }
 
 export function sourceUploadExists(dataDir: string, projectId: string, uploadId: string): SourceUploadRecord | null {
-  if (!/^[a-f0-9-]{36}$/i.test(uploadId)) return null;
+  if (!isEntityId(uploadId)) return null;
   const dir = projectUploadDir(dataDir, projectId);
   const archivePath = join(dir, `${uploadId}.tar.gz`);
   const metaPath = join(dir, `${uploadId}.json`);
@@ -89,7 +90,7 @@ export function registerSourceUploads(
         throw new AppError('INVALID_UPLOAD', 'Source upload must be a valid .tar.gz gzip archive', 400);
       }
 
-      const id = randomUUID();
+      const id = snowflakeId();
       const sha256 = createHash('sha256').update(buffer).digest('hex');
       const createdAt = new Date().toISOString();
       const dir = projectUploadDir(dataDir, req.params.id);
@@ -112,7 +113,7 @@ export function registerSourceUploads(
     scoped.delete<{ Params: { id: string; uploadId: string } }>('/api/v1/projects/:id/source-uploads/:uploadId', async (req) => {
       const { user } = session(req, true);
       projectAccess(user, req.params.id, true);
-      const uploadId = z.string().uuid().parse(req.params.uploadId);
+      const uploadId = entityIdSchema.parse(req.params.uploadId);
       const dir = projectUploadDir(dataDir, req.params.id);
       const archivePath = join(dir, `${uploadId}.tar.gz`);
       const metaPath = join(dir, `${uploadId}.json`);

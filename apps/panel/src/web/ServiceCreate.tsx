@@ -2,9 +2,11 @@ import "./service-setup.css";
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Box, Database, GitBranch, Globe2, Play } from "lucide-react";
+import { Database, GitBranch, Globe2, Play } from "lucide-react";
+import { ServiceBrandIcon } from "./ServiceIcon.js";
 import type {
   Action,
+  Project,
   Service,
   ServiceInput,
   ServiceKind,
@@ -75,23 +77,30 @@ const kinds: {
 
 export function CreateService({
   projectId,
+  projects,
   admin,
   serviceNames,
   onClose,
 }: {
   projectId: string;
+  projects?: readonly Project[];
   admin: boolean;
   serviceNames: readonly string[];
   onClose: () => void;
 }) {
   const client = useQueryClient();
   const navigate = useNavigate();
+  const [selectedProjectId, setSelectedProjectId] = useState(projectId || projects?.[0]?.id || "");
+  const activeProjectId = projects && projects.length > 0 ? selectedProjectId : projectId;
   const [kind, setKind] = useState<ServiceKind>("app");
   const [sourceType, setSourceType] = useState<SourceChoice>("image");
   const [name, setName] = useState("");
   const nameBase = kind === "app" ? "web" : kind;
   let defaultName: string = nameBase;
-  const existingNames = new Set(serviceNames);
+  const cachedProjectServices = projects
+    ? (client.getQueryData<Service[]>(["services", activeProjectId]) ?? []).map((s) => s.name)
+    : [];
+  const existingNames = new Set(projects ? cachedProjectServices : serviceNames);
   for (let suffix = 2; existingNames.has(defaultName); suffix++) defaultName = `${nameBase}-${suffix}`;
   const serviceName = name || defaultName;
   const [image, setImage] = useState("");
@@ -113,7 +122,7 @@ export function CreateService({
   const [uploadRecord, setUploadRecord] = useState<SourceUploadRecord | null>(null);
   const uploadMutation = useMutation({
     mutationFn: (file: File) =>
-      api<SourceUploadRecord>(`/projects/${projectId}/source-uploads`, {
+      api<SourceUploadRecord>(`/projects/${activeProjectId}/source-uploads`, {
         method: "POST",
         binary: file,
         headers: { "X-Upload-Filename": file.name.replace(/[^A-Za-z0-9._-]/g, "_") || "source.tar.gz" },
@@ -159,14 +168,14 @@ export function CreateService({
           : {}),
       };
       return api<{ service: Service; action: Action }>(
-        `/projects/${projectId}/services`,
+        `/projects/${activeProjectId}/services`,
         { method: "POST", idempotent: true, body },
       );
     },
     onSuccess: ({ service }) => {
       notifyServiceQueued();
       void client.invalidateQueries({ queryKey: ["projects"] });
-      void client.invalidateQueries({ queryKey: ["services", projectId] });
+      void client.invalidateQueries({ queryKey: ["services", activeProjectId] });
       void client.invalidateQueries({ queryKey: ["actions"] });
       onClose();
       void navigate({
@@ -179,13 +188,14 @@ export function CreateService({
   return (
     <FeatureModal
       title="Create a service"
-      description="Deploy an application or a private database in this project."
+      description={projects && projects.length > 0 ? "Choose a project and deploy an application or private database." : "Deploy an application or a private database in this project."}
       onClose={onClose}
     >
       <form
         className="service-create-form"
         onSubmit={(event) => {
           event.preventDefault();
+          if (!activeProjectId) return;
           if(sshSource&&!admin)return;
           if (sourceType === "github" && admin && !github.isSuccess) return;
           mutation.mutate();
@@ -198,6 +208,24 @@ export function CreateService({
         >
           <legend className="sr-only">Service configuration</legend>
           {sourceType === "github" && admin && github.isError ? <FeatureError error={github.error} /> : null}
+          {projects && projects.length > 0 ? (
+            <label>
+              Project
+              <select
+                value={activeProjectId}
+                onChange={(event) => {
+                  setSelectedProjectId(event.target.value);
+                  setUploadRecord(null);
+                }}
+              >
+                {projects.map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {project.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
           <div className="service-kind-grid">
             {kinds.map((item) => (
               <button
@@ -212,11 +240,7 @@ export function CreateService({
                   if (item.kind !== "app") setSourceType("image");
                 }}
               >
-                {item.kind === "app" ? (
-                  <Box size={19} />
-                ) : (
-                  <Database size={19} />
-                )}
+                <ServiceBrandIcon kind={item.kind} size={17} />
                 <strong>{item.label}</strong>
                 <small>{item.description}</small>
               </button>

@@ -238,7 +238,7 @@ class HostApply:
         """Run one scoped recovery; the daemon finalizer confirms fresh roles."""
         self.assert_no_installation_backup(maintenance)
         if (not supervisor._uuid4(operation_id) or not isinstance(restore_id,str) or not re.fullmatch(r'[a-f0-9]{32}',restore_id) or
-            not isinstance(service_id,str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',service_id) or
+            not isinstance(service_id,str) or not re.fullmatch(r'(?:[1-9][0-9]{14,19}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})',service_id) or
             not isinstance(hub,supervisor.DrainHub) or not isinstance(maintenance,supervisor.MaintenanceSupervisor)):
             raise supervisor.SupervisorError('Invalid legacy recovery request')
         modules={name:self._load('servus_recovery_'+name.replace('-','_'),name+'.py')
@@ -956,7 +956,7 @@ def host_exchange_restored(approval_journal, operation_id):
 def legacy_recovery_status(journal_dir,operation_id,restore_id,service_id):
     """Read root-owned recovery evidence; absence is never reported as success."""
     if (not supervisor._uuid4(operation_id) or not isinstance(restore_id,str) or not re.fullmatch(r'[a-f0-9]{32}',restore_id) or
-        not isinstance(service_id,str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',service_id)):
+        not isinstance(service_id,str) or not re.fullmatch(r'(?:[1-9][0-9]{14,19}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})',service_id)):
         raise supervisor.SupervisorError('Invalid legacy recovery identity')
     directory=supervisor._trusted_directory(journal_dir,0o700)
     def read(name):
@@ -972,7 +972,7 @@ def legacy_recovery_status(journal_dir,operation_id,restore_id,service_id):
         if (not isinstance(value,dict) or set(value)!={'version','operationId','restoreId','serviceId','state','policyBinding','containerIds'} or
             type(value['version']) is not int or value['version']!=1 or not supervisor._uuid4(value['operationId']) or
             not isinstance(value['restoreId'],str) or not re.fullmatch(r'[a-f0-9]{32}',value['restoreId']) or
-            not isinstance(value['serviceId'],str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',value['serviceId']) or
+            not isinstance(value['serviceId'],str) or not re.fullmatch(r'(?:[1-9][0-9]{14,19}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})',value['serviceId']) or
             value['state'] not in states or not isinstance(value['policyBinding'],list) or len(value['policyBinding'])!=3 or
             not isinstance(value['policyBinding'][0],str) or not os.path.isabs(value['policyBinding'][0]) or
             any(not isinstance(item,str) or not re.fullmatch(r'sha256:[a-f0-9]{64}',item) for item in value['policyBinding'][1:]) or

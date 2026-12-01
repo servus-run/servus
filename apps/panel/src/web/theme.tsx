@@ -27,7 +27,14 @@ function readStoredOverride(): ColorSchemeOverride {
   }
 }
 
-function applyMetaColorScheme(override: ColorSchemeOverride) {
+function applyMetaColorScheme(override: ColorSchemeOverride, resolved: ResolvedScheme) {
+  const root = document.documentElement;
+  root.dataset.theme = resolved;
+  if (override) {
+    root.style.colorScheme = override;
+  } else {
+    root.style.removeProperty("color-scheme");
+  }
   const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
   const content = override ?? "light dark";
   if (meta) {
@@ -54,8 +61,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const resolved: ResolvedScheme = override ?? systemScheme;
 
   useEffect(() => {
-    applyMetaColorScheme(override);
-  }, [override]);
+    applyMetaColorScheme(override, resolved);
+  }, [override, resolved]);
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -76,8 +83,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const setTheme = (scheme: "system" | "light" | "dark") => {
     const next: ColorSchemeOverride = scheme === "system" ? null : scheme;
+    const nextResolved: ResolvedScheme = next ?? getSystemScheme();
     setOverride(next);
-    applyMetaColorScheme(next);
+    applyMetaColorScheme(next, nextResolved);
     try {
       if (next === null) window.localStorage.removeItem(STORAGE_KEY);
       else window.localStorage.setItem(STORAGE_KEY, next);
@@ -121,7 +129,7 @@ export function SidebarThemeToggle({ compact = false }: { compact?: boolean }) {
         className="sv-rail-btn"
         onClick={toggleTheme}
         aria-label={label}
-        title={label}
+        data-tooltip={isDark ? "Light Mode" : "Dark Mode"}
       >
         {isDark ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
       </button>

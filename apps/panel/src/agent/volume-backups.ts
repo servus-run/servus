@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { LocalDatabaseBackupStorage } from './backups.js';
 import { SecretVault } from '../shared/secrets.js';
+import { entityIdSchema } from '../shared/snowflake.js';
 import { AGENT_VOLUME_BACKUP_SCHEMA_SQL, type VolumeRestoreBinding } from '../shared/volume-backups.js';
 import type { agentConfig } from './config.js';
 import type { AgentMaintenanceGate } from './maintenance.js';
@@ -17,7 +18,7 @@ import { inspectVolumeArchive, volumeManifestsMatch, type VolumeArchiveManifest 
 import { applyRegistryService, registryAuthFromSpec } from './registry-credentials.js';
 
 const owner='self-hosted-panel',stamp=()=>new Date().toISOString();
-const identity=z.string().uuid(),target=z.string().min(2).max(255).startsWith('/').refine(value=>!/[\\\x00-\x1f]/.test(value)&&!value.split('/').includes('..'));
+const identity=entityIdSchema,target=z.string().min(2).max(255).startsWith('/').refine(value=>!/[\\\x00-\x1f]/.test(value)&&!value.split('/').includes('..'));
 const requestSchema=z.object({serviceId:identity,operationId:identity}).strict();
 interface CaptureRow {id:string;service_id:string;mount_target:string;mount_name:string;source_volume:string;phase:string;sealed_plan:string;sealed_manifest:string|null;size:number|null;sha256:string|null;error:string|null;created_at:string;updated_at:string}
 interface RestoreRow {id:string;service_id:string;backup_id:string;mount_target:string;mount_name:string;phase:string;sealed_plan:string;candidate_volume:string;previous_volume:string;error:string|null;created_at:string;updated_at:string}

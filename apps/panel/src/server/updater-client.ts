@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { TextDecoder } from 'node:util';
 import { z } from 'zod';
-import { installationBackupApprovalSchema, installationBackupId, installationBackupName, type InstallationBackupApproval } from './installation-backup-approval.js';
+import { installationBackupActorId, installationBackupApprovalSchema, installationBackupId, installationBackupName, type InstallationBackupApproval } from './installation-backup-approval.js';
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const commit = z.string().regex(/^[0-9a-f]{40}$/);
@@ -12,7 +12,7 @@ const tag = z.string().max(64).regex(/^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?
 const operationSchema = z.strictObject({ operationId: uuid, commit, digest, tag, status: z.enum(['accepted', 'verifying', 'verified', 'verification_failed', 'recovery_required']), createdAt: z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/) });
 const preparationSchema = z.strictObject({ operationId: uuid, preparationId: uuid, status: z.enum(['preparing', 'prepared', 'completed', 'recovery_required']) });
 const applySchema = z.strictObject({ operationId: uuid, status: z.enum(['requested', 'dispatching', 'awaiting_completion', 'completed', 'recovery_required']) });
-const legacyIdentitySchema = z.strictObject({ operationId: uuid, restoreId: z.string().regex(/^[a-f0-9]{32}$/), serviceId: z.string().regex(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/) });
+const legacyIdentitySchema = z.strictObject({ operationId: uuid, restoreId: z.string().regex(/^[a-f0-9]{32}$/), serviceId: z.string().regex(/^(?:[1-9][0-9]{14,19}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/) });
 const legacyRecoverySchema = legacyIdentitySchema.extend({ status: z.enum(['requested', 'dispatching', 'awaiting_completion', 'completed', 'recovery_required']) });
 const backupSchemaObservation = z.strictObject({backupFileDnsJournalVersion:z.union([z.literal(0),z.literal(1)])});
 const discoverySchema = z.discriminatedUnion('status', [
@@ -33,7 +33,7 @@ export type UpdatePreferences = z.infer<typeof preferencesSchema>;
 const maxResponseBytes = 4096;
 
 const installationBackupOperationSchema = z.strictObject({
-  operationId: installationBackupId, actorId: installationBackupId, name: installationBackupName,
+  operationId: installationBackupId, actorId: installationBackupActorId, name: installationBackupName,
   state: z.enum(['requested', 'capturing', 'verified', 'starting', 'recovering', 'completed', 'failed', 'cancelled', 'recovery_required']),
   createdAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   updatedAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),

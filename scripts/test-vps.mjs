@@ -7,7 +7,7 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 
 const usage = 'Usage: node scripts/test-vps.mjs --confirm-vps-test --url URL --credentials FILE --ingress-url URL [--phases nginx,redis,postgres,mariadb,wordpress] [--timeout-seconds 60..900] [--memory-mb 64..256]';
-const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const idPattern = /^(?:[1-9][0-9]{14,19}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 function requireId(value) { if (typeof value !== 'string' || !idPattern.test(value)) throw new Error('Unexpected resource identifier'); return value; }
 function normalizeUrl(value, ingress = false) {
   let url; try { url = new URL(value); } catch { throw new Error('Invalid URL'); }

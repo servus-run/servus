@@ -3,8 +3,9 @@ import type Docker from 'dockerode';
 import { join } from 'node:path';
 import type { VolumeRestoreBinding } from '../shared/volume-backups.js';
 import type { Service } from '../shared/types.js';
+import { ENTITY_ID_PATTERN } from '../shared/snowflake.js';
 
-const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const entityId = ENTITY_ID_PATTERN;
 
 /** A restored mount must keep selecting the committed data after a redeploy. */
 export function readVolumeBindings(dataDir:string,serviceId:string):VolumeRestoreBinding[] {
@@ -13,7 +14,7 @@ export function readVolumeBindings(dataDir:string,serviceId:string):VolumeRestor
     if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='volume_restore_bindings'").get())return [];
     const bindings=db.prepare('SELECT * FROM volume_restore_bindings WHERE service_id=?').all(serviceId) as VolumeRestoreBinding[];
     for(const binding of bindings) {
-      if(binding.service_id!==serviceId||!uuid.test(binding.operation_id)||binding.volume_name!==`panel-volume-restore-${binding.operation_id}`||
+      if(binding.service_id!==serviceId||!entityId.test(binding.operation_id)||binding.volume_name!==`panel-volume-restore-${binding.operation_id}`||
         !db.prepare("SELECT 1 FROM volume_restore_operations WHERE id=? AND service_id=? AND mount_target=? AND mount_name=? AND candidate_volume=? AND phase='completed'").get(binding.operation_id,serviceId,binding.mount_target,binding.mount_name,binding.volume_name))throw new Error('Restored application volume metadata is invalid.');
     }
     return bindings;
@@ -28,7 +29,7 @@ export function validateBoundMounts(service:Service,bindings:VolumeRestoreBindin
 }
 
 export async function verifyApplicationVolume(docker:Docker,binding:VolumeRestoreBinding):Promise<void> {
-  if(!uuid.test(binding.operation_id)||binding.volume_name!==`panel-volume-restore-${binding.operation_id}`)throw new Error('Restored application volume metadata is invalid.');
+  if(!entityId.test(binding.operation_id)||binding.volume_name!==`panel-volume-restore-${binding.operation_id}`)throw new Error('Restored application volume metadata is invalid.');
   const volume=await docker.getVolume(binding.volume_name).inspect(),labels=volume.Labels??{};
   if(volume.Name!==binding.volume_name||volume.Driver!=='local'||labels['panel.owner']!=='self-hosted-panel'||labels['panel.service']!==binding.service_id||labels['panel.volume.restore.operation']!==binding.operation_id||labels['panel.volume.restore.purpose']!=='candidate')throw new Error('Restored application volume ownership cannot be verified.');
 }

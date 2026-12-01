@@ -1,4 +1,5 @@
 FROM docker:29-cli AS docker-cli
+FROM aquasec/trivy:0.76.2 AS trivy
 
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
@@ -20,6 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git openssh-cli
 COPY --from=docker-cli /usr/local/bin/docker /usr/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+COPY --from=trivy /usr/local/bin/trivy /usr/bin/trivy
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/apps/panel/dist ./dist
 COPY deployment/lifecycle-gate.sh /app/lifecycle-gate.sh

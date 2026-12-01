@@ -10,7 +10,7 @@ export type RestoreSwitchIntent = { id:string; service_id:string; service_versio
 export type RetainedRestoreVolume = {operation_id:string;service_id:string;volume_name:string;reason:'rollback_candidate'|'pre_restore_source';created_at:string};
 export type RestoreVolumeBinding = {service_id:string;operation_id:string;volume_name:string;kind:RestoreDatabaseKind;created_at:string};
 const idPattern = /^[a-f0-9]{32}$/;
-const servicePattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const servicePattern = /^(?:[1-9][0-9]{14,19}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 const transitions: Record<RestorePhase, readonly RestorePhase[]> = {
   uploading: ['cancelled', 'needs_review'],

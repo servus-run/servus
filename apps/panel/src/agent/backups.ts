@@ -3,10 +3,11 @@ import { closeSync, constants, createReadStream, createWriteStream, fstatSync, f
 import { join } from 'node:path';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { ENTITY_ID_PATTERN } from '../shared/snowflake.js';
 
 const maximumBytes = 2 * 1024 * 1024 * 1024;
 const reserveBytes = 512 * 1024 * 1024;
-const identity = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const identity = ENTITY_ID_PATTERN;
 export type BackupExtension = 'dump' | 'sql' | 'rdb' | 'archive';
 export type BackupArtifactExtension = BackupExtension | 'tar';
 

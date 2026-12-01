@@ -6,6 +6,7 @@ import { agentDatabaseExport, AgentRequestError, type AgentRequestOptions } from
 import { LocalDatabaseBackupStorage, type BackupExtension } from '../agent/backups.js';
 import { backupCronMatches, describeBackupCron, parseBackupCron, expiredDatabaseBackups, type DatabaseBackup, type DatabaseBackupSettings } from '../shared/backups.js';
 import type { Service, SessionResponse, User } from '../shared/types.js';
+import { entityIdSchema, snowflakeId } from '../shared/snowflake.js';
 import { AppError } from './errors.js';
 import type { MaintenanceGate } from './maintenance.js';
 import type { Store } from './store.js';
@@ -85,7 +86,7 @@ export class DatabaseBackups {
         return toBackup(existing);
       }
       if(this.options.store.db.prepare("SELECT 1 FROM database_backups WHERE service_id=? AND status IN ('queued','running')").get(service.id)) throw new AppError('BACKUP_BUSY','A database backup is already queued or running.',409);
-      const id=randomUUID(),now=this.now().toISOString(),name=value.name ?? `Backup ${now}`,reference=this.settingsRow(service.id)?.destination_ref??null;
+      const id=snowflakeId(),now=this.now().toISOString(),name=value.name ?? `Backup ${now}`,reference=this.settingsRow(service.id)?.destination_ref??null;
       const destination=reference?loadBackupDestination(this.options.store,service.id,reference):null;
       const extension={postgres:'dump',mariadb:'sql',mysql:'sql',redis:'rdb',mongodb:'archive'}[service.kind as 'postgres'|'mariadb'|'mysql'|'redis'|'mongodb'];
       const objectKey=destination?`${destinationPrefix(destination)?`${destinationPrefix(destination)}/`:''}servus/${service.id}/${id}.${extension}`:null;
@@ -224,7 +225,7 @@ export class DatabaseBackups {
     return complete;
   }
   async read(serviceId:string,id:string,signal?:AbortSignal) {
-    const row=z.string().uuid().safeParse(id).success?this.row(id):undefined;
+    const row=entityIdSchema.safeParse(id).success?this.row(id):undefined;
     if(!row||row.service_id!==serviceId||row.status!=='succeeded'||!row.extension||!row.size)throw new AppError('BACKUP_NOT_FOUND','Database backup not found.',404);
     let stream:Readable|undefined,decrypted:Readable|undefined;
     try {
@@ -245,7 +246,7 @@ export class DatabaseBackups {
     catch {decrypted?.destroy();stream?.destroy();throw new AppError('BACKUP_UNAVAILABLE','The backup file is unavailable or changed. Restore from another verified copy.',409);}
   }
   async remove(serviceId:string,id:string,actor:User) {
-    const row=z.string().uuid().safeParse(id).success?this.row(id):undefined;
+    const row=entityIdSchema.safeParse(id).success?this.row(id):undefined;
     if(!row||row.service_id!==serviceId)throw new AppError('BACKUP_NOT_FOUND','Database backup not found.',404);
     if(['queued','running'].includes(row.status))throw new AppError('BACKUP_BUSY','An active backup cannot be deleted.',409);
     await this.discardCompleted(row);

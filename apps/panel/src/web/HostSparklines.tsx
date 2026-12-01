@@ -1,11 +1,16 @@
-import { useEffect, useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Cpu, HardDrive, MemoryStick, Server } from "lucide-react";
 import type { HostMetrics } from "../shared/types.js";
 import { api } from "./api.js";
 
-function formatGiB(bytes: number): string {
-  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+function formatGiBValue(bytes: number): string {
+  const gb = bytes / 1024 ** 3;
+  if (gb >= 100) return `${Math.round(gb)}`;
+  return gb.toFixed(1).replace(/\.0$/, "");
+}
+
+function formatGiBPair(usedBytes: number, totalBytes: number): string {
+  return `${formatGiBValue(usedBytes)} / ${formatGiBValue(totalBytes)} GB`;
 }
 
 function formatUptime(seconds: number): string {
@@ -17,58 +22,12 @@ function formatUptime(seconds: number): string {
   return `${minutes}m`;
 }
 
-interface TelemetrySample {
-  cpuPct: number;
-  memPct: number;
-  diskPct: number;
-  loadPct: number;
-}
+type Severity = "ok" | "warn" | "crit";
 
-function Sparkline({
-  values,
-  color,
-  max = 100,
-}: {
-  values: number[];
-  color: string;
-  max?: number;
-}) {
-  const gradId = useId().replaceAll(":", "");
-  const series = values.length >= 2 ? values : [values[0] ?? 0, values[0] ?? 0];
-  const width = 200;
-  const height = 44;
-  const ceiling = Math.max(max, ...series, 10);
-  const step = width / Math.max(1, series.length - 1);
-
-  const points = series.map((val, idx) => {
-    const x = idx * step;
-    const clamped = Math.max(0, Math.min(ceiling, val));
-    const y = height - 4 - (clamped / ceiling) * (height - 10);
-    return { x, y };
-  });
-
-  const linePath = points
-    .map((pt, idx) => `${idx === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`)
-    .join(" ");
-  const areaPath = `${linePath} L${width},${height} L0,${height} Z`;
-
-  return (
-    <svg
-      className="sv-sparkline-svg"
-      viewBox={`0 0 ${width} ${height}`}
-      preserveAspectRatio="none"
-      aria-hidden="true"
-    >
-      <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={color} stopOpacity="0.22" />
-          <stop offset="100%" stopColor={color} stopOpacity="0.0" />
-        </linearGradient>
-      </defs>
-      <path d={areaPath} fill={`url(#${gradId})`} />
-      <path d={linePath} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
+function getSeverity(pct: number, warnAt: number, critAt: number): Severity {
+  if (pct >= critAt) return "crit";
+  if (pct >= warnAt) return "warn";
+  return "ok";
 }
 
 export function HostSparklines() {
@@ -79,22 +38,7 @@ export function HostSparklines() {
     retry: false,
   });
 
-  const [history, setHistory] = useState<TelemetrySample[]>([]);
   const data = query.data;
-
-  useEffect(() => {
-    if (!data || typeof data.memoryTotalBytes !== "number" || typeof data.diskTotalBytes !== "number") return;
-    const cpuCount = Math.max(1, data.cpuCount || 1);
-    const cpuPct = Math.min(100, Math.round((data.loadAverage1m / cpuCount) * 100));
-    const memPct = data.memoryTotalBytes > 0 ? Math.round((data.memoryUsedBytes / data.memoryTotalBytes) * 100) : 0;
-    const diskPct = data.diskTotalBytes > 0 ? Math.round((data.diskUsedBytes / data.diskTotalBytes) * 100) : 0;
-    const loadPct = Math.min(100, Math.round((data.loadAverage5m / cpuCount) * 100));
-    setHistory((prev) => {
-      const seed = prev.length === 0 ? Array.from({ length: 8 }, () => ({ cpuPct, memPct, diskPct, loadPct })) : prev;
-      return [...seed.slice(-23), { cpuPct, memPct, diskPct, loadPct }];
-    });
-  }, [data]);
-
   if (!data || typeof data.memoryTotalBytes !== "number" || typeof data.diskTotalBytes !== "number") {
     return null;
   }
@@ -104,62 +48,101 @@ export function HostSparklines() {
   const memPct = data.memoryTotalBytes > 0 ? Math.round((data.memoryUsedBytes / data.memoryTotalBytes) * 100) : 0;
   const diskPct = data.diskTotalBytes > 0 ? Math.round((data.diskUsedBytes / data.diskTotalBytes) * 100) : 0;
 
+  const cpuLevel = getSeverity(cpuPct, 75, 90);
+  const memLevel = getSeverity(memPct, 80, 92);
+  const diskLevel = getSeverity(diskPct, 80, 90);
+  const highLoad = data.loadAverage1m >= cpuCount;
+
   return (
     <section className="sv-telemetry-strip" aria-label="Server telemetry">
-      <div className="sv-telemetry-card">
-        <div className="sv-telemetry-head">
-          <span className="sv-telemetry-label">
-            <Cpu size={14} aria-hidden="true" />
-            CPU
-          </span>
-          <strong className="sv-telemetry-value">{cpuPct}%</strong>
+      <div className="sv-telemetry-grid">
+        <div className="sv-telemetry-card">
+          <div className="sv-telemetry-head">
+            <span className="sv-telemetry-label">
+              <Cpu size={13} aria-hidden="true" />
+              CPU
+            </span>
+            <strong className={`sv-telemetry-value is-${cpuLevel}`}>{cpuPct}%</strong>
+          </div>
+          <div className="sv-telemetry-foot">
+            <div
+              className="sv-telemetry-bar"
+              role="progressbar"
+              aria-label="CPU usage"
+              aria-valuenow={cpuPct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <span className={`sv-telemetry-fill is-${cpuLevel}`} style={{ width: `${Math.max(cpuPct, 2)}%` }} />
+            </div>
+            <span className="sv-telemetry-sub">
+              {cpuCount} {cpuCount === 1 ? "core" : "cores"}
+            </span>
+          </div>
         </div>
-        <div className="sv-telemetry-sub">
-          {data.loadAverage1m.toFixed(2)} load · {cpuCount} {cpuCount === 1 ? "core" : "cores"}
-        </div>
-        <Sparkline values={history.map((s) => s.cpuPct)} color="#f59e0b" />
-      </div>
 
-      <div className="sv-telemetry-card">
-        <div className="sv-telemetry-head">
-          <span className="sv-telemetry-label">
-            <MemoryStick size={14} aria-hidden="true" />
-            Memory
-          </span>
-          <strong className="sv-telemetry-value">{memPct}%</strong>
+        <div className="sv-telemetry-card">
+          <div className="sv-telemetry-head">
+            <span className="sv-telemetry-label">
+              <MemoryStick size={13} aria-hidden="true" />
+              Memory
+            </span>
+            <strong className={`sv-telemetry-value is-${memLevel}`}>{memPct}%</strong>
+          </div>
+          <div className="sv-telemetry-foot">
+            <div
+              className="sv-telemetry-bar"
+              role="progressbar"
+              aria-label="Memory usage"
+              aria-valuenow={memPct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <span className={`sv-telemetry-fill is-${memLevel}`} style={{ width: `${Math.max(memPct, 2)}%` }} />
+            </div>
+            <span className="sv-telemetry-sub">{formatGiBPair(data.memoryUsedBytes, data.memoryTotalBytes)}</span>
+          </div>
         </div>
-        <div className="sv-telemetry-sub">
-          {formatGiB(data.memoryUsedBytes)} / {formatGiB(data.memoryTotalBytes)}
-        </div>
-        <Sparkline values={history.map((s) => s.memPct)} color="#3b82f6" />
-      </div>
 
-      <div className="sv-telemetry-card">
-        <div className="sv-telemetry-head">
-          <span className="sv-telemetry-label">
-            <HardDrive size={14} aria-hidden="true" />
-            Disk
-          </span>
-          <strong className="sv-telemetry-value">{diskPct}%</strong>
+        <div className="sv-telemetry-card">
+          <div className="sv-telemetry-head">
+            <span className="sv-telemetry-label">
+              <HardDrive size={13} aria-hidden="true" />
+              Disk
+            </span>
+            <strong className={`sv-telemetry-value is-${diskLevel}`}>{diskPct}%</strong>
+          </div>
+          <div className="sv-telemetry-foot">
+            <div
+              className="sv-telemetry-bar"
+              role="progressbar"
+              aria-label="Disk usage"
+              aria-valuenow={diskPct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <span className={`sv-telemetry-fill is-${diskLevel}`} style={{ width: `${Math.max(diskPct, 2)}%` }} />
+            </div>
+            <span className="sv-telemetry-sub">{formatGiBPair(data.diskUsedBytes, data.diskTotalBytes)}</span>
+          </div>
         </div>
-        <div className="sv-telemetry-sub">
-          {formatGiB(data.diskUsedBytes)} / {formatGiB(data.diskTotalBytes)}
-        </div>
-        <Sparkline values={history.map((s) => s.diskPct)} color="#10b981" />
-      </div>
 
-      <div className="sv-telemetry-card">
-        <div className="sv-telemetry-head">
-          <span className="sv-telemetry-label">
-            <Server size={14} aria-hidden="true" />
-            Uptime
-          </span>
-          <strong className="sv-telemetry-value">{formatUptime(data.uptimeSeconds)}</strong>
+        <div className="sv-telemetry-card">
+          <div className="sv-telemetry-head">
+            <span className="sv-telemetry-label">
+              <Server size={13} aria-hidden="true" />
+              Uptime
+            </span>
+            <strong className="sv-telemetry-value">{formatUptime(data.uptimeSeconds)}</strong>
+          </div>
+          <div className="sv-telemetry-foot">
+            <span className={`sv-telemetry-status ${highLoad ? "is-warn" : "is-ok"}`}>
+              <span className="sv-telemetry-dot" aria-hidden="true" />
+              {highLoad ? "High load" : "Online"}
+            </span>
+            <span className="sv-telemetry-sub sv-telemetry-sub-right">load {data.loadAverage1m.toFixed(2)}</span>
+          </div>
         </div>
-        <div className="sv-telemetry-sub">
-          Load 5m {data.loadAverage5m.toFixed(2)} · 15m {data.loadAverage15m.toFixed(2)}
-        </div>
-        <Sparkline values={history.map((s) => s.loadPct)} color="#06b6d4" />
       </div>
     </section>
   );

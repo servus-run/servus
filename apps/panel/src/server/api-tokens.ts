@@ -1,6 +1,7 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { entityIdSchema, snowflakeId } from '../shared/snowflake.js';
 import type { User } from '../shared/types.js';
 import type { Store } from './store.js';
 import { AppError } from './errors.js';
@@ -65,9 +66,9 @@ export class ApiTokens {
     });
     app.post('/api/v1/auth/api-tokens',{config:{rateLimit:{max:10,timeWindow:'1 minute'}}},async(req,reply)=>{
       const {user}=session(req,true);
-      const input=z.object({projectId:z.string().uuid(),name:z.string().trim().min(1).max(80),scope:z.enum(['read','deploy']).default('read'),expiresInDays:z.number().int().min(1).max(365).default(30)}).strict().parse(req.body);
+      const input=z.object({projectId:entityIdSchema,name:z.string().trim().min(1).max(80),scope:z.enum(['read','deploy']).default('read'),expiresInDays:z.number().int().min(1).max(365).default(30)}).strict().parse(req.body);
       if(!this.store.canAccess(user,input.projectId,input.scope==='deploy'))throw new AppError('NOT_FOUND','Project not found',404);
-      const token=`srv_${randomBytes(32).toString('hex')}`,id=randomUUID(),createdAt=new Date().toISOString(),expiresAt=new Date(Date.now()+input.expiresInDays*86_400_000).toISOString();
+      const token=`srv_${randomBytes(32).toString('hex')}`,id=snowflakeId(),createdAt=new Date().toISOString(),expiresAt=new Date(Date.now()+input.expiresInDays*86_400_000).toISOString();
       this.store.db.transaction(()=>{
         const active=this.store.db.prepare('SELECT count(*) AS n FROM api_tokens WHERE user_id=? AND revoked_at IS NULL AND expires_at>?').get(user.id,createdAt) as {n:number};
         if(active.n>=50)throw new AppError('TOKEN_LIMIT','Revoke an existing token before creating another',409);
@@ -77,7 +78,7 @@ export class ApiTokens {
       return reply.code(201).send({id,token,projectId:input.projectId,name:input.name,scope:input.scope,createdAt,expiresAt});
     });
     app.delete<{Params:{id:string}}>('/api/v1/auth/api-tokens/:id',async req=>{
-      const {user}=session(req,true),id=z.string().uuid().parse(req.params.id);
+      const {user}=session(req,true),id=entityIdSchema.parse(req.params.id);
       const result=this.store.db.prepare('UPDATE api_tokens SET revoked_at=COALESCE(revoked_at,?) WHERE id=? AND user_id=?').run(new Date().toISOString(),id,user.id);
       if(!result.changes)throw new AppError('NOT_FOUND','Token not found',404);
       this.store.recordAudit(user.id,'api-token.revoke',id);return {success:true};

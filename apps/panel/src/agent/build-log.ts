@@ -1,12 +1,12 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { SecretVault } from '../shared/secrets.js';
+import { isEntityId } from '../shared/snowflake.js';
 
-const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const maxBytes=256*1024;
 /** Read a bounded tail of the specific build log; never mix another operation's output. */
 export function readBuildLog(dataDir:string,serviceId:string,operationId:string,vault:SecretVault):{available:boolean;text:string;truncated:boolean} {
-  if(!uuid.test(serviceId)||!uuid.test(operationId))throw new Error('Invalid build log identity.');
+  if(!isEntityId(serviceId)||!isEntityId(operationId))throw new Error('Invalid build log identity.');
   const base=join(dataDir,'build-logs'),dir=join(base,serviceId),file=join(dir,`${operationId}.log`);
   let fd:number|undefined;
   try {

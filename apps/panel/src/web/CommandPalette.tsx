@@ -7,12 +7,12 @@ import {
   Box,
   Database,
   Folder,
-  Globe2,
   Home,
   Moon,
   Plus,
   Search,
   Settings,
+  ShieldCheck,
   Sun,
   Zap,
 } from "lucide-react";
@@ -25,7 +25,7 @@ interface PaletteItem {
   group: "Pages" | "Projects" | "Services" | "Actions";
   label: string;
   hint?: string;
-  icon: "home" | "actions" | "monitor" | "domains" | "settings" | "project" | "app" | "db" | "redis" | "theme" | "plus";
+  icon: "home" | "actions" | "monitor" | "security" | "settings" | "project" | "app" | "db" | "redis" | "theme" | "plus";
   run: () => void;
 }
 
@@ -99,7 +99,7 @@ export function CommandPalette({
       { id: "page-dashboard", group: "Pages", label: "Dashboard", hint: "Overview of projects & server telemetry", icon: "home", run: () => void navigate({ to: "/" }) },
       { id: "page-actions", group: "Pages", label: "Actions", hint: "Recent deployments and operations", icon: "actions", run: () => void navigate({ to: "/activity" }) },
       { id: "page-monitor", group: "Pages", label: "Monitor", hint: "Server telemetry, Docker events & storage", icon: "monitor", run: () => void navigate({ to: "/monitor" }) },
-      { id: "page-domains", group: "Pages", label: "Domains", hint: "All configured routes across projects", icon: "domains", run: () => void navigate({ to: "/domains" }) },
+      { id: "page-security", group: "Pages", label: "Security", hint: "Container CVE audits & fleet posture", icon: "security", run: () => void navigate({ to: "/security" }) },
       { id: "page-settings", group: "Pages", label: "Settings", hint: "Instance, backups, security & branding", icon: "settings", run: () => void navigate({ to: "/settings" }) },
     ];
 
@@ -170,7 +170,7 @@ export function CommandPalette({
       case "home": return <Home size={15} aria-hidden="true" />;
       case "actions": return <Activity size={15} aria-hidden="true" />;
       case "monitor": return <BarChart3 size={15} aria-hidden="true" />;
-      case "domains": return <Globe2 size={15} aria-hidden="true" />;
+      case "security": return <ShieldCheck size={15} aria-hidden="true" />;
       case "settings": return <Settings size={15} aria-hidden="true" />;
       case "project": return <Folder size={15} aria-hidden="true" />;
       case "db": return <Database size={15} aria-hidden="true" />;

@@ -2,7 +2,12 @@ export type ServiceState = 'pending' | 'running' | 'stopped' | 'deploying' | 'fa
 export type ActionType = 'deploy' | 'start' | 'stop' | 'restart' | 'destroy';
 export type ActionStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
-export interface User { id: string; email: string; role: 'admin' | 'member'; createdAt: string }
+export type LayoutViewMode = 'grid' | 'list';
+export interface UserPreferences {
+  dashboardView?: LayoutViewMode;
+  projectServicesView?: LayoutViewMode;
+}
+export interface User { id: string; email: string; role: 'admin' | 'member'; createdAt: string; preferences?: UserPreferences }
 export interface SessionResponse { user: User; csrfToken: string }
 export interface Project { id: string; name: string; description: string; createdAt: string; serviceCount: number; canWrite?: boolean }
 export type ServiceKind = 'app' | 'postgres' | 'redis' | 'mariadb' | 'mysql' | 'mongodb';
@@ -62,6 +67,22 @@ export interface Service extends ServiceConfiguration {
 export interface Action {
   id: string; projectId: string; serviceId: string; type: ActionType; status: ActionStatus;
   phase: string; error: string | null; createdAt: string; updatedAt: string; finishedAt: string | null;
+  serviceName?: string; serviceImage?: string; serviceKind?: ServiceKind; serviceDeleted?: boolean;
+  projectName?: string;
+}
+export interface ActionPageCounts {
+  all: number;
+  active: number;
+  failed: number;
+  succeeded: number;
+  cancelled: number;
+}
+export interface ActionPageResponse {
+  items: Action[];
+  nextCursor: string | null;
+  total: number;
+  counts: ActionPageCounts;
+  projects: Array<{ id: string; name: string }>;
 }
 export interface ActionEvent {
   id: string; actionId: string; sequence: number; level: 'info' | 'warn' | 'error'; message: string; createdAt: string;
@@ -78,6 +99,23 @@ export interface ContainerInfo { id: string; name: string; state: string }
 export interface ServiceMetrics { cpuPercent: number; memoryBytes: number; memoryLimitBytes: number; networkRxBytes: number; networkTxBytes: number; containers: number; sampledAt?: string; generation?: string | null }
 export type { HostMetrics, MetricsWindow, ServiceMetricPoint, ServiceMetricsHistory } from './metrics.js';
 export type { ArchivedLogEntry, LogLevel, LogWindow, ServiceLogHistory } from './logs.js';
+export type {
+  AgentSecurityDbRefreshResult,
+  AgentSecurityScanFinding,
+  AgentSecurityScanResult,
+  SecurityActiveScan,
+  SecurityFailedScan,
+  SecurityFinding,
+  SecurityFindingsPageResponse,
+  SecurityOverviewFilter,
+  SecurityOverviewItem,
+  SecurityOverviewResponse,
+  SecurityScanStatus,
+  SecurityScanSummary,
+  SecuritySettings,
+  ServiceSecurityResponse,
+  VulnerabilitySeverity,
+} from './security.js';
 export interface ServiceLogs { lines: string[] }
 export interface ConnectionInfo {
   host: string; port: number; database: string; user: string; password?: string;

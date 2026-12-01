@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { createConnection, isIP } from 'node:net';
@@ -11,6 +11,7 @@ import { agentRequest as defaultAgentRequest, type AgentRequestOptions } from '.
 import type { AlertChannelSummary, AlertChannelType, AlertDelivery, AlertMetric, AlertRule } from '../shared/alerts.js';
 import type { HostMetrics } from '../shared/metrics.js';
 import { isPrivateAddress } from '../shared/network-address.js';
+import { entityIdSchema, snowflakeId } from '../shared/snowflake.js';
 import type { User } from '../shared/types.js';
 import { AppError } from './errors.js';
 import type { MaintenanceGate } from './maintenance.js';
@@ -110,11 +111,11 @@ const ruleCreateSchema = z.object({
   name: z.string().trim().min(1).max(100).refine(noHeaderBreaks),
   enabled: z.boolean().default(true),
   metric: z.enum(['service_cpu_percent', 'service_memory_percent', 'service_down', 'host_disk_percent', 'host_memory_percent']),
-  serviceId: z.string().uuid().nullable().default(null),
+  serviceId: entityIdSchema.nullable().default(null),
   threshold: z.number().finite().min(0).max(10000),
   cooldownMinutes: z.number().int().min(1).max(1440).default(15),
   maxPerHour: z.number().int().min(1).max(60).default(4),
-  channelIds: z.array(z.string().uuid()).min(1).max(10),
+  channelIds: z.array(entityIdSchema).min(1).max(10),
 }).strict();
 
 const rulePatchSchema = z.object({
@@ -123,7 +124,7 @@ const rulePatchSchema = z.object({
   threshold: z.number().finite().min(0).max(10000).optional(),
   cooldownMinutes: z.number().int().min(1).max(1440).optional(),
   maxPerHour: z.number().int().min(1).max(60).optional(),
-  channelIds: z.array(z.string().uuid()).min(1).max(10).optional(),
+  channelIds: z.array(entityIdSchema).min(1).max(10).optional(),
 }).strict();
 
 interface ChannelRow {
@@ -355,7 +356,7 @@ export class AlertsManager {
     else if (input.type === 'discord' || input.type === 'slack') await assertSafeOutboundUrl(input.webhookUrl);
     else if (input.type === 'smtp') await assertSafeOutboundHost(input.host);
     const { targetSummary, hasSecret } = summarizeTarget(input);
-    const id = randomUUID();
+    const id = snowflakeId();
     const ts = this.now().toISOString();
     const sealed = this.options.store.vault.seal(JSON.stringify(input));
     this.db.prepare(
@@ -366,7 +367,7 @@ export class AlertsManager {
   }
 
   deleteChannel(id: string, actorId: string) {
-    z.string().uuid().parse(id);
+    entityIdSchema.parse(id);
     const changed = this.db.prepare('DELETE FROM alert_channels WHERE id = ?').run(id).changes;
     if (!changed) throw new AppError('NOT_FOUND', 'Notification channel not found', 404);
     // Remove deleted channel from any referencing rules
@@ -392,7 +393,7 @@ export class AlertsManager {
         throw new AppError('NOT_FOUND', 'Notification channel not found.', 404);
       }
     }
-    const id = randomUUID(), ts = this.now().toISOString();
+    const id = snowflakeId(), ts = this.now().toISOString();
     this.db.prepare(
       'INSERT INTO alert_rules (id, name, enabled, metric, service_id, threshold, cooldown_minutes, max_per_hour, channel_ids_json, last_triggered_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)',
     ).run(id, input.name, input.enabled ? 1 : 0, input.metric, input.serviceId, input.threshold, input.cooldownMinutes, input.maxPerHour, JSON.stringify([...new Set(input.channelIds)]), ts, ts);
@@ -401,7 +402,7 @@ export class AlertsManager {
   }
 
   updateRule(id: string, raw: unknown, actorId: string): AlertRule {
-    z.string().uuid().parse(id);
+    entityIdSchema.parse(id);
     const existing = this.db.prepare('SELECT * FROM alert_rules WHERE id = ?').get(id) as RuleRow | undefined;
     if (!existing) throw new AppError('NOT_FOUND', 'Alert rule not found', 404);
     const patch = rulePatchSchema.parse(raw);
@@ -430,7 +431,7 @@ export class AlertsManager {
   }
 
   deleteRule(id: string, actorId: string) {
-    z.string().uuid().parse(id);
+    entityIdSchema.parse(id);
     const changed = this.db.prepare('DELETE FROM alert_rules WHERE id = ?').run(id).changes;
     if (!changed) throw new AppError('NOT_FOUND', 'Alert rule not found', 404);
     this.options.store.recordAudit(actorId, 'alert.rule.delete', id);
@@ -487,7 +488,7 @@ export class AlertsManager {
 
   private async dispatch(channel: ChannelRow, info: { ruleId: string | null; ruleName: string; metric: AlertMetric | 'test'; severity: 'info' | 'warning' | 'critical'; message: string }): Promise<AlertDelivery> {
     const config = channelInputSchema.parse(JSON.parse(this.options.store.vault.open(channel.config_sealed)));
-    const deliveryId = randomUUID();
+    const deliveryId = snowflakeId();
     const ts = this.now().toISOString();
     let attempts = 0;
     let lastError: string | null = null;
@@ -514,7 +515,7 @@ export class AlertsManager {
   }
 
   async testChannel(id: string, actorId: string): Promise<AlertDelivery> {
-    z.string().uuid().parse(id);
+    entityIdSchema.parse(id);
     const channel = this.db.prepare('SELECT * FROM alert_channels WHERE id = ?').get(id) as ChannelRow | undefined;
     if (!channel) throw new AppError('NOT_FOUND', 'Notification channel not found', 404);
     this.options.store.recordAudit(actorId, 'alert.channel.test', id);
@@ -609,7 +610,7 @@ export class AlertsManager {
             const firstChannelId = channelIds[0] ?? 'rate-limited';
             this.db.prepare(
               "INSERT INTO alert_deliveries (id, rule_id, rule_name, channel_id, channel_name, metric, severity, message, status, attempts, error, created_at) VALUES (?, ?, ?, ?, 'rate-limit', ?, ?, ?, 'suppressed', 0, 'Hourly alert rate limit reached', ?)",
-            ).run(randomUUID(), rule.id, rule.name, firstChannelId, rule.metric, severity, message, now.toISOString());
+            ).run(snowflakeId(), rule.id, rule.name, firstChannelId, rule.metric, severity, message, now.toISOString());
             this.db.prepare('UPDATE alert_rules SET last_triggered_at = ? WHERE id = ?').run(now.toISOString(), rule.id);
             continue;
           }

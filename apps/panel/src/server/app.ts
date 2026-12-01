@@ -48,6 +48,8 @@ import { registerTwoFactor } from './two-factor.js';
 import { registerCompose } from './compose.js';
 import { registerDeployWebhooks } from './deploy-webhooks.js';
 import { registerTemplates } from './templates.js';
+import { registerSecurity } from './security.js';
+import type { SecurityStore } from './security-store.js';
 import { startLegacyRecovery, legacyRecoveryStatus, UpdaterClientError } from './updater-client.js';
 
 const prefix = '/api/v1';
@@ -66,7 +68,7 @@ const restoreStatusSchema = z.object({
 }).strict().refine(value=>!value.recoveryReason||(value.recoveryReason==='legacy_upload_unverified'?value.phase==='uploading':value.phase==='importing'));
 
 export interface AppOptions {
-  dataDir: string; webDir?: string; store?: Store; logger?: boolean;
+  dataDir: string; webDir?: string; store?: Store; securityStore?: SecurityStore; logger?: boolean;
   runtimeStatus?: () => Promise<RuntimeStatus>; allowedOrigins?: string[]; secureCookies?: boolean;
   agentRequest?:typeof defaultAgentRequest; agentConnection?:{socketPath:string;token:string};
   databaseExport?:typeof agentDatabaseExport;
@@ -193,7 +195,7 @@ export async function createApp(options: AppOptions) {
     const host=store.vault.hostConnection()?.hostname;
     const managedHost=Boolean(host && request?.headers.host?.toLowerCase().split(':',1)[0]===host);
     reply.setCookie(cookieName,created.token,{path:'/',httpOnly:true,sameSite:'strict',secure:central || managedHost || (options.secureCookies ?? false),maxAge:central ? 900 : 30*86_400});
-    return {user,csrfToken:created.csrfToken};
+    return {user:{...user,preferences:store.getUserPreferences(user.id)},csrfToken:created.csrfToken};
   }
 
   const twoFactor=registerTwoFactor(app,{store,session});
@@ -216,6 +218,15 @@ export async function createApp(options: AppOptions) {
     return setSession(reply,{id:user.id,email:user.email,role:user.role,createdAt:user.createdAt},false,user.passwordHash,req);
   });
   app.get(`${prefix}/auth/session`, async req => session(req));
+  app.patch(`${prefix}/auth/preferences`, async req => {
+    const { user } = session(req, true);
+    const input = z.object({
+      dashboardView: z.enum(['grid', 'list']).optional(),
+      projectServicesView: z.enum(['grid', 'list']).optional(),
+    }).strict().parse(req.body ?? {});
+    const preferences = store.updateUserPreferences(user.id, input);
+    return { preferences };
+  });
   app.post(`${prefix}/auth/logout`, async (req,reply) => { session(req,true);store.deleteSession(req.cookies[cookieName]!);reply.clearCookie(cookieName,{path:'/'});return {success:true}; });
   app.get(`${prefix}/auth/password`,async req=>{
     const {user}=session(req);
@@ -252,6 +263,7 @@ export async function createApp(options: AppOptions) {
   registerInstallationBackups(app,{administrator,socketPath:options.updaterSocketPath,applyEnabled:options.updaterApplyEnabled,approvalSecretPath:options.installationBackupApprovalSecretPath});
   registerAlerts(app,{store,administrator,metricsHistory,agentRequest:runtimeRequest,agentConnection:options.agentConnection,maintenance,startEvaluator:options.alertsEvaluator?.start,intervalMs:options.alertsEvaluator?.intervalMs,now:options.alertsEvaluator?.now,fetch:options.alertsEvaluator?.fetch});
   registerWorkspaceExtras(app,{store,session,projectAccess,administrator,agentRequest:runtimeRequest,agentConnection:options.agentConnection});
+  registerSecurity(app,{store,securityStore:options.securityStore,session,administrator,serviceAccess,prefix});
   registerSourceUploads(app,{dataDir:options.dataDir,store,session,projectAccess});
   registerRemoteMcp(app,apiTokens);
   registerHostAdmin(app,{store,administrator,allowedOrigins,agentConnection:options.agentConnection,runtimeRequest,maintenance,onUpgrade:req=>{upgrades.add(req);requestReleases.get(req)?.();}});
@@ -485,8 +497,27 @@ export async function createApp(options: AppOptions) {
   });
   app.get<{Params:{id:string}}>(`${prefix}/services/:id/configuration-changes`, async req => {const {service}=serviceAccess(req,req.params.id);return store.configurationChanges(service.id);});
   app.get<{Params:{id:string}}>(`${prefix}/services/:id/actions`, async req => {const {service}=serviceAccess(req,req.params.id,false,true);return store.listActions(undefined,service.id);});
-  app.get<{Querystring:{projectId?:string}}>(`${prefix}/actions`, async req => {
-    const {user}=session(req);if(req.query.projectId&&!store.canReadAudit(user,req.query.projectId))throw new AppError('NOT_FOUND','Project not found',404);
+  app.get<{Querystring:{projectId?:string;paginated?:string;limit?:string;cursor?:string;status?:string;type?:string;q?:string}}>(`${prefix}/actions`, async req => {
+    const {user}=session(req);
+    if(req.query.projectId&&!store.canReadAudit(user,req.query.projectId))throw new AppError('NOT_FOUND','Project not found',404);
+    if(req.query.paginated==='1'||req.query.paginated==='true') {
+      const parsed = z.object({
+        projectId: z.string().min(1).optional(),
+        limit: z.coerce.number().int().min(10).max(100).optional(),
+        cursor: z.string().min(1).max(128).optional(),
+        status: z.enum(['active','failed','succeeded','cancelled']).optional(),
+        type: z.enum(['deploy','start','stop','restart','destroy']).optional(),
+        q: z.string().max(200).optional(),
+      }).parse({
+        projectId: req.query.projectId || undefined,
+        limit: req.query.limit || undefined,
+        cursor: req.query.cursor || undefined,
+        status: req.query.status || undefined,
+        type: req.query.type || undefined,
+        q: req.query.q || undefined,
+      });
+      return store.listActionsPage({ user, ...parsed });
+    }
     return store.listActions(req.query.projectId).filter(action=>store.canReadAudit(user,action.projectId));
   });
   app.get<{Params:{id:string}}>(`${prefix}/actions/:id/build-log`,async req=>{

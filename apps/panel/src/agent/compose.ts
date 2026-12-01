@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, w
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { SecretVault } from '../shared/secrets.js';
+import { entityIdSchema } from '../shared/snowflake.js';
 import { composeConfigSchema, type ComposeApplyRequest, type ComposeApplyResult } from '../shared/compose.js';
 import { parseComposeDefinition, compileComposeDefinition, type ComposeDefinition, type ComposeCertificateRetryHint } from './compose-configuration.js';
 import { resolveRepository } from './build.js';
@@ -17,7 +18,7 @@ import { assertComposeHttpsIngress, configuredComposeHttps, composeCertificateSt
 import { composeMetrics } from './observability.js';
 
 export const AGENT_COMPOSE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS compose_operations(id TEXT PRIMARY KEY,workload_id TEXT NOT NULL,project_id TEXT NOT NULL,type TEXT NOT NULL,request_hash TEXT NOT NULL,state TEXT NOT NULL,process_group INTEGER,snapshot TEXT NOT NULL,response TEXT,error TEXT,updated_at TEXT NOT NULL); CREATE UNIQUE INDEX IF NOT EXISTS compose_running_workload ON compose_operations(workload_id) WHERE state='running';`;
-const requestSchema = z.object({ operationId: z.string().uuid(), workloadId: z.string().uuid(), projectId: z.string().uuid(), revision: z.number().int().positive(), type: z.enum(['deploy','start','stop','restart','destroy']), configuration: composeConfigSchema, certificateRetry:z.object({hostname:z.string().min(1).max(253)}).strict().optional() }).strict().refine(value=>!value.certificateRetry||value.type==='deploy');
+const requestSchema = z.object({ operationId: entityIdSchema, workloadId: entityIdSchema, projectId: entityIdSchema, revision: z.number().int().positive(), type: z.enum(['deploy','start','stop','restart','destroy']), configuration: composeConfigSchema, certificateRetry:z.object({hostname:z.string().min(1).max(253)}).strict().optional() }).strict().refine(value=>!value.certificateRetry||value.type==='deploy');
 interface Snapshot { request: ComposeApplyRequest; definition?: ComposeDefinition; commit?: string; retries?:Record<string,ComposeCertificateRetryHint>; previous?:Snapshot|null; stage?:'prepared'|'applying'|'rolling_back'; failure?:string; retryPrepared?:boolean;images?:ComposeBuiltImages;buildStartedAt?:string }
 interface Row { id: string; workload_id: string; project_id: string; state: string; request_hash: string; process_group: number | null; snapshot: string; response: string | null; error: string | null }
 class ComposeNotDeployedError extends Error {}
@@ -147,7 +148,7 @@ export class ComposeRuntime {
     return { ...this.options, dataDir: this.options.dataDir ?? this.config.dataDir };
   }
   async certificate(workloadId:string,projectId:string,hostname:string) {
-    z.string().uuid().parse(workloadId);z.string().uuid().parse(projectId);
+    entityIdSchema.parse(workloadId);entityIdSchema.parse(projectId);
     const snapshot=this.latest(workloadId,projectId);
     return composeCertificateStatus(this.docker,workloadId,projectId,snapshot.request.configuration,hostname,this.tlsOptions());
   }
@@ -251,7 +252,7 @@ export class ComposeRuntime {
     } finally { this.active.delete(request.workloadId);if(directory)rmSync(directory,{recursive:true,force:true}); }
   }
   async read(workloadId: string, projectId: string, type: 'logs' | 'containers') {
-    z.string().uuid().parse(workloadId); z.string().uuid().parse(projectId);
+    entityIdSchema.parse(workloadId); entityIdSchema.parse(projectId);
     const snapshot = this.latest(workloadId,projectId), compiled = compileComposeDefinition(snapshot.definition!,snapshot.request.configuration,workloadId,projectId,snapshot.retries,composeBuildIds(snapshot.images));
     await this.verifyOwnership(compiled.prefix,compiled.definition,workloadId,projectId);
     const directory = mkdtempSync(join(this.config.dataDir,'compose-read-'));
@@ -264,7 +265,7 @@ export class ComposeRuntime {
     } finally { rmSync(directory,{recursive:true,force:true}); }
   }
   async metrics(workloadId: string, projectId: string) {
-    z.string().uuid().parse(workloadId); z.string().uuid().parse(projectId);
+    entityIdSchema.parse(workloadId); entityIdSchema.parse(projectId);
     const snapshot = this.latest(workloadId, projectId), compiled = compileComposeDefinition(snapshot.definition!, snapshot.request.configuration, workloadId, projectId, snapshot.retries, composeBuildIds(snapshot.images));
     await this.verifyOwnership(compiled.prefix, compiled.definition, workloadId, projectId);
     return composeMetrics(this.docker, workloadId, projectId);
@@ -286,7 +287,7 @@ export function registerComposeAgent(app: FastifyInstance, options: { config: Re
   app.post<{Params:{id:string}}>('/compose/:id/certificate',async(request,reply)=>{
     const release=options.maintenance?.admit();if(options.maintenance&&!release)return reply.code(503).send({error:{code:'MAINTENANCE',message:'Agent is draining.'}});
     try {
-      const input=z.object({projectId:z.string().uuid(),hostname:z.string().min(1).max(253)}).strict().parse(request.body);
+      const input=z.object({projectId:entityIdSchema,hostname:z.string().min(1).max(253)}).strict().parse(request.body);
       return await track(runtime.certificate(request.params.id,input.projectId,input.hostname));
     } catch(error) {return reply.code(error instanceof z.ZodError?400:error instanceof ComposeTlsError?409:503).send({error:{code:error instanceof ComposeTlsError?error.code:'CERTIFICATE_UNAVAILABLE',message:runtime.vault.redact(error instanceof ComposeTlsError?error.message:'Compose certificate status could not be verified.')}});}
     finally{release?.();}

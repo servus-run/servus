@@ -216,7 +216,7 @@ export async function buildSource(service: Service, operationId: string, dataDir
 
   if (source.type === 'upload') {
     try {
-      if (!/^[a-f0-9-]{36}$/i.test(source.uploadId)) throw new Error('Invalid uploaded archive identity.');
+      if (!/^(?:[1-9][0-9]{14,19}|[a-f0-9-]{36})$/i.test(source.uploadId)) throw new Error('Invalid uploaded archive identity.');
       const archivePath = join(dataDir, 'source-uploads', service.projectId, `${source.uploadId}.tar.gz`);
       if (!existsSync(archivePath)) throw new Error('Uploaded source archive was not found for this project.');
       const archiveBytes = readFileSync(archivePath);

@@ -3,13 +3,14 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { SecretVault } from '../shared/secrets.js';
+import { entityIdSchema } from '../shared/snowflake.js';
 
 const identifier = z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,62}$/);
-const snapshotSchema = z.object({id:z.string().uuid(),projectId:z.string().uuid(),kind:z.enum(['postgres','mariadb','redis','mysql','mongodb']),database:z.object({database:identifier,user:identifier,passwordSecretRef:z.string().uuid()})});
+const snapshotSchema = z.object({id:entityIdSchema,projectId:entityIdSchema,kind:z.enum(['postgres','mariadb','redis','mysql','mongodb']),database:z.object({database:identifier,user:identifier,passwordSecretRef:z.string().uuid()})});
 
 /** Bind preparation to the last successful deployment and its service-owned secrets. */
 export function loadRestoreSource(options:{dataDir:string;serviceId:string;kind:'postgres'|'mariadb'|'redis'|'mysql'|'mongodb';vault:SecretVault}):{database:string;user:string;password:string;rootPassword?:string} {
-  if (!z.string().uuid().safeParse(options.serviceId).success) throw new Error('Invalid restore service identity.');
+  if (!entityIdSchema.safeParse(options.serviceId).success) throw new Error('Invalid restore service identity.');
   const db = new Database(join(options.dataDir,'panel.sqlite'),{readonly:true,fileMustExist:true});
   let snapshot: z.infer<typeof snapshotSchema>;
   try {

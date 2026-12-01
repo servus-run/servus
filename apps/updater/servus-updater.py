@@ -31,7 +31,7 @@ EXECUTOR = pathlib.Path('/usr/local/libexec/servus/verification-executor.py')
 PREPARATION_FENCE = pathlib.Path('/usr/local/libexec/servus/preparation-fence.py')
 DISCOVERY_EXECUTOR = pathlib.Path('/usr/local/libexec/servus/discover-release.py')
 DNS_JOURNAL_BACKUP = pathlib.Path('/usr/local/libexec/servus/backup.py')
-DNS_JOURNAL_BACKUP_SHA256 = 'dfde6bcfb0f156cd9f42308882d4aa019483775b676233d544cdefc6ffdb4948'
+DNS_JOURNAL_BACKUP_SHA256 = 'd0b1e26e473c9cacbb6e62b992555d13318a2b6e946a38b59987c235915869f6'
 FENCE_MODULE = pathlib.Path('/usr/local/libexec/servus/verification-fence.py')
 FENCE_ROOT = pathlib.Path('/run/servus-updater/fences')
 NSS_CONFIG = pathlib.Path('/etc/nsswitch.conf')
@@ -47,6 +47,8 @@ EXECUTOR_TIMEOUT = 130
 EXECUTOR_OUTPUT_LIMIT = 16384
 CLEAN_ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C'}
 UUID_PATTERN = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
+ACTOR_ID_PATTERN = re.compile(r'^(?:[1-9][0-9]{14,19}|[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$')
+ENTITY_ID_PATTERN = re.compile(r'^(?:[1-9][0-9]{14,19}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$')
 COMMIT_PATTERN = re.compile(r'^[0-9a-f]{40}$')
 DIGEST_PATTERN = re.compile(r'^sha256:[0-9a-f]{64}$')
 TAG_PATTERN = re.compile(r'^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$')
@@ -85,6 +87,14 @@ def private_file(directory, name):
 
 def valid_uuid(value):
     return isinstance(value, str) and UUID_PATTERN.fullmatch(value) is not None
+
+
+def valid_actor_id(value):
+    return isinstance(value, str) and ACTOR_ID_PATTERN.fullmatch(value) is not None
+
+
+def valid_entity_id(value):
+    return isinstance(value, str) and ENTITY_ID_PATTERN.fullmatch(value) is not None
 
 
 def no_duplicate_keys(pairs):
@@ -146,7 +156,7 @@ class LegacyRecoveryJournal:
             update_journal.db.execute("SELECT 1 FROM apply_requests WHERE state != 'completed' LIMIT 1").fetchone())
     def submit(self,operation_id,restore_id,service_id,update_journal):
         if (not valid_uuid(operation_id) or not isinstance(restore_id,str) or not re.fullmatch(r'[a-f0-9]{32}',restore_id) or
-            not isinstance(service_id,str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',service_id)):
+            not valid_entity_id(service_id)):
             raise ProtocolError('invalid_request')
         self.db.execute('BEGIN IMMEDIATE')
         try:
@@ -1176,7 +1186,7 @@ class InstallationBackupProxy:
         fields = {'operationId', 'actorId', 'name', 'state', 'createdAt', 'updatedAt', 'errorCode'}
         states = ('requested', 'capturing', 'verified', 'starting', 'recovering', 'completed', 'failed', 'cancelled', 'recovery_required')
         if (not isinstance(item, dict) or set(item) != fields or item['operationId'] != operation_id or
-            not valid_uuid(item['operationId']) or not valid_uuid(item['actorId']) or not self._name(item['name']) or
+            not valid_uuid(item['operationId']) or not valid_actor_id(item['actorId']) or not self._name(item['name']) or
             item['state'] not in states or any(type(item[key]) is not int or item[key] < 0 for key in ('createdAt', 'updatedAt')) or
             item['errorCode'] not in (None, 'capture_failed', 'resume_required') or
             result['status'] != item['state'] and not (result['status'] == 'queued' and item['state'] == 'requested')):
@@ -1186,7 +1196,7 @@ class InstallationBackupProxy:
     def submit(self, approval, *, cancel=False):
         fields = {'version', 'operationId', 'actorId', 'name', 'issuedAt', 'proof'}
         if (not isinstance(approval, dict) or set(approval) != fields or type(approval['version']) is not int or approval['version'] != 1 or
-            not valid_uuid(approval['operationId']) or not valid_uuid(approval['actorId']) or not self._name(approval['name']) or
+            not valid_uuid(approval['operationId']) or not valid_actor_id(approval['actorId']) or not self._name(approval['name']) or
             type(approval['issuedAt']) is not int or approval['issuedAt'] < 0 or not isinstance(approval['proof'], str) or
             not re.fullmatch(r'[a-f0-9]{64}', approval['proof'])):
             raise ProtocolError('invalid_request')
@@ -1202,7 +1212,7 @@ class InstallationBackupProxy:
     def delete(self, approval):
         fields = {'version', 'operationId', 'actorId', 'name', 'issuedAt', 'proof'}
         if (not isinstance(approval, dict) or set(approval) != fields or type(approval['version']) is not int or approval['version'] != 1 or
-            not valid_uuid(approval['operationId']) or not valid_uuid(approval['actorId']) or not self._name(approval['name']) or
+            not valid_uuid(approval['operationId']) or not valid_actor_id(approval['actorId']) or not self._name(approval['name']) or
             type(approval['issuedAt']) is not int or approval['issuedAt'] < 0 or not isinstance(approval['proof'], str) or
             not re.fullmatch(r'[a-f0-9]{64}', approval['proof'])):
             raise ProtocolError('invalid_request')
@@ -1243,7 +1253,7 @@ class InstallationBackupProxy:
     def download(self, approval):
         fields = {'version', 'operationId', 'actorId', 'name', 'issuedAt', 'proof'}
         if (not isinstance(approval, dict) or set(approval) != fields or type(approval['version']) is not int or approval['version'] != 1 or
-            not valid_uuid(approval['operationId']) or not valid_uuid(approval['actorId']) or not self._name(approval['name']) or
+            not valid_uuid(approval['operationId']) or not valid_actor_id(approval['actorId']) or not self._name(approval['name']) or
             type(approval['issuedAt']) is not int or approval['issuedAt'] < 0 or not isinstance(approval['proof'], str) or
             not re.fullmatch(r'[a-f0-9]{64}', approval['proof'])):
             raise ProtocolError('invalid_request')
@@ -1331,7 +1341,7 @@ def dispatch_apply(socket_path, operation_id):
 
 def dispatch_legacy_recovery(socket_path,operation_id,restore_id,service_id):
     if (not valid_uuid(operation_id) or not isinstance(restore_id,str) or not re.fullmatch(r'[a-f0-9]{32}',restore_id) or
-        not isinstance(service_id,str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',service_id)):
+        not valid_entity_id(service_id)):
         raise RuntimeError('Invalid supervisor command')
     wait_supervisor_ready(socket_path)
     if supervisor_request(socket_path,{'version':1,'type':'recover_legacy_upload','operationId':operation_id,'restoreId':restore_id,'serviceId':service_id},1800)!={'version':1,'status':'starting'}:
@@ -1340,7 +1350,7 @@ def dispatch_legacy_recovery(socket_path,operation_id,restore_id,service_id):
 
 def query_legacy_recovery(socket_path,operation_id,restore_id,service_id):
     if (not valid_uuid(operation_id) or not isinstance(restore_id,str) or not re.fullmatch(r'[a-f0-9]{32}',restore_id) or
-        not isinstance(service_id,str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',service_id)):
+        not valid_entity_id(service_id)):
         raise RuntimeError('Invalid supervisor command')
     result=supervisor_request(socket_path,{'version':1,'type':'legacy_recovery_status','operationId':operation_id,'restoreId':restore_id,'serviceId':service_id},5)
     if not isinstance(result,dict) or set(result)!={'version','status'} or type(result.get('version')) is not int or result['version']!=1 or result.get('status') not in ('unknown','in_progress','completed','recovery_required'):

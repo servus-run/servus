@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { validateBackupEndpoint } from '../agent/s3-storage.js';
 import { validateRemoteDestination } from '../agent/remote-backup-providers.js';
+import { entityIdSchema, snowflakeId } from '../shared/snowflake.js';
 import {
   redactBackupDestination,
   remoteDestinationSchema,
@@ -150,11 +150,11 @@ export function registerBackupProviders(app: FastifyInstance, options: BackupOpt
     }).immediate();
   };
 
-  app.post('/api/v1/backup-storage', async (req, reply) => reply.code(201).send(await saveProfile(req, randomUUID(), true)));
-  app.put<{ Params: { profileId: string } }>('/api/v1/backup-storage/:profileId', async (req) => saveProfile(req, z.string().uuid().parse(req.params.profileId), false));
+  app.post('/api/v1/backup-storage', async (req, reply) => reply.code(201).send(await saveProfile(req, snowflakeId(), true)));
+  app.put<{ Params: { profileId: string } }>('/api/v1/backup-storage/:profileId', async (req) => saveProfile(req, entityIdSchema.parse(req.params.profileId), false));
   app.delete<{ Params: { profileId: string } }>('/api/v1/backup-storage/:profileId', async (req) => {
     const auth = authenticate(req, true);
-    const id = z.string().uuid().parse(req.params.profileId);
+    const id = entityIdSchema.parse(req.params.profileId);
     options.store.db.transaction(() => {
       options.store.db.prepare('UPDATE backup_storage_profiles SET active=0 WHERE id=?').run(id);
       options.store.recordAudit(auth.user.id, 'backup.storage.removed', id);
@@ -172,7 +172,7 @@ export function registerBackupProviders(app: FastifyInstance, options: BackupOpt
     const { store } = options;
     if (!['postgres', 'mariadb', 'redis', 'mysql', 'mongodb'].includes(service.kind ?? '')) throw new AppError('BACKUP_DATABASE_REQUIRED', 'Backup storage is available for managed databases.', 400);
     if (req.body && typeof req.body === 'object' && 'profileId' in req.body) {
-      const { profileId } = z.object({ profileId: z.string().uuid().nullable() }).strict().parse(req.body);
+      const { profileId } = z.object({ profileId: entityIdSchema.nullable() }).strict().parse(req.body);
       const profile = profileId ? store.db.prepare('SELECT * FROM backup_storage_profiles WHERE id=? AND active=1').get(profileId) as ProfileRow | undefined : undefined;
       if (profileId && !profile) throw new AppError('BACKUP_PROFILE_NOT_FOUND', 'Choose an available backup storage profile.', 400);
       const destination = profile ? profileDestination(store, profile) : null;

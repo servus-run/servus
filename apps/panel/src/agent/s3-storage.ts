@@ -48,7 +48,7 @@ async function clientFor(value:S3Destination) {
 
 export interface S3BackupIdentity {serviceId:string;backupId:string;objectKey:string;size:number;sha256:string;scope?:'database'|'volume'}
 function assertIdentity(destination:S3Destination,identity:S3BackupIdentity) {
-  if(!/^[a-f0-9-]{36}$/.test(identity.serviceId)||!/^[a-f0-9-]{36}$/.test(identity.backupId)||!Number.isSafeInteger(identity.size)||identity.size<1||!/^[a-f0-9]{64}$/.test(identity.sha256))throw new Error('Invalid remote backup identity.');
+  if(!/^(?:[1-9][0-9]{14,19}|[a-f0-9-]{36})$/.test(identity.serviceId)||!/^(?:[1-9][0-9]{14,19}|[a-f0-9-]{36})$/.test(identity.backupId)||!Number.isSafeInteger(identity.size)||identity.size<1||!/^[a-f0-9]{64}$/.test(identity.sha256))throw new Error('Invalid remote backup identity.');
   const prefix=destination.prefix?`${destination.prefix}/`:'';
   const scope=identity.scope==='volume'?'servus-volumes':'servus',extensions=identity.scope==='volume'?'tar':'(?:dump|sql|rdb|archive)',start=`${prefix}${scope}/${identity.serviceId}/`;
   if(!new RegExp(`^${identity.backupId}\\.${extensions}$`).test(identity.objectKey.slice(start.length))||!identity.objectKey.startsWith(start))throw new Error('Remote backup key does not match its service and operation.');

@@ -5,6 +5,7 @@ import { composeConfigSchema, composeName, type ComposeAction, type ComposeApply
 import { parseComposeDefinition } from '../agent/compose-configuration.js';
 import type { Store } from './store.js';
 import type { User } from '../shared/types.js';
+import { entityIdSchema, snowflakeId } from '../shared/snowflake.js';
 import { AppError } from './errors.js';
 import { AgentRequestError, type agentRequest } from '../agent/client.js';
 import type { MaintenanceGate } from './maintenance.js';
@@ -32,7 +33,7 @@ export function registerCompose(app: FastifyInstance, options: Options) {
   const action = (row:ActionRow):ComposeAction => ({id:row.id,workloadId:row.workload_id,projectId:row.project_id,type:row.type,status:row.status,revision:row.revision,error:row.error,logs:row.logs,createdAt:row.created_at,updatedAt:row.updated_at});
   const get = (id:string,request:FastifyRequest,write=false,includeDeleted=false) => {
     const user = options.session(request,!['GET','HEAD','OPTIONS'].includes(request.method)).user;
-    const row = db.prepare(`SELECT * FROM compose_workloads WHERE id=? ${includeDeleted ? '' : 'AND deleted_at IS NULL'}`).get(z.string().uuid().parse(id)) as Row | undefined;
+    const row = db.prepare(`SELECT * FROM compose_workloads WHERE id=? ${includeDeleted ? '' : 'AND deleted_at IS NULL'}`).get(entityIdSchema.parse(id)) as Row | undefined;
     if (!row) throw new AppError('NOT_FOUND','Compose workload not found',404);
     options.projectAccess(user,row.project_id,write); return {row,user};
   };
@@ -112,7 +113,7 @@ export function registerCompose(app: FastifyInstance, options: Options) {
     if(existing){if(existing.request_hash!==hash)throw new AppError('IDEMPOTENCY_CONFLICT','This key was used for another Compose operation',409);return action(existing);}
     if(db.prepare("SELECT 1 FROM compose_actions WHERE workload_id=? AND status IN ('queued','running')").get(row.id))throw new AppError('COMPOSE_BUSY','Another Compose operation is queued or running',409);
     if(type!=='deploy'&&type!=='destroy'&&row.deployed_revision===null)throw new AppError('COMPOSE_NOT_DEPLOYED','Deploy this workload first',409);
-    const id=randomUUID(),timestamp=now();
+    const id=snowflakeId(),timestamp=now();
     db.prepare("INSERT INTO compose_actions(id,workload_id,project_id,actor_id,type,status,revision,snapshot,request_hash,idempotency_key,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,?,?,?,?,?)").run(id,row.id,row.project_id,user.id,type,override?.revision??row.revision,override?.snapshot??row.configuration,hash,key,timestamp,timestamp);
     store.recordAudit(user.id,`compose.${type}`,row.id);
     return action(db.prepare('SELECT * FROM compose_actions WHERE id=?').get(id) as ActionRow);
@@ -160,14 +161,14 @@ export function registerCompose(app: FastifyInstance, options: Options) {
   app.addHook('onClose',async()=>{closing=true;clearInterval(timer);await active;});
 
   const createWorkload=(input:ComposeCreateInput)=>{
-    const projectId=z.string().uuid().parse(input.projectId),user=input.user,name=composeName.parse(input.name),rawConfig=composeConfigSchema.parse(input.configuration),key=z.string().min(1).max(128).parse(input.key);
+    const projectId=entityIdSchema.parse(input.projectId),user=input.user,name=composeName.parse(input.name),rawConfig=composeConfigSchema.parse(input.configuration),key=z.string().min(1).max(128).parse(input.key);
     options.projectAccess(user,projectId,true);validate(rawConfig);
     const configuration=resolveGitCredentials(rawConfig);
     const creationHash=input.requestHash?z.string().regex(/^[a-f0-9]{64}$/).parse(input.requestHash):createHash('sha256').update(JSON.stringify({projectId,name,configuration:redactConfig(configuration)})).digest('hex');
     const result=db.transaction(()=>{
       const duplicate=db.prepare('SELECT * FROM compose_actions WHERE actor_id=? AND idempotency_key=?').get(user.id,key) as ActionRow|undefined;
       if(duplicate){if(duplicate.request_hash!==creationHash)throw new AppError('IDEMPOTENCY_CONFLICT','This key was used for another Compose request',409);return{workload:workload(db.prepare('SELECT * FROM compose_workloads WHERE id=?').get(duplicate.workload_id) as Row),action:action(duplicate)};}
-      const id=randomUUID(),timestamp=now();
+      const id=snowflakeId(),timestamp=now();
       try{db.prepare("INSERT INTO compose_workloads(id,project_id,name,revision,state,configuration,created_at,updated_at) VALUES(?,?,?,1,'pending',?,?,?)").run(id,projectId,name,store.vault.seal(JSON.stringify(configuration)),timestamp,timestamp);}catch{throw new AppError('NAME_CONFLICT','This Compose name is already used in the project',409);}
       reserve(id,configuration.domains);const row=db.prepare('SELECT * FROM compose_workloads WHERE id=?').get(id) as Row;
       return{workload:workload(row),action:enqueue(row,'deploy',user,key,creationHash)};

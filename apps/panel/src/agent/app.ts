@@ -42,16 +42,18 @@ import { configureHostDomain } from './host-domain.js';
 import { inspectHostCertificate } from './host-certificate.js';
 import { hostCertificateSchema } from '../shared/host-domain.js';
 import { databaseAccessSchema } from '../shared/database-access.js';
+import { entityIdSchema } from '../shared/snowflake.js';
 import { registerHostAdminAgent } from './host-admin.js';
 import { registerDbAdminToolsAgent } from './db-admin-tools.js';
 import { registerPostgresMigrationAgent } from './postgres-migration.js';
+import { registerSecurityScannerAgent } from './security-scanner.js';
 
 const hostname = z.string().max(253).regex(/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/);
 const input = z.object({
-  operationId: z.string().uuid(),
+  operationId: entityIdSchema,
   type: z.enum(['deploy', 'start', 'stop', 'restart', 'destroy']),
   service: z.object({
-    id: z.string().uuid(), projectId: z.string().uuid(), name: z.string().min(1).max(63),
+    id: entityIdSchema, projectId: entityIdSchema, name: z.string().min(1).max(63),
     image: z.string().min(1).max(300).regex(/^[a-zA-Z0-9][a-zA-Z0-9._\-/:@]*$/), hostname,
     port: z.number().int().min(1).max(65535), replicas: z.number().int().min(1).max(5),
     revision: z.number().int().positive(), deployedRevision: z.number().int().nullable(),
@@ -62,7 +64,7 @@ const input = z.object({
       z.object({type:z.literal('image')}),
       z.object({type:z.literal('git'),repository:z.string().url(),branch:z.string().min(1).max(128),context:z.string().max(256),dockerfile:z.string().max(256),builder:z.enum(['dockerfile','auto','railpack','nixpacks','buildpacks']).optional(),envFile:z.string().max(255).optional(),buildResources:z.object({cpuQuotaPercent:z.number().int().min(10).max(1600).optional(),memoryMb:z.number().int().min(128).max(65536).optional(),timeoutSeconds:z.number().int().min(30).max(1800).optional()}).strict().optional(),credential:z.object({username:z.string().min(1).max(256),secretRef:z.string().uuid()}).strict().optional(),ssh:z.object({knownHosts:z.string().min(1).max(16384),secretRef:z.string().uuid(),publicKey:z.string().max(1000)}).strict().optional()}),
       z.object({type:z.literal('dockerfile'),dockerfileContent:z.string().min(4).max(65536),envFile:z.string().max(255).optional(),buildResources:z.object({cpuQuotaPercent:z.number().int().min(10).max(1600).optional(),memoryMb:z.number().int().min(128).max(65536).optional(),timeoutSeconds:z.number().int().min(30).max(1800).optional()}).strict().optional()}),
-      z.object({type:z.literal('upload'),uploadId:z.string().uuid(),filename:z.string().max(255).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),context:z.string().max(256).optional(),dockerfile:z.string().max(256).optional(),builder:z.enum(['dockerfile','auto','railpack','nixpacks','buildpacks']).optional(),envFile:z.string().max(255).optional(),buildResources:z.object({cpuQuotaPercent:z.number().int().min(10).max(1600).optional(),memoryMb:z.number().int().min(128).max(65536).optional(),timeoutSeconds:z.number().int().min(30).max(1800).optional()}).strict().optional()}),
+      z.object({type:z.literal('upload'),uploadId:entityIdSchema,filename:z.string().max(255).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),context:z.string().max(256).optional(),dockerfile:z.string().max(256).optional(),builder:z.enum(['dockerfile','auto','railpack','nixpacks','buildpacks']).optional(),envFile:z.string().max(255).optional(),buildResources:z.object({cpuQuotaPercent:z.number().int().min(10).max(1600).optional(),memoryMb:z.number().int().min(128).max(65536).optional(),timeoutSeconds:z.number().int().min(30).max(1800).optional()}).strict().optional()}),
     ]).optional(),
     registry:z.object({server:z.string().min(1).max(253),username:z.string().min(1).max(256),secretRef:z.string().uuid()}).strict().nullable().optional(),
     environment: z.array(z.object({name:z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(128),value:z.string().max(32768).optional(),secret:z.boolean().optional(),secretRef:z.string().uuid().optional()}).refine(value=>!value.secret||Boolean(value.secretRef)&&value.value===undefined)).max(100).optional(),
@@ -195,6 +197,13 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     consoleContainer: runtime.consoleContainer ? (id, containerId) => runtime.consoleContainer!(id, containerId) : undefined,
     maintenance,
   });
+  registerSecurityScannerAgent(app, {
+    getDocker: () => (runtime instanceof DockerRuntime ? runtime.docker : undefined),
+    dockerSocket: config.dockerSocket,
+    dataDir: config.dataDir,
+    vault,
+    maintenance,
+  });
   app.post('/host-domain/configure',async(req,reply)=>{
     const parsed=hostCertificateSchema.safeParse(req.body);
     if(!parsed.success)return reply.code(400).send({error:{code:'INVALID_HOST_CERTIFICATE',message:'Invalid host certificate request.'}});
@@ -229,7 +238,7 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     finally {certificateChecks--;release?.();}
   });
   app.post('/certificates/retry',async(req,reply)=>{
-    const parsed=z.object({serviceId:z.string().uuid(),hostname}).strict().safeParse(req.body);
+    const parsed=z.object({serviceId:entityIdSchema,hostname}).strict().safeParse(req.body);
     if(!parsed.success)return reply.code(400).send({error:{code:'INVALID_DOMAIN',message:'Invalid certificate retry request.'}});
     if(!(runtime instanceof DockerRuntime))return reply.code(503).send({error:{code:'CERTIFICATE_UNAVAILABLE',message:'Managed certificate retry is unavailable.'}});
     const release=maintenance?.admit();
@@ -256,12 +265,12 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     } finally {locks.delete(serviceId);release?.();}
   });
   app.get<{Params:{id:string}}>('/services/:id/state', (req, reply) => {
-    if (!z.string().uuid().safeParse(req.params.id).success) return reply.code(400).send({ error: { code: 'INVALID_ID', message: 'Invalid service identity.' } });
+    if (!entityIdSchema.safeParse(req.params.id).success) return reply.code(400).send({ error: { code: 'INVALID_ID', message: 'Invalid service identity.' } });
     return runtime.inspectService(req.params.id);
   });
 
   app.post<{Params:{id:string}}>('/services/:id/database-port-suggestion', async (req, reply) => {
-    if(!z.string().uuid().safeParse(req.params.id).success)return reply.code(400).send({error:{code:'INVALID_ID',message:'Invalid service identity'}});
+    if(!entityIdSchema.safeParse(req.params.id).success)return reply.code(400).send({error:{code:'INVALID_ID',message:'Invalid service identity'}});
     const parsed=z.object({candidates:z.array(z.number().int().min(1024).max(65535)).min(1).max(64)}).strict().safeParse(req.body);
     if(!parsed.success)return reply.code(400).send({error:{code:'INVALID_PORT_CANDIDATES',message:'Provide between 1 and 64 valid TCP port candidates'}});
     const input=parsed.data;
@@ -269,19 +278,19 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     return runtime.databasePortSuggestion(input.candidates);
   });
   app.get<{Params:{id:string}}>('/services/:id/database-network', async (req, reply) => {
-    const id=z.string().uuid().safeParse(req.params.id);
+    const id=entityIdSchema.safeParse(req.params.id);
     if(!id.success)return reply.code(400).send({error:{code:'INVALID_ID',message:'Invalid service identity'}});
     if(!runtime.databaseNetwork)return reply.code(503).send({error:{code:'RUNTIME_UNAVAILABLE',message:'Database network inspection is unavailable'}});
     return runtime.databaseNetwork(id.data);
   });
   const query = z.object({tail:z.coerce.number().int().min(1).max(500).default(100),since:z.string().datetime({offset:true}).optional()});
   for (const operation of ['logs','containers','metrics'] as const) app.get<{Params:{id:string};Querystring:{tail?:string;since?:string}}>(`/services/:id/${operation}`, async (req,reply) => {
-    if(!z.string().uuid().safeParse(req.params.id).success)return reply.code(400).send({error:{code:'INVALID_ID',message:'Invalid service identity.'}});
+    if(!entityIdSchema.safeParse(req.params.id).success)return reply.code(400).send({error:{code:'INVALID_ID',message:'Invalid service identity.'}});
     if(operation==='logs') { const parsed=query.safeParse(req.query); if(!parsed.success)return reply.code(400).send({error:{code:'INVALID_QUERY',message:'Invalid log query.'}}); return runtime.logs!(req.params.id,parsed.data.tail,parsed.data.since); }
     return runtime[operation]!(req.params.id);
   });
   app.post<{Params:{id:string}}>('/services/:id/exec', async (req, reply) => {
-    if (!z.string().uuid().safeParse(req.params.id).success) return reply.code(400).send({ error: { code: 'INVALID_ID', message: 'Invalid service identity.' } });
+    if (!entityIdSchema.safeParse(req.params.id).success) return reply.code(400).send({ error: { code: 'INVALID_ID', message: 'Invalid service identity.' } });
     const parsed = z.object({ command: z.string().min(1).max(2000).refine(v => !v.includes('\0')), timeoutSeconds: z.number().int().min(1).max(60).default(30) }).strict().safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: { code: 'INVALID_EXEC', message: 'Invalid script execution request.' } });
     const release = maintenance?.admit();
@@ -322,7 +331,7 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     } finally { release?.(); }
   });
   app.post<{Params:{id:string}}>('/services/:id/database/rotate-password', async (req, reply) => {
-    if (!z.string().uuid().safeParse(req.params.id).success) return reply.code(400).send({ error: { code: 'INVALID_ID', message: 'Invalid service identity.' } });
+    if (!entityIdSchema.safeParse(req.params.id).success) return reply.code(400).send({ error: { code: 'INVALID_ID', message: 'Invalid service identity.' } });
     const parsed = z.object({
       kind: z.enum(['postgres', 'mariadb', 'redis', 'mysql', 'mongodb']),
       database: z.string().regex(/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,62}$/),
@@ -376,7 +385,7 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
   });
   app.post<{Params:{id:string}}>('/services/:id/database-export',async(req,reply)=>{
     const parsed=z.object({kind:z.enum(['postgres','mariadb','redis','mysql','mongodb']),database:z.string().min(1).max(63),user:z.string().min(1).max(63)}).strict().safeParse(req.body);
-    if(!z.string().uuid().safeParse(req.params.id).success||!parsed.success)return reply.code(400).send({error:{code:'INVALID_EXPORT',message:'Invalid database export request.'}});
+    if(!entityIdSchema.safeParse(req.params.id).success||!parsed.success)return reply.code(400).send({error:{code:'INVALID_EXPORT',message:'Invalid database export request.'}});
     const release=maintenance?.admit();
     if(maintenance&&!release)return reply.code(503).send({error:{code:'MAINTENANCE',message:'Agent is draining.'}});
     let handedOff=false,held=false,finished=false,artifact:Awaited<ReturnType<typeof exportDatabase>>|undefined;
@@ -409,7 +418,7 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     scope.post<{Params:{id:string};Querystring:{operationId?:string;kind?:string};Body:Readable}>('/services/:id/database-restore/upload', async (req,reply) => {
       const id = req.params.id, operationId = req.query.operationId, kind = req.query.kind;
       const length = req.headers['content-length'];
-      if (!z.string().uuid().safeParse(id).success || !operationId || !/^[a-f0-9]{32}$/.test(operationId) || !['postgres','mariadb','redis','mysql','mongodb'].includes(kind || '') || !length || !/^[1-9][0-9]*$/.test(length) || Number(length) > 2 * 1024 * 1024 * 1024 || !(req.body instanceof Readable)) {
+      if (!entityIdSchema.safeParse(id).success || !operationId || !/^[a-f0-9]{32}$/.test(operationId) || !['postgres','mariadb','redis','mysql','mongodb'].includes(kind || '') || !length || !/^[1-9][0-9]*$/.test(length) || Number(length) > 2 * 1024 * 1024 * 1024 || !(req.body instanceof Readable)) {
         return reply.code(400).send({ error: { code: 'INVALID_UPLOAD', message: 'Invalid database restore upload.' } });
       }
       const release = maintenance?.admit();
@@ -431,7 +440,7 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     });
   });
   app.get<{Params:{id:string}}>('/services/:id/database-restore', async (req,reply) => {
-    if (!z.string().uuid().safeParse(req.params.id).success) return reply.code(400).send({error:{code:'INVALID_RESTORE',message:'Invalid database restore identity.'}});
+    if (!entityIdSchema.safeParse(req.params.id).success) return reply.code(400).send({error:{code:'INVALID_RESTORE',message:'Invalid database restore identity.'}});
     const record=restores.latestForService(req.params.id);
     if (!record) return {operation:null};
     const stage=record.phase==='switching'?restores.switchIntent(record.id)?.stage:undefined;
@@ -442,7 +451,7 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     return {operation:{operationId:record.id,phase:record.phase,kind:record.kind,...(stage?{stage}:{}),...(reviewPhase?{reviewPhase}:{}),...(rolledBack?{rolledBack:true}:{}),...(recoveryReason?{recoveryReason}:{}),...redisRestore.metadata(record.service_id,record.id)}};
   });
   app.get<{Params:{id:string;operationId:string}}>('/services/:id/database-restore/:operationId', async (req,reply) => {
-    if (!z.string().uuid().safeParse(req.params.id).success || !/^[a-f0-9]{32}$/.test(req.params.operationId)) return reply.code(400).send({error:{code:'INVALID_RESTORE',message:'Invalid database restore identity.'}});
+    if (!entityIdSchema.safeParse(req.params.id).success || !/^[a-f0-9]{32}$/.test(req.params.operationId)) return reply.code(400).send({error:{code:'INVALID_RESTORE',message:'Invalid database restore identity.'}});
     const record = restores.get(req.params.operationId);
     if (!record || record.service_id !== req.params.id) return reply.code(404).send({error:{code:'NOT_FOUND',message:'Database restore operation not found.'}});
     const stage=record.phase==='switching'?restores.switchIntent(record.id)?.stage:undefined;
@@ -452,7 +461,7 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     return {operationId:record.id,phase:record.phase,kind:record.kind,...(stage?{stage}:{}),...(reviewPhase?{reviewPhase}:{}),...(recoveryReason?{recoveryReason}:{}),...redisRestore.metadata(record.service_id,record.id)};
   });
   app.post<{Params:{id:string;operationId:string}}>('/services/:id/database-restore/:operationId/cancel', async (req,reply) => {
-    if (!z.string().uuid().safeParse(req.params.id).success || !/^[a-f0-9]{32}$/.test(req.params.operationId)) return reply.code(400).send({error:{code:'INVALID_RESTORE',message:'Invalid database restore identity.'}});
+    if (!entityIdSchema.safeParse(req.params.id).success || !/^[a-f0-9]{32}$/.test(req.params.operationId)) return reply.code(400).send({error:{code:'INVALID_RESTORE',message:'Invalid database restore identity.'}});
     const record = restores.get(req.params.operationId);
     if (!record || record.service_id !== req.params.id) return reply.code(404).send({error:{code:'NOT_FOUND',message:'Database restore operation not found.'}});
     if (!['uploading','reserved','discarding','prepared','discarding_candidate','cancelled'].includes(record.phase) || cancellingRestores.has(record.id)) return reply.code(409).send({error:{code:'RESTORE_BUSY',message:'This database restore cannot be cancelled now.'}});
@@ -489,7 +498,7 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     finally { cancellingRestores.delete(record.id);release?.(); }
   });
   app.post<{Params:{id:string;operationId:string}}>('/services/:id/database-restore/:operationId/prepare', async (req,reply) => {
-    if (!z.string().uuid().safeParse(req.params.id).success || !/^[a-f0-9]{32}$/.test(req.params.operationId)) return reply.code(400).send({error:{code:'INVALID_RESTORE',message:'Invalid database restore identity.'}});
+    if (!entityIdSchema.safeParse(req.params.id).success || !/^[a-f0-9]{32}$/.test(req.params.operationId)) return reply.code(400).send({error:{code:'INVALID_RESTORE',message:'Invalid database restore identity.'}});
     const record = restores.get(req.params.operationId);
     if (!record || record.service_id !== req.params.id) return reply.code(404).send({error:{code:'NOT_FOUND',message:'Database restore operation not found.'}});
     if ((record.phase !== 'reserved'&&!(record.kind==='redis'&&record.phase==='prepared')) || !['postgres','mariadb','redis','mysql','mongodb'].includes(record.kind) || cancellingRestores.has(record.id)||locks.has(record.service_id)) return reply.code(409).send({error:{code:'RESTORE_BUSY',message:'This database restore cannot be prepared now.'}});
@@ -518,7 +527,7 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     } finally { cancellingRestores.delete(record.id);release?.(); }
   });
   app.post<{Params:{id:string;operationId:string}}>('/services/:id/database-restore/:operationId/commit', async (req,reply) => {
-    if(!z.string().uuid().safeParse(req.params.id).success||!/^[a-f0-9]{32}$/.test(req.params.operationId)||!z.object({}).strict().safeParse(req.body??{}).success)return reply.code(400).send({error:{code:'INVALID_RESTORE',message:'Invalid database restore request.'}});
+    if(!entityIdSchema.safeParse(req.params.id).success||!/^[a-f0-9]{32}$/.test(req.params.operationId)||!z.object({}).strict().safeParse(req.body??{}).success)return reply.code(400).send({error:{code:'INVALID_RESTORE',message:'Invalid database restore request.'}});
     const record=restores.get(req.params.operationId);
     if(!record||record.service_id!==req.params.id)return reply.code(404).send({error:{code:'NOT_FOUND',message:'Database restore operation not found.'}});
     if(!['prepared','switching','completed','cancelled'].includes(record.phase)||cancellingRestores.has(record.id)||locks.has(record.service_id))return reply.code(409).send({error:{code:'RESTORE_BUSY',message:'This database restore cannot be committed now.'}});
@@ -529,7 +538,7 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     finally{cancellingRestores.delete(record.id);release?.();}
   });
   for(const action of ['rollback','recover'] as const)app.post<{Params:{id:string;operationId:string}}>(`/services/:id/database-restore/:operationId/${action}`,async(req,reply)=>{
-    if(!z.string().uuid().safeParse(req.params.id).success||!/^[a-f0-9]{32}$/.test(req.params.operationId)||!z.object({}).strict().safeParse(req.body??{}).success)return reply.code(400).send({error:{code:'INVALID_RESTORE',message:'Invalid Redis restore identity.'}});
+    if(!entityIdSchema.safeParse(req.params.id).success||!/^[a-f0-9]{32}$/.test(req.params.operationId)||!z.object({}).strict().safeParse(req.body??{}).success)return reply.code(400).send({error:{code:'INVALID_RESTORE',message:'Invalid Redis restore identity.'}});
     const record=restores.get(req.params.operationId);if(!record||record.kind!=='redis'||record.service_id!==req.params.id)return reply.code(404).send({error:{code:'NOT_FOUND',message:'Redis restore operation not found.'}});
     if(cancellingRestores.has(record.id)||activeUploads.has(record.id)||locks.has(record.service_id)||(consoles.get(record.service_id)??0)>0||uncertainConsoles.has(record.service_id)||volumeBackups?.hasUnresolved(record.service_id)||journal.prepare("SELECT 1 FROM operations WHERE service_id=? AND state='running' LIMIT 1").get(record.service_id))return reply.code(409).send({error:{code:'SERVICE_BUSY',message:'Another operation is changing this service.'}});
     const release=maintenance?.admit();if(maintenance&&!release)return reply.code(503).send({error:{code:'MAINTENANCE',message:'Agent is draining.'}});
@@ -538,13 +547,13 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     finally{locks.delete(record.service_id);cancellingRestores.delete(record.id);release?.();}
   });
   app.get<{Params:{id:string;operationId:string}}>('/services/:id/database-restore/:operationId/switch-inspection', async (req,reply) => {
-    if (!z.string().uuid().safeParse(req.params.id).success || !/^[a-f0-9]{32}$/.test(req.params.operationId)) return reply.code(400).send({error:{code:'INVALID_RESTORE',message:'Invalid database restore identity.'}});
+    if (!entityIdSchema.safeParse(req.params.id).success || !/^[a-f0-9]{32}$/.test(req.params.operationId)) return reply.code(400).send({error:{code:'INVALID_RESTORE',message:'Invalid database restore identity.'}});
     const record=restores.get(req.params.operationId);
     if (!record || record.service_id!==req.params.id) return reply.code(404).send({error:{code:'NOT_FOUND',message:'Database restore operation not found.'}});
     return inspectRestoreSwitch({docker:new Docker({socketPath:config.dockerSocket}),journal:restores,serviceId:req.params.id,operationId:req.params.operationId});
   });
   app.get<{Params:{id:string};Querystring:{containerId?:string;shell?:string}}>('/services/:id/console', {websocket:true,preValidation:async(req,reply)=>{
-    if(!z.string().uuid().safeParse(req.params.id).success||!['/bin/sh','/bin/bash'].includes(req.query.shell||'/bin/sh')||(req.query.containerId&&!/^[a-f0-9]{12,64}$/.test(req.query.containerId)))return reply.code(400).send({error:{code:'INVALID_CONSOLE',message:'Invalid console target.'}});
+    if(!entityIdSchema.safeParse(req.params.id).success||!['/bin/sh','/bin/bash'].includes(req.query.shell||'/bin/sh')||(req.query.containerId&&!/^[a-f0-9]{12,64}$/.test(req.query.containerId)))return reply.code(400).send({error:{code:'INVALID_CONSOLE',message:'Invalid console target.'}});
     const release=maintenance?.admit();
     if(maintenance&&!release)return reply.code(503).send({error:{code:'MAINTENANCE',message:'Agent is draining.'}});
     if(restores.hasUnresolved(req.params.id)||volumeBackups?.hasUnresolved(req.params.id)||locks.has(req.params.id)){release?.();return reply.code(409).send({error:{code:'SERVICE_BUSY',message:'Another operation is changing this service.'}});}
@@ -594,13 +603,13 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
   });
   app.get<{Params:{serviceId:string;operationId:string}}>('/services/:serviceId/build-log/:operationId', (req,reply) => {
     const {serviceId,operationId}=req.params;
-    if(!z.string().uuid().safeParse(serviceId).success || !z.string().uuid().safeParse(operationId).success)return reply.code(400).send({error:{code:'INVALID_ID',message:'Invalid build identity.'}});
+    if(!entityIdSchema.safeParse(serviceId).success || !entityIdSchema.safeParse(operationId).success)return reply.code(400).send({error:{code:'INVALID_ID',message:'Invalid build identity.'}});
     const row=journal.prepare('SELECT service_id FROM operations WHERE id=?').get(operationId) as {service_id:string|null}|undefined;
     if(!row || row.service_id!==serviceId)return reply.code(404).send({error:{code:'NOT_FOUND',message:'Build operation not found.'}});
     return readBuildLog(config.dataDir,serviceId,operationId,vault);
   });
   app.get<{Params:{id:string}}>('/operations/:id', (req, reply) => {
-    if (!z.string().uuid().safeParse(req.params.id).success) return reply.code(400).send({ error: { code: 'INVALID_ID', message: 'Invalid operation identity.' } });
+    if (!entityIdSchema.safeParse(req.params.id).success) return reply.code(400).send({ error: { code: 'INVALID_ID', message: 'Invalid operation identity.' } });
     const row = journal.prepare('SELECT state,response FROM operations WHERE id=?').get(req.params.id) as Pick<JournalRow, 'state' | 'response'> | undefined;
     if (!row) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'Operation is not recorded.' } });
     const response = row.response ? JSON.parse(row.response) : undefined;
@@ -683,7 +692,7 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     } finally { release?.(); }
   });
   app.post<{ Params: { id: string; operationId: string } }>('/services/:id/cancel-build/:operationId', async (req, reply) => {
-    const valid = z.object({ id: z.string().uuid(), operationId: z.string().uuid() }).safeParse(req.params);
+    const valid = z.object({ id: entityIdSchema, operationId: entityIdSchema }).safeParse(req.params);
     if (!valid.success) return reply.code(400).send({ error: { code: 'INVALID_REQUEST', message: 'Invalid cancellation identity.' } });
     return { cancelled: cancelActiveBuild(valid.data.id, valid.data.operationId) };
   });

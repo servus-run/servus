@@ -4,13 +4,14 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { EphemeralDbToolKind, EphemeralDbToolSession } from '../shared/db-admin.js';
 import type { SecretVault } from '../shared/secrets.js';
+import { entityIdSchema } from '../shared/snowflake.js';
 import type { AgentMaintenanceGate } from './maintenance.js';
 
 const OWNER = 'self-hosted-panel';
 const INGRESS_NETWORK = 'panel-ingress';
 
 const startToolSchema = z.object({
-  projectId: z.string().uuid(),
+  projectId: entityIdSchema,
   serviceName: z.string().min(1).max(63),
   kind: z.enum(['postgres', 'mariadb', 'mysql', 'mongodb', 'redis']),
   database: z.string().min(1).max(63),
@@ -102,7 +103,7 @@ export function registerDbAdminToolsAgent(
   });
 
   app.get<{ Params: { id: string } }>('/services/:id/database/admin-tool', async (req, reply) => {
-    if (!z.string().uuid().safeParse(req.params.id).success) return reply.code(400).send({ error: { code: 'INVALID_ID', message: 'Invalid service identity.' } });
+    if (!entityIdSchema.safeParse(req.params.id).success) return reply.code(400).send({ error: { code: 'INVALID_ID', message: 'Invalid service identity.' } });
     const docker = options.getDocker();
     if (!docker) return reply.code(503).send({ error: { code: 'RUNTIME_UNAVAILABLE', message: 'Docker runtime is unavailable.' } });
     const name = ephemeralServiceName(req.params.id);
@@ -134,7 +135,7 @@ export function registerDbAdminToolsAgent(
   });
 
   app.post<{ Params: { id: string } }>('/services/:id/database/admin-tool', async (req, reply) => {
-    if (!z.string().uuid().safeParse(req.params.id).success) return reply.code(400).send({ error: { code: 'INVALID_ID', message: 'Invalid service identity.' } });
+    if (!entityIdSchema.safeParse(req.params.id).success) return reply.code(400).send({ error: { code: 'INVALID_ID', message: 'Invalid service identity.' } });
     const parsed = startToolSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: { code: 'INVALID_REQUEST', message: 'Invalid ephemeral database admin tool request.' } });
     const docker = options.getDocker();
@@ -246,7 +247,7 @@ export function registerDbAdminToolsAgent(
   });
 
   const handleStop = async (req: { params: { id: string } }, reply: import('fastify').FastifyReply) => {
-    if (!z.string().uuid().safeParse(req.params.id).success) return reply.code(400).send({ error: { code: 'INVALID_ID', message: 'Invalid service identity.' } });
+    if (!entityIdSchema.safeParse(req.params.id).success) return reply.code(400).send({ error: { code: 'INVALID_ID', message: 'Invalid service identity.' } });
     const docker = options.getDocker();
     if (!docker) return reply.code(503).send({ error: { code: 'RUNTIME_UNAVAILABLE', message: 'Docker runtime is unavailable.' } });
     const prevTimer = timers.get(req.params.id);

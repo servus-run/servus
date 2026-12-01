@@ -19,6 +19,7 @@ import tarfile
 import time
 
 UUID = re.compile(r'^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$')
+ACTOR_ID = re.compile(r'^(?:[1-9][0-9]{14,19}|[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$')
 HEX = re.compile(r'^[a-f0-9]{64}$')
 DIGEST = re.compile(r'^sha256:[a-f0-9]{64}$')
 TERMINAL = ('completed', 'failed', 'cancelled')
@@ -35,6 +36,10 @@ def _uuid(value):
     return isinstance(value, str) and UUID.fullmatch(value)
 
 
+def _actor_id(value):
+    return isinstance(value, str) and ACTOR_ID.fullmatch(value)
+
+
 def _name(value):
     return (isinstance(value, str) and 1 <= len(value) <= 100 and value == value.strip() and
             not any(ord(char) < 32 or ord(char) == 127 or 0xd800 <= ord(char) <= 0xdfff for char in value))
@@ -44,7 +49,7 @@ def approval_message(receipt, *, purpose='submit'):
     """One fixed UTF-8 representation, shared with the administrator API."""
     required = {'version', 'operationId', 'actorId', 'name', 'issuedAt', 'proof'}
     if (not isinstance(receipt, dict) or set(receipt) != required or type(receipt['version']) is not int or
-        receipt['version'] != 1 or not _uuid(receipt['operationId']) or not _uuid(receipt['actorId']) or
+        receipt['version'] != 1 or not _uuid(receipt['operationId']) or not _actor_id(receipt['actorId']) or
         not _name(receipt['name']) or type(receipt['issuedAt']) is not int or receipt['issuedAt'] < 0 or
         not isinstance(receipt['proof'], str) or not HEX.fullmatch(receipt['proof'])):
         raise BackupError('Invalid administrator approval')
@@ -153,7 +158,7 @@ class BackupJournal:
         expected = {'version', 'operationId', 'actorId', 'name', 'issuedAt', 'state', 'createdAt', 'updatedAt',
                     'policyBinding', 'containers', 'snapshotPath', 'manifestDigest', 'errorCode'}
         if (set(value) != expected or type(value['version']) is not int or value['version'] != 1 or
-            value['operationId'] != operation_id or not _uuid(value['actorId']) or not _name(value['name']) or
+            value['operationId'] != operation_id or not _actor_id(value['actorId']) or not _name(value['name']) or
             value['state'] not in STATES or any(type(value[key]) is not int or value[key] < 0
                                                 for key in ('issuedAt', 'createdAt', 'updatedAt')) or
             value['errorCode'] not in (None, 'capture_failed', 'resume_required')):

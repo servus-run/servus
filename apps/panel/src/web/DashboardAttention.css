@@ -6,13 +6,6 @@
   gap: 8px;
 }
 
-.dashboard-overview .dashboard-runtime-badge {
-  background: var(--dashboard-soft);
-  color: var(--dashboard-ink);
-}
-
-.dashboard-overview .dashboard-runtime-badge.status-running { background: #e1f1e8; color: #23583e; }
-
 .dashboard-service-summary {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

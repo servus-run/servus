@@ -8,7 +8,7 @@ import { cancelLegacyUploadOffline } from './restore-legacy-offline.js';
 // after the supervisor has stopped and fenced all writers and data mounts.
 function execute():void {
   const [operationId,serviceId,...extra]=process.argv.slice(2),uid=process.getuid?.(),dataDir='/data';
-  if(extra.length||typeof uid!=='number'||uid<=0||!operationId||!/^[a-f0-9]{32}$/.test(operationId)||!serviceId||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(serviceId))throw new Error('Invalid worker request');
+  if(extra.length||typeof uid!=='number'||uid<=0||!operationId||!/^[a-f0-9]{32}$/.test(operationId)||!serviceId||!/^(?:[1-9][0-9]{14,19}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/.test(serviceId))throw new Error('Invalid worker request');
   const directory=lstatSync(dataDir);
   if(!directory.isDirectory()||directory.isSymbolicLink()||directory.uid!==uid||(directory.mode&0o077)!==0)throw new Error('Invalid worker data directory');
   const path=join(dataDir,'agent.sqlite');

@@ -25,7 +25,7 @@ const roleSchema = z.enum(['api', 'worker', 'agent']);
 const ackSchema = z.strictObject({version:z.literal(1),type:z.literal('hello_ack'),role:roleSchema,challenge:z.string().regex(HEX),proof:z.string().regex(HEX)});
 const readySchema = z.strictObject({version:z.literal(1),type:z.literal('ready'),role:roleSchema});
 const drainFields={version:z.literal(1),type:z.literal('drain'),requestId:z.string().regex(UUID),timeoutMs:z.number().int().min(1).max(60000)};
-const drainSchema = z.union([z.strictObject(drainFields),z.strictObject({...drainFields,legacyUploadId:z.string().regex(/^[a-f0-9]{32}$/),legacyServiceId:z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/)})]);
+const drainSchema = z.union([z.strictObject(drainFields),z.strictObject({...drainFields,legacyUploadId:z.string().regex(/^[a-f0-9]{32}$/),legacyServiceId:z.string().regex(/^(?:[1-9][0-9]{14,19}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/)})]);
 
 // The root-owned read-only mount and host root are a trust boundary. A node
 // process cannot authenticate a Unix peer with SO_PEERCRED through Node's API.

@@ -1,4 +1,5 @@
 import type Docker from 'dockerode';
+import { isEntityId } from '../shared/snowflake.js';
 import { canonicalDnsName } from './acme/dns01.js';
 
 export class CertificateRetryError extends Error {
@@ -8,7 +9,7 @@ export class CertificateRetryError extends Error {
 /** Change only the chosen router's equivalent TLS domain declaration. */
 export function planCertificateRetry(spec:Docker.ServiceSpec,serviceId:string,hostname:string,now=Date.now()):Docker.ServiceSpec {
   const host=canonicalDnsName(hostname);
-  if(host!==hostname || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(serviceId) || !Number.isSafeInteger(now))throw new CertificateRetryError('RETRY_UNAVAILABLE','Invalid certificate retry request.');
+  if(host!==hostname || !isEntityId(serviceId) || !Number.isSafeInteger(now))throw new CertificateRetryError('RETRY_UNAVAILABLE','Invalid certificate retry request.');
   const labels=spec.Labels??{};
   if(spec.Name!==`panel-app-${serviceId}` || labels['panel.owner']!=='self-hosted-panel' || labels['panel.service']!==serviceId)throw new CertificateRetryError('RETRY_UNAVAILABLE','The running service cannot be verified.');
   const matches:number[]=[];

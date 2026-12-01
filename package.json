@@ -32,6 +32,8 @@
     "start:worker": "npm run start:worker --workspace=@servus/panel",
     "local": "npm run build:panel && node scripts/local.mjs",
     "local:vm": "bash scripts/start-local.sh",
+    "sandbox": "tsx scripts/sandbox.ts",
+    "sandbox:reset": "tsx scripts/sandbox.ts --reset",
     "prepare:website": "node scripts/prepare-website.mjs",
     "preview:website": "npm run preview --workspace=@servus/website",
     "deploy:website": "npm run build:website && wrangler deploy --config apps/website/wrangler.jsonc",

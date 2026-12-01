@@ -509,7 +509,7 @@ class DrainHub:
             not all(_uuid4(value) for value in request_ids.values()) or len(set(request_ids.values())) != len(ROLES) or
             ((legacy_upload_id is None)!=(legacy_service_id is None)) or
             (legacy_upload_id is not None and (not isinstance(legacy_upload_id,str) or not re.fullmatch(r'[a-f0-9]{32}',legacy_upload_id) or
-             not isinstance(legacy_service_id,str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',legacy_service_id)))):
+             not isinstance(legacy_service_id,str) or not re.fullmatch(r'(?:[1-9][0-9]{14,19}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})',legacy_service_id)))):
             raise SupervisorError('Control channels are not ready')
         # A restart between authentication and drain invalidates all channels.
         if inspect_servus(self.policy) != self.identities:
@@ -799,7 +799,7 @@ class MaintenanceSupervisor(ComponentEndpoint):
         if (not isinstance(hub, DrainHub) or not _uuid4(request_id) or type(timeout_ms) is not int or not 1 <= timeout_ms <= 60000 or
             ((legacy_upload_id is None)!=(legacy_service_id is None)) or
             (legacy_upload_id is not None and (not isinstance(legacy_upload_id,str) or not re.fullmatch(r'[a-f0-9]{32}',legacy_upload_id) or
-             not isinstance(legacy_service_id,str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',legacy_service_id)))):
+             not isinstance(legacy_service_id,str) or not re.fullmatch(r'(?:[1-9][0-9]{14,19}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})',legacy_service_id)))):
             raise SupervisorError('Invalid maintenance request')
         if policy_binding is not None:
             if (not isinstance(policy_binding, tuple) or len(policy_binding) != 4 or

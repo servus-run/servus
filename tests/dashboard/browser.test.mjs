@@ -14,7 +14,7 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(base);
-  await expect(page.getByText('Docker connected', { exact: true })).toBeVisible();
+  await expect(page.locator('.dashboard-runtime-badge')).toHaveCount(0);
   await expect(page.locator('.dashboard-service-summary')).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Needs attention' })).toHaveCount(0);
   const projects = page.locator('#dashboard-projects-title');
@@ -25,7 +25,9 @@ try {
   await expect(page.locator('#dashboard-filters')).toHaveCount(0);
   await expect(page.getByRole('combobox', { name: 'Sort projects', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Collapse all', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('link', { name: 'Logs for api', exact: true })).toHaveAttribute('href', '/services/api?tab=logs');
+  await page.getByRole('button', { name: 'Actions for api', exact: true }).click();
+  await expect(page.getByRole('menuitem', { name: 'Logs', exact: true })).toHaveAttribute('href', '/services/api?tab=logs');
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Collapse Production', exact: true }).click();
   await expect(page.locator('#project-services-production')).toBeHidden();
   await page.reload();
@@ -36,7 +38,6 @@ try {
   await search.fill('website');
   await expect(projects).toHaveText('Projects 1/3');
   await expect(page.locator('.dashboard-service-card')).toHaveCount(1);
-  await expect(page.locator('.dashboard-project-meta > span')).toHaveText('1/4 services');
   await search.fill('no-matching-service');
   await expect(projects).toHaveText('Projects 0/3');
   await expect(page.getByText('No projects or services match the current filters.')).toBeVisible();
@@ -50,11 +51,11 @@ try {
     assert.equal(await website.evaluate(el => el.getBoundingClientRect().height < 30), true, `${width}: short names do not break into fragments`);
     const heights = await page.locator('.dashboard-service-entry').evaluateAll(cards => cards.map(card => card.getBoundingClientRect().height));
     assert.equal(new Set(heights).size, 1, `${width}: all service cards have equal height`);
-    await page.getByRole('button', { name: 'Error details for api', exact: true }).click();
-    await expect(page.getByRole('dialog')).toBeVisible();
-    await expect(page.getByRole('dialog')).toContainText('Database connection refused');
-    await page.keyboard.press('Escape');
-    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('.dashboard-service-entry.has-failure .dashboard-error-line')).toContainText('Database connection refused');
+    await page.locator('.dashboard-service-entry.has-failure .dashboard-error-line').click();
+    await expect(page).toHaveURL(`${base}/services/api`);
+    await page.goto(base);
+    await expect(page.locator('.dashboard-service-card')).toHaveCount(9);
     await page.evaluate(() => {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       window.scrollTo(0, 0);

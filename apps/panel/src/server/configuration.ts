@@ -6,6 +6,7 @@ import { AppError } from './errors.js';
 import { canonicalDnsName } from '../agent/acme/dns01.js';
 import { validEnvFilePath } from '../shared/build-options.js';
 import { databaseAccessSchema, databasePortAllowed } from '../shared/database-access.js';
+import { entityIdSchema } from '../shared/snowflake.js';
 import {registryCredentialSchema,gitSshCredentialSchema,canonicalRegistry,imageRegistry,normalizeKnownHosts,parseSshRepository} from '../shared/source-credentials.js';
 
 export const nameSchema = z.string().min(1).max(63).regex(/^[a-z0-9][a-z0-9-]*$/, 'Use lowercase letters, numbers and hyphens');
@@ -23,7 +24,7 @@ const sourceSchema = z.discriminatedUnion('type',[
   z.object({type:z.literal('image')}).strict(),
   z.object({type:z.literal('git'),repository:z.string().url().max(1000),branch:z.string().min(1).max(200).regex(/^[^\s\x00-\x1f~^:?*\[\\]+$/),context:z.string().max(255).default('.'),dockerfile:z.string().max(255).default('Dockerfile'),builder:sourceBuilderSchema.optional(),envFile:z.string().refine(validEnvFilePath,'Use a relative file path outside Git and build configuration files').optional(),buildResources:buildResourcesSchema.optional(),sharedGithub:z.boolean().optional(),ssh:gitSshCredentialSchema.optional(),credential:z.object({username:z.string().min(1).max(256).regex(/^[^\x00-\x20\x7f:=]+$/),token:z.string().min(1).max(4096).regex(/^[^\x00-\x20\x7f]+$/).optional(),secretRef:z.string().uuid().optional()}).strict().refine(v=>Boolean(v.token)!==Boolean(v.secretRef)).optional()}).strict(),
   z.object({type:z.literal('dockerfile'),dockerfileContent:z.string().min(4).max(65536).refine(v=>!v.includes('\0') && /^\s*(?:#[^\n]*\n|\s)*FROM\s+\S+/im.test(v),'Inline Dockerfile must include a FROM instruction'),envFile:z.string().refine(validEnvFilePath,'Use a relative file path outside Git and build configuration files').optional(),buildResources:buildResourcesSchema.optional()}).strict(),
-  z.object({type:z.literal('upload'),uploadId:z.string().uuid(),filename:z.string().max(255).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),context:z.string().max(255).default('.'),dockerfile:z.string().max(255).default('Dockerfile'),builder:sourceBuilderSchema.default('auto'),envFile:z.string().refine(validEnvFilePath,'Use a relative file path outside Git and build configuration files').optional(),buildResources:buildResourcesSchema.optional()}).strict(),
+  z.object({type:z.literal('upload'),uploadId:entityIdSchema,filename:z.string().max(255).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),context:z.string().max(255).default('.'),dockerfile:z.string().max(255).default('Dockerfile'),builder:sourceBuilderSchema.default('auto'),envFile:z.string().refine(validEnvFilePath,'Use a relative file path outside Git and build configuration files').optional(),buildResources:buildResourcesSchema.optional()}).strict(),
 ]);
 const envSchema = z.object({name:z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(128),value:z.string().max(32000).optional(),secret:z.boolean().optional(),secretRef:z.string().uuid().optional()}).strict();
 const pathPrefixSchema = z.string().min(1).max(128).refine(

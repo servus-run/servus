@@ -46,6 +46,7 @@ import { BackupSettings } from "./BackupSettings.js";
 import { ServiceMetricsHistoryPanel } from "./ServiceMetricsHistory.js";
 import { ServiceLogsHistory } from "./ServiceLogsHistory.js";
 import { VolumeBackupSettings } from "./VolumeBackupSettings.js";
+import { ServiceSecurityPanel } from "./ServiceSecurityPanel.js";
 import { combineEnvironment, formatEnvironment } from "./environment.js";
 import { TerminalBoundary } from "./TerminalBoundary.js";
 import {
@@ -61,6 +62,7 @@ export type ServiceTab =
   | "overview"
   | "source"
   | "deployments"
+  | "security"
   | "environment"
   | "domains"
   | "storage"
@@ -72,6 +74,7 @@ export const serviceTabs: { id: ServiceTab; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "source", label: "Source" },
   { id: "deployments", label: "Deployments" },
+  { id: "security", label: "Security" },
   { id: "environment", label: "Environment" },
   { id: "domains", label: "Domains" },
   { id: "storage", label: "Storage" },
@@ -93,6 +96,7 @@ export function ServiceConfigurationPanel({
   canWrite?: boolean;
 }) {
   if (tab === "source") return <SourcePanel service={service} admin={admin} />;
+  if (tab === "security") return <ServiceSecurityPanel service={service} canWrite={canWrite} />;
   if (tab === "backups") return (service.kind ?? "app") === "app"
     ? <VolumeBackupSettings service={service} canWrite={canWrite} admin={admin} />
     : <>

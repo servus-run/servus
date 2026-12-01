@@ -1,8 +1,9 @@
+import { isEntityId } from '../shared/snowflake.js';
 import { canonicalDnsName } from './acme/dns01.js';
 
 /** Add a distinct HTTPS router without changing the existing HTTP router. */
 export function httpsRouteLabels(serviceId:string, index:number, hostname:string, port:number,centralCertificate=false, pathPrefix?:string):Record<string,string> {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(serviceId) || !Number.isSafeInteger(index) || index < 0 || index > 19 || !Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('Invalid HTTPS route identity.');
+  if (!isEntityId(serviceId) || !Number.isSafeInteger(index) || index < 0 || index > 19 || !Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('Invalid HTTPS route identity.');
   const canonical=canonicalDnsName(hostname);
   if(canonical!==hostname || canonical.endsWith('.localhost'))throw new Error('HTTPS hostname must be public and canonical.');
   const route=`${serviceId.replaceAll('-','')}-${index}`;

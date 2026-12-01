@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync
 import { join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
 import { hostConnectionSchema, type HostConnection } from './host-domain.js';
+import { isEntityId } from './snowflake.js';
 
 const referencePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 // A stable reserved reference keeps the instance connection in the existing encrypted backup inventory.
@@ -53,7 +54,7 @@ export class SecretVault {
   }
 
   databaseBackupKey(backupId: string): Buffer {
-    if (!referencePattern.test(backupId)) throw new Error('Invalid database backup identity.');
+    if (!isEntityId(backupId)) throw new Error('Invalid database backup identity.');
     return Buffer.from(hkdfSync('sha256', this.key, Buffer.from('servus-database-backup-v1'), Buffer.from(backupId, 'ascii'), 32));
   }
 
@@ -131,7 +132,7 @@ export class SecretVault {
 
   /** Read only references authorized for this service and use. */
   getServiceSecret(reference: string, serviceId: string, purpose: 'environment' | 'database' | 'git' | 'backup-storage' | 'registry' | 'git-ssh'): string {
-    if (!referencePattern.test(reference) || !referencePattern.test(serviceId)) throw new Error('Invalid secret identity.');
+    if (!referencePattern.test(reference) || !isEntityId(serviceId)) throw new Error('Invalid secret identity.');
     const db = new Database(this.database, { readonly: true, fileMustExist: true });
     try {
       if (![5,6,7,8,9].includes(Number(db.pragma('user_version', { simple: true })))) throw new Error('Secret purpose metadata is unavailable.');
