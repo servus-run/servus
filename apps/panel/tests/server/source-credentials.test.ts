@@ -7,6 +7,7 @@ import ssh2 from 'ssh2';
 import {Store} from '../../src/server/store.js';
 import {createApp} from '../../src/server/app.js';
 import {hashPassword} from '../../src/server/auth.js';
+import {generateEd25519KeyPair,isValidEd25519KeyBlob} from '../../src/server/source-credentials.js';
 import {registryAuth,registryAuthFromSpec,registryLabels,applyRegistryService} from '../../src/agent/registry-credentials.js';
 import {canonicalRegistry,imageRegistry,normalizeKnownHosts} from '../../src/shared/source-credentials.js';
 import {vi} from 'vitest';
@@ -45,7 +46,20 @@ describe('service-owned registry credentials',()=>{
 });
 
 describe('SSH deploy key configuration',()=>{
-  const hostKey=ssh2.utils.generateKeyPairSync('ed25519').public.split(' ').slice(0,2).join(' '),source={type:'git',repository:'ssh://git@github.com/example/app.git',branch:'main',context:'.',dockerfile:'Dockerfile',ssh:{knownHosts:`github.com ${hostKey}\n`}};
+  const hostKey=generateEd25519KeyPair().public.split(' ').slice(0,2).join(' '),source={type:'git',repository:'ssh://git@github.com/example/app.git',branch:'main',context:'.',dockerfile:'Dockerfile',ssh:{knownHosts:`github.com ${hostKey}\n`}};
+  it('retries Ed25519 key generation when ssh2 returns a leading-zero truncated public key',()=>{
+    const valid=generateEd25519KeyPair({comment:'valid-key'});
+    const truncatedBlob=Buffer.concat([Buffer.from([0,0,0,11]),Buffer.from('ssh-ed25519'),Buffer.from([0,0,0,31]),Buffer.alloc(31,7)]).toString('base64');
+    const spy=vi.spyOn(ssh2.utils,'generateKeyPairSync').mockReturnValueOnce({private:valid.private,public:`ssh-ed25519 ${truncatedBlob} truncated`} as never).mockReturnValueOnce(valid as never);
+    try{
+      const generated=generateEd25519KeyPair({comment:'valid-key'});
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(generated).toEqual(valid);
+      expect(isValidEd25519KeyBlob(generated.public.split(' ')[1]!)).toBe(true);
+    }finally{
+      spy.mockRestore();
+    }
+  });
   it('generates only public metadata in HTTP and immutable encrypted keys in snapshots',async()=>{
     const f=await fixture(),response=await f.create({source});expect(response.statusCode).toBe(202);const{service,action}=response.json(),ssh=service.source.ssh;
     expect(ssh.publicKey).toMatch(/^ssh-ed25519 /);expect(ssh.secretRef).toBeTruthy();expect(response.body).not.toContain('PRIVATE KEY');

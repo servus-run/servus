@@ -20,11 +20,23 @@ export function protectRegistryCredential(serviceId:string,image:string,value:Re
 }
 
 interface SshProtection {vault:SecretVault;put:(value:string,purpose:'git-ssh')=>string;requireOwned:(reference:string,purpose:'git-ssh')=>string}
+export function isValidEd25519KeyBlob(base64Key:string):boolean {
+  const key=Buffer.from(base64Key,'base64');
+  return key.length===51&&key.readUInt32BE(0)===11&&key.subarray(4,15).toString()==='ssh-ed25519'&&key.readUInt32BE(15)===32;
+}
+/** Work around ssh2@1.17.0 stripping leading 0x00 bytes from Ed25519 public keys (1/256 keys). */
+export function generateEd25519KeyPair(options?:{comment?:string}):{private:string;public:string} {
+  for(let attempt=0;attempt<32;attempt++){
+    const generated=options?sshUtils.generateKeyPairSync('ed25519',options):sshUtils.generateKeyPairSync('ed25519');
+    const parts=generated.public.trim().split(/\s+/);
+    if(parts[0]==='ssh-ed25519'&&parts[1]&&isValidEd25519KeyBlob(parts[1]))return generated;
+  }
+  throw new AppError('GIT_SSH_KEY_GENERATION','Failed to generate a valid Ed25519 key pair',500);
+}
 export function protectGitSshCredential(serviceId:string,repository:string,value:GitSshCredential,options:SshProtection):GitSshCredential {
   const input=gitSshCredentialSchema.parse(value),target=parseSshRepository(repository),knownHosts=normalizeKnownHosts(input.knownHosts,repository);
   for(const line of knownHosts.trim().split('\n')){
-    const key=Buffer.from(line.split(' ')[2]!,'base64');
-    if(key.length!==51||key.readUInt32BE(0)!==11||key.subarray(4,15).toString()!=='ssh-ed25519'||key.readUInt32BE(15)!==32)throw new AppError('GIT_SSH_HOST_KEY','Invalid Ed25519 host key',400);
+    if(!isValidEd25519KeyBlob(line.split(' ')[2]!))throw new AppError('GIT_SSH_HOST_KEY','Invalid Ed25519 host key',400);
   }
   let record:GitSshRecord;
   if(input.secretRef){
@@ -34,7 +46,7 @@ export function protectGitSshCredential(serviceId:string,repository:string,value
     if(record.knownHosts===knownHosts)return{knownHosts,publicKey:record.publicKey,secretRef:reference};
     record={...record,knownHosts};
   }else{
-    const generated=sshUtils.generateKeyPairSync('ed25519',{comment:`servus-${serviceId}`});
+    const generated=generateEd25519KeyPair({comment:`servus-${serviceId}`});
     record={kind:'git-ssh-v1',serviceId,repository:target.url.href,privateKey:generated.private,publicKey:generated.public,knownHosts};
   }
   return{knownHosts,publicKey:record.publicKey,secretRef:options.put(JSON.stringify(record),'git-ssh')};

@@ -5,7 +5,6 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {PassThrough} from 'node:stream';
-import ssh2 from 'ssh2';
 import WebSocket from 'ws';
 import {createAgent} from '../../src/agent/app.js';
 import {VolumeBackupRuntime} from '../../src/agent/volume-backups.js';
@@ -16,6 +15,7 @@ import {RedisRestore} from '../../src/agent/redis-restore.js';
 import {RestoreJournal} from '../../src/agent/restore-journal.js';
 import {SecretVault} from '../../src/shared/secrets.js';
 import {Store} from '../../src/server/store.js';
+import {generateEd25519KeyPair} from '../../src/server/source-credentials.js';
 import {normalizeServiceInput} from '../../src/server/configuration.js';
 import {VolumeBackups} from '../../src/server/volume-backups.js';
 import {AppError} from '../../src/server/errors.js';
@@ -92,7 +92,7 @@ describe('integration security boundaries',()=>{
     expect(JSON.stringify(old)).not.toContain('fixture-password');
   });
   it('cannot repurpose a deploy key as environment or registry material even within the same service',()=>{
-    const f=storeFixture(),key=ssh2.utils.generateKeyPairSync('ed25519').public.split(' ').slice(0,2).join(' '),configured=f.store.updateService(f.service.id,{expectedRevision:1,source:{type:'git',repository:'ssh://git@github.com/owner/repo.git',branch:'main',context:'.',dockerfile:'Dockerfile',ssh:{knownHosts:`github.com ${key}`}}},f.actor.id);
+    const f=storeFixture(),key=generateEd25519KeyPair().public.split(' ').slice(0,2).join(' '),configured=f.store.updateService(f.service.id,{expectedRevision:1,source:{type:'git',repository:'ssh://git@github.com/owner/repo.git',branch:'main',context:'.',dockerfile:'Dockerfile',ssh:{knownHosts:`github.com ${key}`}}},f.actor.id);
     if(configured.source?.type!=='git')throw Error('Missing source');const reference=configured.source.ssh!.secretRef!;
     expect(()=>f.store.vault.getServiceSecret(reference,configured.id,'registry')).toThrow('purpose');
     expect(()=>f.store.updateService(configured.id,{expectedRevision:2,environment:[{name:'KEY',secret:true,secretRef:reference}]},f.actor.id)).toThrow('purpose');

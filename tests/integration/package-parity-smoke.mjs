@@ -4,11 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import ssh2 from '/app/node_modules/ssh2/lib/index.js';
 import { Store } from '/app/dist/server/store.js';
 import { createApp } from '/app/dist/server/app.js';
 import { createAgent } from '/app/dist/agent/app.js';
 import { hashPassword } from '/app/dist/server/auth.js';
+import { generateEd25519KeyPair } from '/app/dist/server/source-credentials.js';
 
 const dataDir=mkdtempSync(join(tmpdir(),'servus-package-parity-'));
 let store,app,agent;
@@ -22,7 +22,7 @@ try{
   assert.equal(response.statusCode,202,response.body);const service=response.json().service;
   assert.ok(service.registry.secretRef);assert.equal(service.registry.password,undefined);assert.equal(response.body.includes('synthetic-registry-password'),false);
   const settings=await app.inject({url:`/api/v1/services/${service.id}/volume-backup-settings`,headers});assert.equal(settings.statusCode,200,settings.body);assert.equal(settings.json().settings[0].mountTarget,'/data');
-  const hostKey=ssh2.utils.generateKeyPairSync('ed25519',{comment:'disposable-host'}).public;
+  const hostKey=generateEd25519KeyPair({comment:'disposable-host'}).public;
   const source=store.createService(project.id,{name:'ssh-source',image:'panel-build:pending',hostname:'ssh.internal',port:80,domains:[],source:{type:'git',repository:'ssh://git@git.example.com/team/app.git',branch:'main',context:'.',dockerfile:'Dockerfile',ssh:{knownHosts:`git.example.com ssh-ed25519 ${hostKey.split(' ')[1]}\n`}}},actor.id).service;
   assert.match(source.source.ssh.publicKey,/^ssh-ed25519 /);assert.ok(source.source.ssh.secretRef);assert.equal(JSON.stringify(source).includes('PRIVATE KEY'),false);
   agent=await createAgent({dataDir,token:'synthetic-agent-token',socketPath:join(dataDir,'agent.sock'),dockerSocket:'/never-connect',ingressPort:18080,ingressImage:'unused'},{});await agent.ready();

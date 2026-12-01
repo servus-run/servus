@@ -6,6 +6,15 @@ import { chromium, expect } from '@playwright/test';
 import ssh2 from 'ssh2';
 import '../integration/http-uuid.mjs';
 
+function generateEd25519KeyPair(options) {
+  for (let i = 0; i < 32; i++) {
+    const key = options ? ssh2.utils.generateKeyPairSync('ed25519', options) : ssh2.utils.generateKeyPairSync('ed25519');
+    const blob = Buffer.from(key.public.trim().split(/\s+/)[1] || '', 'base64');
+    if (blob.length === 51 && blob.readUInt32BE(0) === 11 && blob.subarray(4, 15).toString() === 'ssh-ed25519' && blob.readUInt32BE(15) === 32) return key;
+  }
+  throw new Error('Failed to generate a valid Ed25519 key pair');
+}
+
 const root = fileURLToPath(new URL('../../apps/panel', import.meta.url));
 const server = await createServer({ root, server: { port: 0 } });
 await server.listen();
@@ -59,7 +68,7 @@ async function fixture({ service = initialService, admin = true, connected = fal
       saved = { ...saved, ...configuration, revision: saved.revision + 1 };
       if (saved.source.credential?.token) saved.source.credential = { username: saved.source.credential.username, secretRef: '11111111-1111-4111-8111-111111111111' };
       if(saved.registry?.password)saved.registry={server:saved.registry.server,username:saved.registry.username,secretRef:'22222222-2222-4222-8222-222222222222'};
-      if(saved.source.ssh&&!saved.source.ssh.secretRef)saved.source.ssh={knownHosts:saved.source.ssh.knownHosts,secretRef:'33333333-3333-4333-8333-333333333333',publicKey:ssh2.utils.generateKeyPairSync('ed25519').public};
+      if(saved.source.ssh&&!saved.source.ssh.secretRef)saved.source.ssh={knownHosts:saved.source.ssh.knownHosts,secretRef:'33333333-3333-4333-8333-333333333333',publicKey:generateEd25519KeyPair().public};
       return route.fulfill({ status: 200, json: saved });
     }
     if (path.endsWith('/check-source')) {
@@ -262,7 +271,7 @@ try {
   await registrySource.form.getByRole('textbox',{name:'Registry username',exact:true}).fill('new-reader');await expect(registryPassword).toHaveAttribute('required');
   await registryPassword.fill('rotated-fixture-password');await registrySource.form.getByRole('button',{name:'Save configuration'}).click();await expect(registrySource.form.getByText('Configuration saved',{exact:true})).toBeVisible();
   await registrySource.form.getByRole('checkbox',{name:'Authenticate to a private registry'}).uncheck();await registrySource.form.getByRole('button',{name:'Save configuration'}).click();await expect(registrySource.form.getByText('Configuration saved',{exact:true})).toBeVisible();assert.equal(registrySource.patches.at(-1).registry,null);
-  const sshHost=ssh2.utils.generateKeyPairSync('ed25519').public.split(' ').slice(0,2).join(' '),sshPublic=ssh2.utils.generateKeyPairSync('ed25519').public;
+  const sshHost=generateEd25519KeyPair().public.split(' ').slice(0,2).join(' '),sshPublic=generateEd25519KeyPair().public;
   const sshConfig={type:'git',repository:'ssh://git@git.example.test/team/app.git',branch:'main',context:'.',dockerfile:'Dockerfile',ssh:{knownHosts:`git.example.test ${sshHost}\n`,publicKey:sshPublic,secretRef:'44444444-4444-4444-8444-444444444444'}};
   const sshSource=await fixture({service:{...initialService,source:sshConfig}});
   await expect(sshSource.form.getByRole('textbox',{name:'Deploy public key',exact:true})).toHaveValue(sshPublic);

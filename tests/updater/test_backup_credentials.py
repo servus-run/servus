@@ -38,7 +38,7 @@ class EncryptedCredentialTest(unittest.TestCase):
 
     def ssh_record(self):
         # This is a disposable generated keypair, never a user's deployment key.
-        script="const {utils}=require('ssh2');const k=utils.generateKeyPairSync('ed25519',{comment:'snapshot-fixture'});process.stdout.write(JSON.stringify(k));"
+        script="const {utils}=require('ssh2');let k;do{k=utils.generateKeyPairSync('ed25519',{comment:'snapshot-fixture'});}while(Buffer.from(k.public.split(' ')[1],'base64').length!==51);process.stdout.write(JSON.stringify(k));"
         generated=json.loads(subprocess.check_output([NODE,'-e',script],text=True,cwd=ROOT,timeout=10))
         public=generated['public']
         return {'kind':'git-ssh-v1','serviceId':SERVICE,'repository':'ssh://git@git.example.com/team/app.git','privateKey':generated['private'],'publicKey':public,'knownHosts':'git.example.com ssh-ed25519 '+public.split(' ')[1]+'\n'}
