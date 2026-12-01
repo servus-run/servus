@@ -188,7 +188,7 @@ spec/parity/      Comparison scenarios
 
 Each app builds into its own `dist` directory. The root `.data` directory keeps local projects, authentication state and secrets in place. Source paths changed during the workspace migration, but the existing local state directory is retained.
 
-See [AGENTS.md](AGENTS.md) for contribution instructions and [the architecture notes](docs/architecture.md) for process boundaries.
+See [AGENTS.md](AGENTS.md) for contribution instructions and process boundaries.
 
 ## Website
 
