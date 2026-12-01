@@ -40,3 +40,21 @@ it('does not accept a database container with an unhealthy health check',async()
   const f=fixture();(f.info.State as {Running:boolean;Health?:{Status:string}}).Health={Status:'unhealthy'};
   await expect(verifyRestoreDatabase(f.options)).rejects.toThrow('readiness could not be verified');
 });
+
+it('waits when Swarm has not yet transitioned the pre-update task off the previous volume',async()=>{
+  const f=fixture();
+  const previousTask={NodeID:f.plan.inspection.nodeId,Status:{State:'running',ContainerStatus:{ContainerID:f.plan.inspection.sourceContainerId}},Spec:f.plan.previousSpec.TaskTemplate};
+  let calls=0;
+  f.docker.getService=()=>({inspect:async()=>({ID:'service-id',Version:{Index:calls===0?2:3},Spec:f.plan.targetSpec,UpdateStatus:calls===0?undefined:{State:'completed'}})});
+  f.docker.listTasks=async()=>{calls++;return calls===1?[previousTask]:[f.task];};
+  await verifyRestoreDatabase({...f.options,attempts:3,delayMs:0});
+  expect(calls).toBe(2);
+});
+
+it('still rejects when the service remains stuck on the previous volume for all attempts',async()=>{
+  const f=fixture();
+  const previousTask={NodeID:f.plan.inspection.nodeId,Status:{State:'running',ContainerStatus:{ContainerID:f.plan.inspection.sourceContainerId}},Spec:f.plan.previousSpec.TaskTemplate};
+  f.docker.getService=()=>({inspect:async()=>({ID:'service-id',Version:{Index:2},Spec:f.plan.targetSpec,UpdateStatus:undefined})});
+  f.docker.listTasks=async()=>[previousTask];
+  await expect(verifyRestoreDatabase({...f.options,attempts:2,delayMs:0})).rejects.toThrow('task does not match');
+});

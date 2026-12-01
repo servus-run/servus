@@ -28,6 +28,10 @@ export async function verifyRestoreDatabase(options:{docker:Docker;plan:RestoreS
       const task=active[0]!,id=task.Status?.ContainerStatus?.ContainerID;
       const spec=task.Spec&&'ContainerSpec' in task.Spec?task.Spec.ContainerSpec:undefined;
       const mounts=spec?.Mounts??[];
+      if(task.NodeID===inspection.nodeId&&id&&mounts.length===1&&mounts[0]?.Type==='volume'&&mounts[0].Source===otherVolume&&mounts[0].Target===dataPath&&!mounts[0].ReadOnly&&attempt+1<attempts){
+        await delay(delayMs);
+        continue;
+      }
       if(task.NodeID!==inspection.nodeId||!id||mounts.length!==1||mounts[0]?.Type!=='volume'||mounts[0].Source!==volumeName||mounts[0].Target!==dataPath||mounts[0].ReadOnly)throw new Error('Database task does not match the recorded restore volume.');
       const attached=await options.docker.listContainers({all:true,filters:{volume:[volumeName]}});
       const running=[];
@@ -40,6 +44,10 @@ export async function verifyRestoreDatabase(options:{docker:Docker;plan:RestoreS
         let ready=false;try{const result=await execOutput(options.docker,id,['/bin/sh','-c',command]);const health=info.State.Health?.Status;ready=(!health||health==='healthy')&&result.code===0&&result.output.split('\n').some(line=>line.trim()===(options.kind==='redis'?'PONG':'1'));if(ready&&options.kind==='redis'){const denied=await execOutput(options.docker,id,['redis-cli','--no-auth-warning','-h','127.0.0.1','ping']);ready=denied.output.includes('NOAUTH');}}catch{ready=false;}
         if(ready){
           const latest=await options.docker.getService(name).inspect(),again=await options.docker.getContainer(id).inspect();
+          if(latest.ID===service.ID&&isDeepStrictEqual(latest.Spec,expected)&&again.State.Running&&latest.Version?.Index!==service.Version?.Index&&attempt+1<attempts){
+            await delay(delayMs);
+            continue;
+          }
           if(latest.ID!==service.ID||latest.Version?.Index!==service.Version?.Index||!isDeepStrictEqual(latest.Spec,expected)||!again.State.Running)throw new Error('Database service changed during restore verification.');
           return;
         }
