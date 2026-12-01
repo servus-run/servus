@@ -43,28 +43,41 @@ COMPOSE_INGRESS_ARGS = [
     '--providers.docker.network=panel-ingress',
     '--providers.docker.constraints=Label(`panel.compose`,`true`)',
 ]
+SWARM_REFRESH_ARG = '--providers.swarm.refreshSeconds=2'
 
 
 def ingress_without_compose_provider(arguments):
-    """Remove one exact constrained provider block before checking stock/TLS args.
+    """Remove optional pinned provider extensions before checking stock/TLS args.
 
-    Runtime upgrades append the block to existing arguments; fresh ingress may
-    put it before TLS arguments. Every remaining argument still has to match a
-    known configuration. Partial, duplicate and conflicting blocks are refused.
+    Runtime upgrades append the Compose block and Swarm refresh interval to
+    existing arguments; fresh ingress places the refresh interval inside the
+    Swarm provider flags and the Compose block before TLS arguments. Every
+    remaining argument still has to match a known configuration. Partial,
+    duplicate and conflicting flags are refused.
     """
-    if (not isinstance(arguments, list) or not all(isinstance(item, str) for item in arguments) or
-        arguments[:len(TRUSTED_INGRESS_ARGS)] != TRUSTED_INGRESS_ARGS):
+    if not isinstance(arguments, list) or not all(isinstance(item, str) for item in arguments):
         raise ProvisionError('Untrusted ingress arguments')
-    indexes = [index for index in range(len(TRUSTED_INGRESS_ARGS), len(arguments))
-               if arguments[index:index + len(COMPOSE_INGRESS_ARGS)] == COMPOSE_INGRESS_ARGS]
+    remaining = list(arguments)
+    refresh_indexes = [index for index, item in enumerate(remaining) if item == SWARM_REFRESH_ARG]
+    if len(refresh_indexes) > 1:
+        raise ProvisionError('Duplicate Swarm refresh ingress argument')
+    if refresh_indexes:
+        if refresh_indexes[0] != 2 and refresh_indexes[0] < len(TRUSTED_INGRESS_ARGS):
+            raise ProvisionError('Untrusted ingress arguments')
+        del remaining[refresh_indexes[0]]
+    if remaining[:len(TRUSTED_INGRESS_ARGS)] != TRUSTED_INGRESS_ARGS:
+        raise ProvisionError('Untrusted ingress arguments')
+    indexes = [index for index in range(len(TRUSTED_INGRESS_ARGS), len(remaining))
+               if remaining[index:index + len(COMPOSE_INGRESS_ARGS)] == COMPOSE_INGRESS_ARGS]
     if len(indexes) > 1:
         raise ProvisionError('Duplicate Compose ingress provider')
-    remaining = list(arguments)
     if indexes:
         index = indexes[0]
         del remaining[index:index + len(COMPOSE_INGRESS_ARGS)]
     if any(item.startswith('--providers.docker') for item in remaining):
         raise ProvisionError('Untrusted Compose ingress provider')
+    if any(item.startswith('--providers.swarm.refreshSeconds') for item in remaining):
+        raise ProvisionError('Untrusted Swarm refresh ingress argument')
     return remaining
 
 

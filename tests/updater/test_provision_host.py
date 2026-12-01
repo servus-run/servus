@@ -255,12 +255,17 @@ class HostProvisioningTest(unittest.TestCase):
                          'Env':['PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'],'User':''},
                'HostConfig':{'Privileged':False,'PidMode':'','CapAdd':None,'Devices':None,'DeviceRequests':None},
                'Mounts':[{'Source':'/var/run/docker.sock','Destination':'/var/run/docker.sock','RW':False}]}
-        for arguments in (list(module.TRUSTED_INGRESS_ARGS), list(module.TRUSTED_INGRESS_ARGS) + module.COMPOSE_INGRESS_ARGS):
+        fresh_with_refresh = list(module.TRUSTED_INGRESS_ARGS); fresh_with_refresh.insert(2, module.SWARM_REFRESH_ARG)
+        for arguments in (list(module.TRUSTED_INGRESS_ARGS), list(module.TRUSTED_INGRESS_ARGS) + module.COMPOSE_INGRESS_ARGS,
+                          fresh_with_refresh, fresh_with_refresh + module.COMPOSE_INGRESS_ARGS,
+                          list(module.TRUSTED_INGRESS_ARGS) + [module.SWARM_REFRESH_ARG]):
             entry['Config']['Cmd'] = arguments
             runtime=SimpleNamespace(_docker=mock.Mock(side_effect=[(identifier+'\n').encode(),json.dumps([entry]).encode()]),_json=json.loads)
             self.assertEqual(module.trusted_ingress('/root/docker',runtime),[identifier,'panel-ingress','traefik:3.7.13',image])
+        entry['Config']['Cmd'] = list(module.TRUSTED_INGRESS_ARGS) + module.COMPOSE_INGRESS_ARGS
         for change in ('writable','wrong_image','wrong_digest','privileged','command','environment','entrypoint','extra_mount',
-                       'partial_provider','duplicate_provider','unconstrained_provider','remote_provider','foreign_network'):
+                       'partial_provider','duplicate_provider','unconstrained_provider','remote_provider','foreign_network',
+                       'duplicate_refresh','untrusted_refresh','misplaced_refresh'):
             bad=json.loads(json.dumps(entry))
             if change=='writable': bad['Mounts'][0]['RW']=True
             if change=='wrong_image': bad['Config']['Image']='other:latest'
@@ -275,6 +280,9 @@ class HostProvisioningTest(unittest.TestCase):
             if change=='unconstrained_provider': bad['Config']['Cmd'][-1]='--providers.docker.constraints='
             if change=='remote_provider': bad['Config']['Cmd'][-4]='--providers.docker.endpoint=tcp://docker.example.test:2375'
             if change=='foreign_network': bad['Config']['Cmd'][-2]='--providers.docker.network=foreign'
+            if change=='duplicate_refresh': bad['Config']['Cmd'].extend([module.SWARM_REFRESH_ARG, module.SWARM_REFRESH_ARG])
+            if change=='untrusted_refresh': bad['Config']['Cmd'].append('--providers.swarm.refreshSeconds=1')
+            if change=='misplaced_refresh': bad['Config']['Cmd'].insert(0, module.SWARM_REFRESH_ARG)
             runtime=SimpleNamespace(_docker=mock.Mock(side_effect=[(identifier+'\n').encode(),json.dumps([bad]).encode()]),_json=json.loads)
             with self.subTest(change=change), self.assertRaises(module.ProvisionError): module.trusted_ingress('/root/docker',runtime)
 
@@ -303,6 +311,10 @@ class HostProvisioningTest(unittest.TestCase):
                 composed=json.loads(json.dumps(entry))
                 composed['Config']['Cmd'][index:index]=module.COMPOSE_INGRESS_ARGS
                 self.assertEqual(check(composed),[identifier,'panel-ingress','traefik:3.7.13',image])
+        refreshed=json.loads(json.dumps(entry))
+        refreshed['Config']['Cmd'].insert(2, module.SWARM_REFRESH_ARG)
+        refreshed['Config']['Cmd'][len(module.TRUSTED_INGRESS_ARGS)+1:len(module.TRUSTED_INGRESS_ARGS)+1]=module.COMPOSE_INGRESS_ARGS
+        self.assertEqual(check(refreshed),[identifier,'panel-ingress','traefik:3.7.13',image])
         staging=json.loads(json.dumps(entry));staging['Config']['Cmd'].insert(-2,'--certificatesresolvers.servus.acme.caserver=https://acme-staging-v02.api.letsencrypt.org/directory')
         self.assertEqual(check(staging),[identifier,'panel-ingress','traefik:3.7.13',image])
         for change in ('writable_projection','wrong_projection','missing_approval','custom_provider','extra_argument','foreign_volume','remote_volume','volume_alias'):
