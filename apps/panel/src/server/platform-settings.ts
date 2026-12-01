@@ -9,7 +9,7 @@ import type { Store } from './store.js';
 
 const brandingUpdateSchema = z.object({
   brandName: z.string().trim().min(1).max(60).refine((v) => !/[<>&"'`\x00-\x1f]/.test(v), 'Invalid brand name'),
-  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Use a 6-digit hex color like #2563eb'),
+  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Use a 6-digit hex color like #0e7490'),
   logoUrl: z
     .string()
     .trim()

@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { useQuery } from "@tanstack/react-query";
 import { DEFAULT_BRANDING, type PlatformBrandingSettings, type SupportedLocale } from "../shared/platform-settings.js";
 import { api } from "./api.js";
+import { applyAccentToRoot, readStoredAccent } from "./theme.js";
 
 const DICTIONARY: Record<SupportedLocale, Record<string, string>> = {
   en: {
@@ -97,9 +98,16 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     if (brandingQuery.data.brandName) {
       document.title = brandingQuery.data.brandName;
     }
-    if (brandingQuery.data.accentColor) {
-      document.documentElement.style.setProperty("--sv-emerald", brandingQuery.data.accentColor);
-      document.documentElement.style.setProperty("--accent", brandingQuery.data.accentColor);
+    if (!readStoredAccent()) {
+      if (
+        brandingQuery.data.accentColor &&
+        brandingQuery.data.updatedAt &&
+        brandingQuery.data.accentColor.toLowerCase() !== DEFAULT_BRANDING.accentColor.toLowerCase()
+      ) {
+        applyAccentToRoot(brandingQuery.data.accentColor);
+      } else {
+        applyAccentToRoot(null);
+      }
     }
   }, [brandingQuery.data]);
 

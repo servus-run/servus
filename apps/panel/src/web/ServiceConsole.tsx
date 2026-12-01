@@ -37,10 +37,10 @@ export default function ServiceConsole({ service }: { service: Service }) {
       lineHeight: 1.3,
       scrollback: 3_000,
       theme: {
-        background: "#fcfcfc",
-        foreground: "#343434",
-        cursor: "#4a8b65",
-        selectionBackground: "#d5eadf",
+        background: "#0d1117",
+        foreground: "#c9d1d9",
+        cursor: "#22b8cf",
+        selectionBackground: "rgba(34, 184, 207, 0.28)",
       },
     });
     const addon = new FitAddon();

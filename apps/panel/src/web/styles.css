@@ -59,14 +59,14 @@ a {
 }
 button:focus-visible,
 a:focus-visible {
-  outline: 3px solid #e9885e;
-  outline-offset: 3px;
+  outline: 2px solid var(--sv-primary, #0e7490);
+  outline-offset: 2px;
 }
 input:focus,
 textarea:focus {
-  outline: 2px solid #e69e82;
+  outline: 2px solid var(--sv-primary-ring, rgba(14, 116, 144, 0.25));
   outline-offset: 0;
-  border-color: #dc754e;
+  border-color: var(--sv-primary, #0e7490);
 }
 h1,
 h2,

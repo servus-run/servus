@@ -15,7 +15,7 @@ export interface PlatformBrandingSettings {
 
 export const DEFAULT_BRANDING: PlatformBrandingSettings = {
   brandName: 'Servus',
-  accentColor: '#2563eb',
+  accentColor: '#0e7490',
   logoUrl: null,
   defaultLocale: 'en',
   maintenanceMode: false,

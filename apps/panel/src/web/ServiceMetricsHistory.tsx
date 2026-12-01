@@ -92,8 +92,8 @@ function MetricChart({
         aria-label={`${title} history in ${unit}. Latest: ${latest !== null ? formatValue(latest) : "unavailable"}. Peak: ${values.length ? formatValue(peak) : "unavailable"}.`}
       >
         <title>{`${title} (${unit})`}</title>
-        <line x1={padX} y1={height - padY} x2={width - padX} y2={height - padY} stroke="#e2e2e2" strokeWidth="1" />
-        <line x1={padX} y1={padY} x2={width - padX} y2={padY} stroke="#eeeeee" strokeWidth="1" strokeDasharray="3 3" />
+        <line x1={padX} y1={height - padY} x2={width - padX} y2={height - padY} stroke="var(--sv-border-strong)" strokeWidth="1" />
+        <line x1={padX} y1={padY} x2={width - padX} y2={padY} stroke="var(--sv-border)" strokeWidth="1" strokeDasharray="3 3" />
         {generationXs.map((x, index) => (
           <line
             key={`gen-${index}`}
@@ -101,7 +101,7 @@ function MetricChart({
             y1={padY}
             x2={x}
             y2={height - padY}
-            stroke="#6366f1"
+            stroke="var(--sv-primary)"
             strokeWidth="1"
             strokeDasharray="2 2"
           />
@@ -114,7 +114,7 @@ function MetricChart({
             y1={padY}
             x2={x}
             y2={height - padY}
-            stroke="#d97706"
+            stroke="#ffa439"
             strokeWidth="2"
             strokeDasharray="3 2"
           />
@@ -225,7 +225,7 @@ export function ServiceMetricsHistoryPanel({ service }: { service: Service }) {
               samples={samples}
               valueOf={(sample) => sample.cpuPercent}
               formatValue={(value) => `${value.toFixed(1)}%`}
-              stroke="#1f7a4c"
+              stroke="#2ecda7"
               minMax={10}
             />
             <MetricChart
@@ -236,7 +236,7 @@ export function ServiceMetricsHistoryPanel({ service }: { service: Service }) {
                 sample.memoryBytes !== null ? sample.memoryBytes / (1024 * 1024) : null
               }
               formatValue={(value) => `${value.toFixed(1)} MiB`}
-              stroke="#2563eb"
+              stroke="#3399ff"
               minMax={16}
             />
             <MetricChart
@@ -245,7 +245,7 @@ export function ServiceMetricsHistoryPanel({ service }: { service: Service }) {
               samples={samples}
               valueOf={(sample) => sample.containers}
               formatValue={(value) => `${Math.round(value)}`}
-              stroke="#4f46e5"
+              stroke="var(--sv-primary)"
               minMax={2}
             />
           </div>

@@ -120,7 +120,7 @@ import { HostMetricsCard } from "./HostMetricsCard.js";
 import { HostAdminPanel } from "./HostAdminPanel.js";
 import { DatabaseAdminTools } from "./DatabaseAdminTools.js";
 import { I18nProvider, LocaleSwitcher, useI18n } from "./i18n.js";
-import { ThemeProvider, SidebarThemeToggle } from "./theme.js";
+import { ThemeProvider, SidebarThemeToggle, AppearanceSettings } from "./theme.js";
 import { CommandPalette } from "./CommandPalette.js";
 import { MonitorPage } from "./MonitorPage.js";
 import { PlatformSettings } from "./PlatformSettings.js";
@@ -2821,6 +2821,12 @@ function SettingsPage() {
       <aside className="sv-context-sidebar" aria-label="Settings menu">
         <div className="sv-context-section-head"><span>User</span></div>
         <nav className="sv-context-nav" aria-label="Settings sections">
+          <a href="#appearance">
+            <span className="sv-context-nav-label">
+              <Palette size={15} aria-hidden="true" />
+              <span>Appearance</span>
+            </span>
+          </a>
           <a href="#account-access">
             <span className="sv-context-nav-label">
               <ShieldCheck size={15} aria-hidden="true" />
@@ -2870,6 +2876,8 @@ function SettingsPage() {
           <header className="sv-page-header settings-heading">
             <h1>Settings</h1>
           </header>
+
+          <AppearanceSettings />
 
           <section className="settings-group" id="instance" aria-labelledby="settings-instance-heading">
             <h2 id="settings-instance-heading">Instance</h2>
