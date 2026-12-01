@@ -372,9 +372,51 @@ class BackupSchemaV6Test(unittest.TestCase):
                         original.backup(db)
                     original.close()
 
+    def test_v9_accepts_optional_user_preferences_and_validates_rows(self):
+        self.panel(9)
+        with self.database('panel.sqlite') as db:
+            self.create_schema(db, {'user_preferences': backup.PANEL_V9_USER_PREFERENCES_COLUMNS})
+        self.validate()
+        self.execute(
+            'INSERT INTO user_preferences(user_id,dashboard_view,project_services_view,updated_at) VALUES(?,?,?,?)',
+            ('12345678-1234-4123-8123-123456789abc', 'grid', 'list', '2026-12-01T10:00:00.000Z'),
+        )
+        self.execute(
+            'INSERT INTO user_preferences(user_id,dashboard_view,project_services_view,updated_at) VALUES(?,?,?,?)',
+            ('738472938472938472', 'list', 'grid', '2026-12-01T10:05:00.000Z'),
+        )
+        self.validate()
+        for statement in (
+            "UPDATE user_preferences SET user_id='bad-id'",
+            "UPDATE user_preferences SET dashboard_view='cards'",
+            "UPDATE user_preferences SET project_services_view='table'",
+            "UPDATE user_preferences SET updated_at=''",
+            "UPDATE user_preferences SET updated_at=NULL",
+        ):
+            with self.subTest(statement=statement):
+                original = self.real_connect(':memory:')
+                with self.database('panel.sqlite') as db:
+                    db.backup(original)
+                try:
+                    self.execute(statement)
+                    with self.assertRaisesRegex(backup.CaptureError, 'User preferences metadata is invalid'):
+                        self.validate()
+                finally:
+                    with self.database('panel.sqlite') as db:
+                        original.backup(db)
+                    original.close()
+        self.execute('ALTER TABLE user_preferences ADD COLUMN unexpected TEXT')
+        with self.assertRaisesRegex(backup.CaptureError, 'Unsupported database schema'):
+            self.validate()
+
     def test_v8_rejects_v9_schema_additions(self):
         self.panel(8)
         self.execute('CREATE TABLE backup_storage_profiles (id TEXT,name TEXT,destination_ref TEXT,updated_at TEXT,active INTEGER)')
+        with self.assertRaisesRegex(backup.CaptureError, 'Unsupported database schema'):
+            self.validate()
+        self.execute('DROP TABLE backup_storage_profiles')
+        with self.database('panel.sqlite') as db:
+            self.create_schema(db, {'user_preferences': backup.PANEL_V9_USER_PREFERENCES_COLUMNS})
         with self.assertRaisesRegex(backup.CaptureError, 'Unsupported database schema'):
             self.validate()
 

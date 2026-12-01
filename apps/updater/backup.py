@@ -125,6 +125,7 @@ PANEL_V7_ADDITIONS = {
 PANEL_V9_ADDITIONS = {
  'backup_storage_profiles': {'id','name','destination_ref','updated_at','active'},
 }
+PANEL_V9_USER_PREFERENCES_COLUMNS = {'user_id','dashboard_view','project_services_view','updated_at'}
 PANEL_V9_COLUMN_ADDITIONS = {
  'database_backup_settings': {'profile_id','encrypted','retention_policy'},
  'database_backups': {'encrypted','plaintext_size'},
@@ -720,6 +721,7 @@ def _validate_staging(dest_fd,node_fd):
     encrypted=[]; refs=set(); profile_refs=set(); mariadb=set(); git_requirements={}; registry_requirements={}; ssh_requirements={}; dev=os.fstat(dest_fd).st_dev
     with closing(sqlite3.connect(f'file:/proc/self/fd/{dest_fd}/panel.sqlite?mode=ro&immutable=1',uri=True)) as db:
         version=db.execute('PRAGMA user_version').fetchone()[0]
+        has_user_preferences=False
         if version==4: _schema(db,PANEL_SCHEMA,4)
         elif version in (5,6,7,8,9):
             expected={**PANEL_SCHEMA,'service_secret_refs':PANEL_SCHEMA['service_secret_refs']|{'purpose'}}
@@ -727,12 +729,21 @@ def _validate_staging(dest_fd,node_fd):
             if version>=7: expected.update(PANEL_V7_ADDITIONS)
             if version>=9:
                 expected.update(PANEL_V9_ADDITIONS)
+                has_user_preferences=bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_preferences'").fetchone())
+                if has_user_preferences: expected['user_preferences']=PANEL_V9_USER_PREFERENCES_COLUMNS
                 for table,cols in PANEL_V9_COLUMN_ADDITIONS.items(): expected[table]=expected[table]|cols
             _schema(db,expected,version)
         else: raise CaptureError('Unsupported database schema')
         owners=dict(db.execute('SELECT reference,service_id FROM service_secret_refs'))
         purposes=dict(db.execute('SELECT reference,purpose FROM service_secret_refs')) if version>=5 else None
         if version>=9:
+            if has_user_preferences:
+                for user_id,dashboard_view,project_services_view,updated_at in db.execute(
+                    'SELECT user_id,dashboard_view,project_services_view,updated_at FROM user_preferences'):
+                    if (not isinstance(user_id,str) or not ENTITY_ID.fullmatch(user_id) or
+                        dashboard_view not in ('grid','list') or project_services_view not in ('grid','list') or
+                        not isinstance(updated_at,str) or not updated_at):
+                        raise CaptureError('User preferences metadata is invalid')
             profile_ids=set()
             for ident,reference,active in db.execute('SELECT id,destination_ref,active FROM backup_storage_profiles'):
                 if not isinstance(ident,str) or not ENTITY_ID.fullmatch(ident) or type(active) is not int or active not in (0,1):
