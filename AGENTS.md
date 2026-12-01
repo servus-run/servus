@@ -94,7 +94,7 @@ Subagents usually start without parent conversation history. Every delegation pr
   - `deployment` - Linux compose files, systemd units, TLS/maintenance configs, and operator deployment README.
   - `tests` - Installer tests (`tests/install`), dashboard browser QA (`tests/dashboard/browser.test.mjs`), VPS harness (`tests/vps-harness.test.mjs`), updater, and e2e suites.
   - `spec/parity` - Parity scenario definitions (`scenarios.md`) and backlog (`backlog.md`).
-  - `docs` - Automation (`docs/automation.md`), images, and working notes.
+  - `docs` - Automation (`docs/automation.md`) and images.
 - **Toolchain & local startup**:
   - Runtime: Node.js `>=24` (`nvm use`) and `npm@11.19.1` (`packageManager` in root `package.json`), coordinated via npm workspaces + Turborepo. Keep a single root `package-lock.json` (do not create per-app lockfiles; control fixture lockfiles belong only to their standalone test app).
   - Local UI/API sandbox (no Docker daemon needed, mock agent + hot reload + seeded `.data-sandbox`):
