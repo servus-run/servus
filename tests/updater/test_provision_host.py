@@ -329,6 +329,44 @@ class HostProvisioningTest(unittest.TestCase):
             if change=='volume_alias':bad['Mounts'][1]['Source']='/elsewhere'
             with self.subTest(change=change),self.assertRaises(module.ProvisionError):check(bad,storage,data)
 
+    def test_http_ingress_with_approved_host_file_provider_is_trusted(self):
+        identifier='a'*64;image=next(iter(module.TRUSTED_INGRESS_IMAGE_IDS))
+        provider=['--providers.file.directory=/servus-host/dynamic','--providers.file.watch=true']
+        entry={'Id':identifier,'Image':image,'State':{'Running':True},
+            'Config':{'Image':'traefik:3.7.13','Labels':{'com.docker.swarm.service.name':'panel-ingress'},
+                      'Entrypoint':['/entrypoint.sh'],'Cmd':list(module.TRUSTED_INGRESS_ARGS)+provider,
+                      'Env':['PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'],'User':''},
+            'HostConfig':{'Privileged':False,'PidMode':'','CapAdd':None,'Devices':None,'DeviceRequests':None},
+            'Mounts':[{'Type':'bind','Source':'/var/run/docker.sock','Destination':'/var/run/docker.sock','RW':False},
+                      {'Type':'bind','Source':'/var/lib/servus/host-domain','Destination':'/servus-host','RW':False}]}
+        def check(item=entry,data='/var/lib/servus'):
+            runtime=SimpleNamespace(_docker=mock.Mock(side_effect=[(identifier+'\n').encode(),json.dumps([item]).encode()]),_json=json.loads)
+            return module.trusted_ingress('/root/docker',runtime,data_dir=data)
+        self.assertEqual(check(),[identifier,'panel-ingress','traefik:3.7.13',image])
+        composed=json.loads(json.dumps(entry))
+        composed['Config']['Cmd'].insert(2, module.SWARM_REFRESH_ARG)
+        composed['Config']['Cmd'][len(module.TRUSTED_INGRESS_ARGS)+1:len(module.TRUSTED_INGRESS_ARGS)+1]=module.COMPOSE_INGRESS_ARGS
+        self.assertEqual(check(composed),[identifier,'panel-ingress','traefik:3.7.13',image])
+        upgraded=json.loads(json.dumps(entry))
+        upgraded['Config']['Cmd']=list(module.TRUSTED_INGRESS_ARGS)+module.COMPOSE_INGRESS_ARGS+[module.SWARM_REFRESH_ARG]+provider
+        self.assertEqual(check(upgraded),[identifier,'panel-ingress','traefik:3.7.13',image])
+        tail_upgraded=json.loads(json.dumps(entry))
+        tail_upgraded['Config']['Cmd']=list(module.TRUSTED_INGRESS_ARGS)+provider+module.COMPOSE_INGRESS_ARGS+[module.SWARM_REFRESH_ARG]
+        self.assertEqual(check(tail_upgraded),[identifier,'panel-ingress','traefik:3.7.13',image])
+        data_real=self.root/'real-data';data_real.mkdir(mode=0o700);(data_real/'host-domain').symlink_to(self.config)
+        symlinked=json.loads(json.dumps(entry))
+        symlinked['Mounts'][1]['Source']=str(data_real/'host-domain')
+        with self.assertRaises(module.ProvisionError): check(symlinked,str(data_real))
+        for change in ('writable_projection','wrong_projection','missing_approval','custom_provider','extra_mount','extra_arg'):
+            bad=json.loads(json.dumps(entry));data='/var/lib/servus'
+            if change=='writable_projection':bad['Mounts'][1]['RW']=True
+            if change=='wrong_projection':bad['Mounts'][1]['Source']='/var/lib/servus/secrets'
+            if change=='missing_approval':data=None
+            if change=='custom_provider':bad['Config']['Cmd'][-2]='--providers.file.directory=/other'
+            if change=='extra_mount':bad['Mounts'].append({'Type':'bind','Source':'/tmp','Destination':'/etc/traefik','RW':False})
+            if change=='extra_arg':bad['Config']['Cmd'].append('--api.insecure=true')
+            with self.subTest(change=change),self.assertRaises(module.ProvisionError):check(bad,data)
+
     def test_overlapping_or_invalid_paths_are_rejected(self):
         for config,state in ((str(self.config),str(self.config/'nested')),(str(self.config),'/root/../etc'),(str(self.config)+'\t','/root/state')):
             with self.subTest(state=state), self.assertRaises(module.ProvisionError): module.prepare(config,state)

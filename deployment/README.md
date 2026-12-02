@@ -59,8 +59,9 @@ sudo bash scripts/install.sh --source "$PWD"
 
 Dry run checks the platform, options and source layout. It writes no installation files and does not install packages.
 
-The management panel listens on `0.0.0.0:4180` by default. Open the printed
-server-IP URL in your browser, including on a fresh installation. The installer
+The management panel listens on `0.0.0.0:4180` and is also routed automatically
+on port `80` when accessed directly by server IP (for example `http://YOUR_SERVER_IPV4`).
+Open the printed server-IP URL in your browser, including on a fresh installation. The installer
 uses the SSH connection's server IPv4 first, then `--swarm-advertise-addr`, then
 a usable host IPv4. Set `--hostname` or `SERVUS_PUBLIC_URL` to choose the origin
 yourself. Application HTTP ingress uses port 80.
@@ -79,9 +80,9 @@ rerun, including when the first administrator has not been created yet.
 ## First administrator
 
 Open the server-IP URL printed by the installer, such as
-`http://YOUR_SERVER_IPV4:4180`. Create the first administrator with your email
+`http://YOUR_SERVER_IPV4` (or `http://YOUR_SERVER_IPV4:4180` as a fallback). Create the first administrator with your email
 address and a password of at least 8 characters. On a rerun, sign in with your
-existing account. Allow the selected panel port through your VPS firewall.
+existing account. Allow port 80 (and 443 for HTTPS) through your VPS firewall.
 
 Anyone who can reach an unconfigured instance can create its first administrator
 account. Complete setup promptly. Configure HTTPS before entering credentials

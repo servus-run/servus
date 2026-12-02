@@ -371,10 +371,14 @@ def remove(journal,operation,active_env,parent,node_fd,supervisor,daemon,adoptio
                     if not isinstance(mount,dict) or not isinstance(mount.get('Source'),str) or not mount['Source'].startswith('/'):
                         raise LegacyStopError('Container mounts are invalid')
                     mpath=os.path.realpath(mount['Source'])
+                    identity=(cid,labels.get('com.docker.swarm.service.name'),config.get('Image'),item.get('Image'))
                     if cid not in remaining and (mpath==source or mpath.startswith(source+'/') or source.startswith(mpath.rstrip('/')+'/')):
-                        raise LegacyStopError('Another container can access original data')
+                        host_projection=(trusted_ingress is not None and identity==trusted_ingress and
+                                         mount.get('Type')=='bind' and mpath==source+'/host-domain' and
+                                         mount.get('Destination')=='/servus-host' and mount.get('RW') is False)
+                        if not host_projection:
+                            raise LegacyStopError('Another container can access original data')
                     if cid not in remaining and (socket==mpath or socket.startswith(mpath.rstrip('/')+'/')):
-                        identity=(cid,labels.get('com.docker.swarm.service.name'),config.get('Image'),item.get('Image'))
                         if not (trusted_ingress is not None and identity==trusted_ingress and mpath==socket and mount.get('RW') is False):
                             raise LegacyStopError('Another container can access Docker')
         remaining=set(old_ids.values());check(remaining)

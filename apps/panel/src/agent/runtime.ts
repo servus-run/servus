@@ -5,7 +5,16 @@ import { join, resolve } from 'node:path';
 import { SecretVault } from '../shared/secrets.js';
 import { buildSource } from './build.js';
 import { withComposeProvider } from './compose-ingress.js';
-import { httpsRouteLabels, httpsRedirectLabels, supportsManagedHttps, httpsIngressOptions } from './https-routing.js';
+import {
+  HOST_FILE_PROVIDER_ARGS,
+  HOST_FILE_PROVIDER_LABEL,
+  HOST_FILE_PROVIDER_MOUNT_TARGET,
+  HOST_FILE_PROVIDER_VALUE,
+  httpsRouteLabels,
+  httpsRedirectLabels,
+  supportsManagedHttps,
+  httpsIngressOptions,
+} from './https-routing.js';
 import { compileDomainLabels } from './route-labels.js';
 import { compileApplicationEndpointSpec, compileHealthCheck, compileUpdateConfig } from './service-options.js';
 import { LOCAL_TLS_FORWARDER, verifyLocalTlsForwarder } from './https-local-forwarder.js';
@@ -113,7 +122,7 @@ export class DockerRuntime {
     } catch { return undefined; }
   }
 
-  async ensureInfrastructure(): Promise<void> {
+  async ensureInfrastructure(options?: { hostFileProvider?: boolean }): Promise<void> {
     const info = await this.docker.info();
     if (info.Swarm?.LocalNodeState === 'inactive') await this.docker.swarmInit({ AdvertiseAddr: '127.0.0.1', ListenAddr: '0.0.0.0:2377' });
     else if (!info.Swarm?.ControlAvailable) throw new Error('The Docker daemon must be a Swarm manager.');
@@ -142,6 +151,7 @@ export class DockerRuntime {
       return;
     }
     const https=this.vault.httpsIngress() ?? httpsIngressOptions(process.env);
+    const hostFileProvider = Boolean(options?.hostFileProvider);
     let nodeId:string|undefined;
     if(https) {
       if(this.ingressPort!==80)throw new Error('Automatic HTTPS requires public HTTP ingress on port 80.');
@@ -163,11 +173,13 @@ export class DockerRuntime {
     if(https)args.push('--entrypoints.websecure.address=:8443',`--certificatesresolvers.servus.acme.email=${https.email}`,
       '--certificatesresolvers.servus.acme.storage=/letsencrypt/acme.json','--certificatesresolvers.servus.acme.httpchallenge.entrypoint=web',
       ...(https.staging ? ['--certificatesresolvers.servus.acme.caserver=https://acme-staging-v02.api.letsencrypt.org/directory'] : []));
-    await this.docker.createService({ Name: INGRESS_SERVICE, Labels: { 'panel.owner': OWNER,...(https?{'panel.https':'servus-acme-v1'}:{}) },
+    if(hostFileProvider)args.push(...HOST_FILE_PROVIDER_ARGS);
+    await this.docker.createService({ Name: INGRESS_SERVICE, Labels: { 'panel.owner': OWNER,...(https?{'panel.https':'servus-acme-v1'}:{}),...(hostFileProvider?{[HOST_FILE_PROVIDER_LABEL]:HOST_FILE_PROVIDER_VALUE}:{}) },
       TaskTemplate: { ContainerSpec: { Image: this.ingressImage,
         Args:args,
         Mounts: [{ Type: 'bind', Source: '/var/run/docker.sock', Target: '/var/run/docker.sock', ReadOnly: true },
-          ...(https ? [{Type:'volume' as const,Source:'servus-acme',Target:'/letsencrypt',ReadOnly:false}] : [])] },
+          ...(https ? [{Type:'volume' as const,Source:'servus-acme',Target:'/letsencrypt',ReadOnly:false}] : []),
+          ...(hostFileProvider ? [{Type:'bind' as const,Source:join(this.dataDir,'host-domain'),Target:HOST_FILE_PROVIDER_MOUNT_TARGET,ReadOnly:true}] : [])] },
         Networks: [{ Target: INGRESS_NETWORK }], Placement: { Constraints: [nodeId?`node.id==${nodeId}`:'node.role==manager'] }, RestartPolicy: { Condition: 'any' } },
       Mode: { Replicated: { Replicas: 1 } },
       EndpointSpec: { Ports: [{ Protocol: 'tcp', PublishedPort: this.ingressPort, TargetPort: 8080, PublishMode: 'host' },

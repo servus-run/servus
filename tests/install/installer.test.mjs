@@ -505,6 +505,17 @@ test('saved origins reject malformed, unsafe and duplicate configuration without
   f.command('stat','echo 0:644');
   writeFileSync(path,'SERVUS_PUBLIC_URL=https://panel.example.test\nSERVUS_ALLOWED_ORIGINS=https://panel.example.test\n');
   fails(run(f,[path],inspect),/root-owned and mode 0600/);
+  f.command('stat','echo 0:600');
+  writeFileSync(path,'SERVUS_PORT=4180\nSERVUS_PUBLIC_URL=http://132.243.242.194\nSERVUS_ALLOWED_ORIGINS=http://132.243.242.194,http://132.243.242.194:4180,http://localhost:4180,http://127.0.0.1:4180\n',{mode:0o600});
+  succeeds(run(f,[path],inspect));
+  writeFileSync(path,'SERVUS_PORT=4280\nSERVUS_PUBLIC_URL=http://132.243.242.194\nSERVUS_ALLOWED_ORIGINS=http://132.243.242.194,http://132.243.242.194:4280,http://localhost:4280\n',{mode:0o600});
+  succeeds(run(f,[path],inspect));
+  writeFileSync(path,'SERVUS_PORT=4180\nSERVUS_PUBLIC_URL=http://132.243.242.194\nSERVUS_ALLOWED_ORIGINS=http://132.243.242.194,http://132.243.242.194:8888\n',{mode:0o600});
+  fails(run(f,[path],inspect),/Invalid saved origin configuration/);
+  writeFileSync(path,'SERVUS_PORT=4180\nSERVUS_PUBLIC_URL=http://panel.example.test:4180\nSERVUS_ALLOWED_ORIGINS=http://panel.example.test:4180,http://panel.example.test:9999\n',{mode:0o600});
+  fails(run(f,[path],inspect),/Invalid saved origin configuration/);
+  writeFileSync(path,'SERVUS_PUBLIC_URL=https://panel.example.test\nSERVUS_ALLOWED_ORIGINS=https://panel.example.test,http://panel.example.test:4180\n',{mode:0o600});
+  fails(run(f,[path],inspect),/Invalid saved origin configuration/);
 });
 
 test('rerun rejects an invalid stored proxy secret before changing configuration', () => {

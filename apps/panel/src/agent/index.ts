@@ -1,7 +1,6 @@
 import { existsSync, unlinkSync, chmodSync } from 'node:fs';
-import { createAgent } from './app.js';
+import { createAgent, ensureAgentDefaultIngress } from './app.js';
 import { agentConfig } from './config.js';
-import { ensureHostDomainIngress, hasActiveHostDomain } from './host-domain.js';
 import { AgentMaintenanceGate } from './maintenance.js';
 import { DockerRuntime } from './runtime.js';
 import { startSupervisorControl, supervisorConfig } from '../shared/supervisor-entrypoint.js';
@@ -32,34 +31,43 @@ const stopBootIngress = () => {
   if (bootIngressTimer) { clearTimeout(bootIngressTimer); bootIngressTimer = undefined; }
 };
 const unregisterBootIngress = maintenance?.registerCloser(stopBootIngress);
-if (runtime.vault.hostConnection()?.hostname || hasActiveHostDomain(config.dataDir)) {
-  const delays = [250, 1000, 2000, 4000, 8000, 15000];
+{
+  const delays = [500, 1500, 3000, 5000, 10000, 20000, 30000];
   let attempt = 0;
+  let lastError: unknown;
+  const scheduleNext = () => {
+    if (!stopping && attempt < delays.length) {
+      bootIngressTimer = setTimeout(() => { void run(); }, delays[attempt++]!);
+      bootIngressTimer.unref();
+      return;
+    }
+    if (!stopping && lastError) {
+      const detail = lastError instanceof Error ? lastError.message : String(lastError);
+      console.warn(`Default panel ingress bootstrap did not complete: ${runtime.vault.redact(detail)}`);
+    }
+    unregisterBootIngress?.();
+  };
   const run = async () => {
     if (stopping) return;
     const release = maintenance?.admit();
     if (maintenance && !release) {
-      if (!stopping && attempt < delays.length) {
-        bootIngressTimer = setTimeout(() => { void run(); }, delays[attempt++]!);
-        bootIngressTimer.unref();
-      }
+      scheduleNext();
       return;
     }
-    let connected = false;
-    try { connected = await ensureHostDomainIngress(runtime); } catch { /* retry while API container boots */ }
-    finally { release?.(); }
-    if (connected) { unregisterBootIngress?.(); return; }
-    if (!stopping && attempt < delays.length) {
-      bootIngressTimer = setTimeout(() => { void run(); }, delays[attempt++]!);
-      bootIngressTimer.unref();
-    } else {
-      unregisterBootIngress?.();
+    let outcome: 'done' | 'retry' = 'retry';
+    try {
+      outcome = await ensureAgentDefaultIngress(app);
+      lastError = undefined;
+    } catch (error) {
+      lastError = error;
+    } finally {
+      release?.();
     }
+    if (outcome === 'done') { unregisterBootIngress?.(); return; }
+    scheduleNext();
   };
   bootIngressTimer = setTimeout(() => { void run(); }, delays[attempt++]!);
   bootIngressTimer.unref();
-} else {
-  unregisterBootIngress?.();
 }
 console.log(`Local agent listening on ${config.socketPath}`);
 for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, async () => { stopBootIngress(); unregisterBootIngress?.(); control?.abort(); await app.close(); process.exit(process.exitCode || 0); });

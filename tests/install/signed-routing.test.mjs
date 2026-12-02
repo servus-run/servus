@@ -34,18 +34,23 @@ test('existing supervised installations reject the legacy installer path',()=>{
   const {result,built}=runFixture(true); assert.notEqual(result.status,0); assert.match(result.stderr,/supervised installation must be managed/); assert.equal(built,'');
 });
 
-test('fresh signed install exposes the server IP and preserves localhost origins',()=>{
+test('fresh signed install exposes the server IP on port 80 and preserves fallback port and localhost origins',()=>{
   const {result}=runFixture(); assert.equal(result.status,0,result.stderr);
-  assert.match(result.stdout,/signed-route bind=0\.0\.0\.0 origin=http:\/\/192\.0\.2\.10:4180/);
-  assert.match(result.stdout,/origins=http:\/\/192\.0\.2\.10:4180,http:\/\/localhost:4180,http:\/\/127\.0\.0\.1:4180/);
+  assert.match(result.stdout,/signed-route bind=0\.0\.0\.0 origin=http:\/\/192\.0\.2\.10\b/);
+  assert.match(result.stdout,/origins=http:\/\/192\.0\.2\.10,http:\/\/192\.0\.2\.10:4180,http:\/\/localhost:4180,http:\/\/127\.0\.0\.1:4180/);
 });
 test('panel origin prefers the SSH server IPv4 to the Swarm advertise address',()=>{
   const {result}=runFixture(false,{SSH_CONNECTION:'198.51.100.8 40000 203.0.113.20 22'},['--swarm-advertise-addr','10.19.0.6']);
-  assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/origin=http:\/\/203\.0\.113\.20:4180/);
+  assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/origin=http:\/\/203\.0\.113\.20\b/);
+  assert.match(result.stdout,/origins=http:\/\/203\.0\.113\.20,http:\/\/203\.0\.113\.20:4180,/);
 });
 test('panel origin uses the explicit Swarm address when SSH has no usable IPv4',()=>{
   const {result}=runFixture(false,{SSH_CONNECTION:'2001:db8::1 40000 2001:db8::2 22'},['--swarm-advertise-addr','203.0.113.21']);
-  assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/origin=http:\/\/203\.0\.113\.21:4180/);
+  assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/origin=http:\/\/203\.0\.113\.21\b/);
+});
+test('custom non-80 ingress port keeps explicit management port in the default server IP origin',()=>{
+  const {result}=runFixture(false,{},['--ingress-port','28080']);
+  assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/origin=http:\/\/192\.0\.2\.10:4180/);
 });
 test('fresh signed install honors the explicit loopback bind',()=>{
   const {result}=runFixture(false,{SERVUS_BIND_ADDRESS:'127.0.0.1',SSH_CONNECTION:'198.51.100.8 40000 203.0.113.20 22'});
@@ -56,4 +61,12 @@ test('explicit panel hostname and public origin override automatic server detect
   assert.equal(named.result.status,0,named.result.stderr);assert.match(named.result.stdout,/origin=http:\/\/panel\.example\.test:4180/);
   const proxied=runFixture(false,{SERVUS_PUBLIC_URL:'https://panel.example.test'});
   assert.equal(proxied.result.status,0,proxied.result.stderr);assert.match(proxied.result.stdout,/origin=https:\/\/panel\.example\.test/);
+  const proxiedWithIpHost=runFixture(false,{SERVUS_PUBLIC_URL:'https://panel.example.test'},['--hostname','203.0.113.10']);
+  assert.equal(proxiedWithIpHost.result.status,0,proxiedWithIpHost.result.stderr);
+  assert.match(proxiedWithIpHost.result.stdout,/origin=https:\/\/panel\.example\.test\b/);
+  assert.doesNotMatch(proxiedWithIpHost.result.stdout,/203\.0\.113\.10/);
+  const explicitHttpIp=runFixture(false,{SERVUS_PUBLIC_URL:'http://203.0.113.10:4180'},['--hostname','203.0.113.10']);
+  assert.equal(explicitHttpIp.result.status,0,explicitHttpIp.result.stderr);
+  assert.match(explicitHttpIp.result.stdout,/origin=http:\/\/203\.0\.113\.10:4180\b/);
+  assert.match(explicitHttpIp.result.stdout,/origins=http:\/\/203\.0\.113\.10:4180,http:\/\/203\.0\.113\.10,/);
 });

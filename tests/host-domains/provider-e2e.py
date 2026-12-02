@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix='servus-host-provider-') as temporary:
     subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(root/'key.pem'),'-out',str(root/'cert.pem'),'-days','2','-subj','/CN='+host,'-addext','subjectAltName=DNS:'+host+',DNS:*.'+host],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     cert=(root/'cert.pem').read_text()
     expected=hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest()
-    program="""import {readFileSync} from 'node:fs';import{X509Certificate}from'node:crypto';import{installHostCertificateFiles}from'./dist/agent/host-domain.js';const certificate=readFileSync('/fixture/cert.pem','utf8');installHostCertificateFiles('/fixture',{hostname:'abc123.host.servus.run',certificate,privateKey:readFileSync('/fixture/key.pem','utf8'),expiresAt:new Date(new X509Certificate(certificate).validTo).toISOString(),staging:false});"""
+    program="""import {readFileSync} from 'node:fs';import{X509Certificate}from'node:crypto';import{installHostCertificateFiles,installPanelIpRouteFile}from'./dist/agent/host-domain.js';const certificate=readFileSync('/fixture/cert.pem','utf8');installPanelIpRouteFile('/fixture');installHostCertificateFiles('/fixture',{hostname:'abc123.host.servus.run',certificate,privateKey:readFileSync('/fixture/key.pem','utf8'),expiresAt:new Date(new X509Certificate(certificate).validTo).toISOString(),staging:false});"""
     docker('run','--rm','--network','none','--user',str(os.getuid())+':'+str(os.getgid()),'--mount','type=bind,source='+temporary+',target=/fixture','--entrypoint','node',image,'--input-type=module','-e',program)
     try:
         docker('network','create','--label','servus.host-test='+run_id,network)
@@ -46,7 +46,43 @@ with tempfile.TemporaryDirectory(prefix='servus-host-provider-') as temporary:
         connection=http.client.HTTPConnection('127.0.0.1',port(ingress,8080),timeout=5)
         connection.request('GET','/api/v1/health',headers={'Host':host})
         response=connection.getresponse();assert response.status in (301,308);assert response.getheader('Location')=='https://'+host+'/api/v1/health';response.read();connection.close()
-        print('PASS: real Traefik loaded generated provider file, exact TLS certificate, panel route and HTTPS redirect.')
+        connection=http.client.HTTPConnection('127.0.0.1',port(ingress,8080),timeout=5)
+        connection.request('GET','/api/v1/health',headers={'Host':'132.243.242.194'})
+        response=connection.getresponse();assert response.status==200;assert json.loads(response.read())=={'status':'ok'};connection.close()
+        connection=http.client.HTTPConnection('127.0.0.1',port(ingress,8080),timeout=5)
+        connection.request('GET','/api/v1/health',headers={'Host':'132.243.242.194:80'})
+        response=connection.getresponse();assert response.status==200;assert json.loads(response.read())=={'status':'ok'};connection.close()
+        connection=http.client.HTTPConnection('127.0.0.1',port(ingress,8080),timeout=5)
+        connection.request('GET','/api/v1/health',headers={'Host':'[2001:db8::1]'})
+        response=connection.getresponse();assert response.status==200;assert json.loads(response.read())=={'status':'ok'};connection.close()
+        app_backend='servus-host-app-override-'+run_id
+        containers.append(app_backend)
+        docker('run','-d','--name',app_backend,'--label','servus.host-test='+run_id,'--network',network,'--network-alias','servus-ip-app','--entrypoint','node',image,'-e',"require('node:http').createServer((q,s)=>{s.setHeader('content-type','application/json');s.end(JSON.stringify({app:'override'}))}).listen(8081,'0.0.0.0')")
+        override_file=root/'host-domain'/'dynamic'/'app-override.yaml'
+        override_file.write_text(json.dumps({'http':{'routers':{'app-ip-override':{'entryPoints':['web'],'rule':'Host(`132.243.242.194`)','service':'app-ip-override'}},'services':{'app-ip-override':{'loadBalancer':{'servers':[{'url':'http://servus-ip-app:8081'}]}}}}}),encoding='utf8')
+        override_ok=False
+        for _ in range(20):
+            connection=http.client.HTTPConnection('127.0.0.1',port(ingress,8080),timeout=5)
+            connection.request('GET','/api/v1/health',headers={'Host':'132.243.242.194'})
+            response=connection.getresponse();body=response.read();connection.close()
+            if response.status==200 and json.loads(body)=={'app':'override'}:
+                override_ok=True;break
+            time.sleep(0.5)
+        assert override_ok,'Higher-priority app route on literal IP did not override panel IP fallback'
+        override_file.unlink()
+        restored_ok=False
+        for _ in range(20):
+            connection=http.client.HTTPConnection('127.0.0.1',port(ingress,8080),timeout=5)
+            connection.request('GET','/api/v1/health',headers={'Host':'132.243.242.194'})
+            response=connection.getresponse();body=response.read();connection.close()
+            if response.status==200 and json.loads(body)=={'status':'ok'}:
+                restored_ok=True;break
+            time.sleep(0.5)
+        assert restored_ok,'Panel IP fallback did not resume after removing app route'
+        connection=http.client.HTTPConnection('127.0.0.1',port(ingress,8080),timeout=5)
+        connection.request('GET','/api/v1/health',headers={'Host':'unknown.example.com'})
+        response=connection.getresponse();assert response.status==404;response.read();connection.close()
+        print('PASS: real Traefik loaded generated provider files, exact TLS certificate, IP default route, panel route and HTTPS redirect.')
     finally:
         for name in reversed(containers):
             try:

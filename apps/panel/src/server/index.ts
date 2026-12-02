@@ -16,6 +16,7 @@ const app = await createApp({
   runtimeStatus,
   logger: true,
   allowedOrigins: process.env.PANEL_ALLOWED_ORIGINS?.split(',').map(value=>value.trim()).filter(Boolean),
+  allowDefaultPortIpOrigins: process.env.PANEL_INGRESS_PORT === '80',
   secureCookies: process.env.PANEL_SECURE_COOKIES === 'true',
   trustedProxySecret: loadTrustedProxySecret(process.env),
   maintenance,

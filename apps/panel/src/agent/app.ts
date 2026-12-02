@@ -38,7 +38,7 @@ import { migrateManagedHttps } from './https-migration-run.js';
 import { inspectManagedCertificate } from './managed-certificate.js';
 import { inspectAcmeFailure } from './managed-certificate-events.js';
 import { CertificateRetryError, planCertificateRetry } from './certificate-retry.js';
-import { configureHostDomain } from './host-domain.js';
+import { configureHostDomain, ensurePanelDefaultIngress } from './host-domain.js';
 import { inspectHostCertificate } from './host-certificate.js';
 import { hostCertificateSchema } from '../shared/host-domain.js';
 import { databaseAccessSchema } from '../shared/database-access.js';
@@ -102,6 +102,13 @@ type JournalRow = {
   operation_stage: 'applying' | 'rolling_back'; previous_error: string | null;
 };
 type AgentRuntime = Pick<DockerRuntime, 'status' | 'inspectService' | 'apply'> & Partial<Pick<DockerRuntime, 'containers' | 'metrics' | 'logs' | 'consoleContainer' | 'databaseNetwork' | 'databasePortSuggestion'>>;
+const defaultIngressHooks = new WeakMap<object, () => Promise<'done' | 'retry'>>();
+
+export async function ensureAgentDefaultIngress(app: object): Promise<'done' | 'retry'> {
+  const hook = defaultIngressHooks.get(app);
+  if (!hook) throw new Error('Agent default ingress hook is not registered.');
+  return await hook();
+}
 
 export async function createAgent(config = agentConfig(), runtime: AgentRuntime = new DockerRuntime(config.dockerSocket, config.ingressPort, config.ingressImage, config.dataDir), maintenance?: AgentMaintenanceGate) {
   const app = Fastify({ logger: false, bodyLimit: 512 * 1024 });
@@ -723,5 +730,35 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     return reply.code(422).send({ error: { code: 'RUNTIME_FAILED', message: vault.redact(message(error)) } });
   });
   app.addHook('onClose', async () => { await Promise.allSettled([...active.values(),...(ingressTask?[ingressTask]:[])]); journal.close(); });
+  const ensureDefaultIngress = async (): Promise<'done' | 'retry'> => {
+    if (!(runtime instanceof DockerRuntime)) return 'done';
+    try {
+      if (ingressRecoveryError || ingressJournal.load()) return 'done';
+    } catch {
+      return 'done';
+    }
+    if (
+      ingressBusy ||
+      active.size ||
+      locks.size ||
+      restores.hasUnresolved() ||
+      volumeBackups?.hasUnresolved() ||
+      composeRunning() ||
+      journal.prepare("SELECT 1 FROM operations WHERE state='running' LIMIT 1").get()
+    ) {
+      return 'retry';
+    }
+    ingressBusy = true;
+    const task = ensurePanelDefaultIngress(runtime);
+    ingressTask = task;
+    try {
+      await task;
+      return 'done';
+    } finally {
+      ingressTask = undefined;
+      ingressBusy = false;
+    }
+  };
+  defaultIngressHooks.set(app, ensureDefaultIngress);
   return app;
 }

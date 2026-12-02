@@ -113,20 +113,38 @@ export async function ingressStatus(docker: Docker, id: string, hostname: string
   const exec = await docker.getContainer(id).exec({ Cmd: ['nc', '-w', '4', '127.0.0.1', '8080'], AttachStdin: true, AttachStdout: true, AttachStderr: true });
   const stream = await exec.start({ hijack: true, stdin: true });
   const stdout = new PassThrough(), stderr = new PassThrough();
+  const parseHeaderStatus = (raw: string): number | undefined => {
+    const status = raw.match(/^HTTP\/1\.[01] (\d{3}) /)?.[1];
+    if (!status) return undefined;
+    // Responses carrying X-Servus-Panel came from the panel's fallback IP route,
+    // not from a deployed application route on that host.
+    if (/^x-servus-panel:\s*1\r?$/im.test(raw)) return 404;
+    return Number(status);
+  };
   try {
     return await new Promise<number>((resolvePromise, reject) => {
       let headers = '';
-      const timer = setTimeout(() => reject(new Error('Ingress HTTP response timed out.')), 5000);
-      const cleanup = () => clearTimeout(timer);
+      let settled = false;
+      const timer = setTimeout(() => { if (!settled) { settled = true; reject(new Error('Ingress HTTP response timed out.')); } }, 5000);
+      const done = (fn: () => void) => { if (!settled) { settled = true; clearTimeout(timer); fn(); } };
       stdout.on('data', chunk => {
         headers += chunk.toString();
-        const status = headers.match(/^HTTP\/1\.[01] (\d{3}) /)?.[1];
-        if (status) { cleanup(); resolvePromise(Number(status)); }
-        else if (headers.length > 8192) { cleanup(); reject(new Error('Invalid ingress HTTP response.')); }
+        const headerEnd = headers.indexOf('\r\n\r\n');
+        if (headerEnd !== -1) {
+          const parsed = parseHeaderStatus(headers.slice(0, headerEnd));
+          if (parsed !== undefined) done(() => resolvePromise(parsed));
+          else done(() => reject(new Error('Invalid ingress HTTP response.')));
+        } else if (headers.length > 8192) {
+          done(() => reject(new Error('Invalid ingress HTTP response.')));
+        }
       });
       stderr.resume();
-      stream.on('error', error => { cleanup(); reject(error); });
-      stream.on('end', () => { cleanup(); reject(new Error('Ingress closed before sending an HTTP status.')); });
+      stream.on('error', error => done(() => reject(error)));
+      stream.on('end', () => {
+        const parsed = parseHeaderStatus(headers);
+        if (parsed !== undefined) done(() => resolvePromise(parsed));
+        else done(() => reject(new Error('Ingress closed before sending an HTTP status.')));
+      });
       docker.modem.demuxStream(stream, stdout, stderr);
       stream.write(`GET / HTTP/1.1\r\nHost: ${hostname}\r\nConnection: close\r\n\r\n`);
     });

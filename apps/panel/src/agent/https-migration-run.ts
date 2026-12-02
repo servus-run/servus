@@ -18,7 +18,7 @@ export async function migrateManagedHttps(runtime:DockerRuntime,journal:HttpsMig
   if(supportsManagedHttps(current.spec))throw new Error('Managed HTTPS ingress is already configured.');
   const network=await runtime.docker.getNetwork('panel-ingress').inspect(),networks=current.spec.TaskTemplate?.Networks??[];
   if(network.Labels?.['panel.owner']!==OWNER || network.Driver!=='overlay' || network.Attachable!==true || networks.length!==1 || networks[0]?.Target!==network.Id)throw new Error('The managed ingress network cannot be verified.');
-  const target=planHttpsIngressMigration(current.spec,node,settings,access);
+  const target=planHttpsIngressMigration(current.spec,node,settings,access,runtime.dataDir);
   await driver.waitHealthy(current.spec);
   const image=await probe.localAgentImage(runtime.docker);
   if(access==='direct' && !await probe.hostTcpPortAvailable(runtime.docker,image,443))throw new Error('Port 443 is already in use. It must be available before enabling automatic HTTPS.');

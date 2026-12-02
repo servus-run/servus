@@ -56,7 +56,11 @@ def main():
         class Docker:
             def call(self,*values,**kwargs):return policy._docker(docker_config,*values,**kwargs)
             def inspect(self,*ids):return policy._json(self.call('inspect',*ids))
-        docker=Docker();ingress=provision.trusted_ingress(docker_config,policy);ingress=tuple(ingress) if ingress is not None else None
+        old_source=None
+        try:
+            old_source=policy._env(policy._read_private_file(args.old_env,65536)).get('SERVUS_DATA_DIR')
+        except Exception: old_source=None
+        docker=Docker();ingress=provision.trusted_ingress(docker_config,policy,data_dir=old_source);ingress=tuple(ingress) if ingress is not None else None
         name='legacy-early-rollback-'+args.operation+'-'+secrets.token_hex(8)
         root=supervisor._trusted_directory(str(state),0o700)
         try:os.mkdir(name,0o700,dir_fd=root);os.fsync(root)

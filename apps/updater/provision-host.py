@@ -326,12 +326,24 @@ def prepare_runtime(config_dir, install_dir, supervisor, *, inherited_lock=None,
 
 
 
+def _valid_host_projection_mount(mounts, data_dir):
+    if (not isinstance(data_dir, str) or not data_dir.startswith('/') or data_dir == '/' or os.path.normpath(data_dir) != data_dir):
+        return False
+    host = [m for m in mounts if m.get('Destination') == '/servus-host']
+    return (len(host) == 1 and host[0].get('Type') == 'bind' and host[0].get('RW') is False and
+            host[0].get('Source') == data_dir + '/host-domain' and
+            os.path.realpath(host[0]['Source']) == os.path.realpath(data_dir) + '/host-domain')
+
+
 def managed_ingress_mounts(config, mounts, docker_config, runtime, data_dir):
-    """Recognize only the managed HTTPS extension of the pinned stock ingress."""
+    """Recognize only the managed HTTPS and/or host-file-provider extensions of the pinned stock ingress."""
     args = config.get('Cmd')
     if not isinstance(args, list) or args[:len(TRUSTED_INGRESS_ARGS)] != TRUSTED_INGRESS_ARGS:
         return False
     extra = args[len(TRUSTED_INGRESS_ARGS):]
+    provider = ['--providers.file.directory=/servus-host/dynamic', '--providers.file.watch=true']
+    if extra == provider:
+        return len(mounts) == 2 and _valid_host_projection_mount(mounts, data_dir)
     if (len(extra) < 4 or extra[0] != '--entrypoints.websecure.address=:8443' or
             not isinstance(extra[1], str) or not extra[1].startswith('--certificatesresolvers.servus.acme.email=') or
             not re.fullmatch(r'[^@\s=]{1,128}@[^@\s=]{1,128}\.[^@\s=]{1,63}', extra[1].partition('=')[2]) or
@@ -341,7 +353,6 @@ def managed_ingress_mounts(config, mounts, docker_config, runtime, data_dir):
     extra = extra[4:]
     staging = '--certificatesresolvers.servus.acme.caserver=https://acme-staging-v02.api.letsencrypt.org/directory'
     if extra[:1] == [staging]: extra = extra[1:]
-    provider = ['--providers.file.directory=/servus-host/dynamic', '--providers.file.watch=true']
     if extra not in ([], provider): return False
     projection = extra == provider
     if len(mounts) != (3 if projection else 2): return False
@@ -356,14 +367,8 @@ def managed_ingress_mounts(config, mounts, docker_config, runtime, data_dir):
             volume.get('Labels') != {'panel.owner': 'self-hosted-panel', 'panel.purpose': 'acme'} or
             volume.get('Mountpoint') != acme[0].get('Source')):
         return False
-    if projection:
-        if (not isinstance(data_dir, str) or not data_dir.startswith('/') or data_dir == '/' or os.path.normpath(data_dir) != data_dir):
-            return False
-        host = [m for m in mounts if m.get('Destination') == '/servus-host']
-        if (len(host) != 1 or host[0].get('Type') != 'bind' or host[0].get('RW') is not False or
-                host[0].get('Source') != data_dir + '/host-domain' or
-                os.path.realpath(host[0]['Source']) != os.path.realpath(data_dir) + '/host-domain'):
-            return False
+    if projection and not _valid_host_projection_mount(mounts, data_dir):
+        return False
     return True
 
 

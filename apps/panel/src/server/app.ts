@@ -67,9 +67,27 @@ const restoreStatusSchema = z.object({
   canRollback:z.literal(true).optional(),restoreDirection:z.literal('rollback').optional(),redisRecoveryRequired:z.literal(true).optional(),
 }).strict().refine(value=>!value.recoveryReason||(value.recoveryReason==='legacy_upload_unverified'?value.phase==='uploading':value.phase==='importing'));
 
+const PUBLIC_IPV4_HTTP_ORIGIN = /^http:\/\/((?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])):([0-9]{1,5})$/;
+
+/** Allow default port 80 IP origins alongside explicitly configured public IPv4 HTTP origins. */
+export function expandPublicIpOrigins(origins: Iterable<string>): Set<string> {
+  const expanded = new Set(origins);
+  for (const origin of origins) {
+    const match = PUBLIC_IPV4_HTTP_ORIGIN.exec(origin);
+    if (!match) continue;
+    const ip = match[1]!;
+    const port = Number(match[2]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+    const firstOctet = Number(ip.split('.', 1)[0]);
+    if (firstOctet === 0 || firstOctet === 127 || ip.startsWith('169.254.') || firstOctet >= 224) continue;
+    expanded.add(`http://${ip}`);
+  }
+  return expanded;
+}
+
 export interface AppOptions {
   dataDir: string; webDir?: string; store?: Store; securityStore?: SecurityStore; logger?: boolean;
-  runtimeStatus?: () => Promise<RuntimeStatus>; allowedOrigins?: string[]; secureCookies?: boolean;
+  runtimeStatus?: () => Promise<RuntimeStatus>; allowedOrigins?: string[]; allowDefaultPortIpOrigins?: boolean; secureCookies?: boolean;
   agentRequest?:typeof defaultAgentRequest; agentConnection?:{socketPath:string;token:string};
   databaseExport?:typeof agentDatabaseExport;
   trustedProxySecret?: string;
@@ -142,13 +160,15 @@ export async function createApp(options: AppOptions) {
     });
     app.addHook('onResponse',async req=>{requestReleases.get(req)?.();});
   }
-  const allowedOrigins = new Set(options.allowedOrigins ?? ['http://localhost:4180','http://127.0.0.1:4180','http://localhost:4181','http://127.0.0.1:4181']);
+  const baseOrigins = options.allowedOrigins ?? ['http://localhost:4180','http://127.0.0.1:4180','http://localhost:4181','http://127.0.0.1:4181'];
+  const allowedOrigins = options.allowDefaultPortIpOrigins ? expandPublicIpOrigins(baseOrigins) : new Set(baseOrigins);
   const hostDomains=new HostDomainManager(store,options.hostDomains,(path,input,requestOptions)=>runtimeRequest(path,input,{...options.agentConnection,...requestOptions}),origin=>allowedOrigins.add(origin),maintenance?()=>maintenance.admit():undefined);
   app.addHook('onRequest', async (req, reply) => {
     reply.header('X-Content-Type-Options','nosniff');
     reply.header('Referrer-Policy','same-origin');
     reply.header('X-Frame-Options','DENY');
     reply.header('Cache-Control','no-store');
+    reply.header('X-Servus-Panel','1');
     if(trustedProxyRequest(req,options.trustedProxySecret)) {
       const forwarded=req.headers['x-servus-client-ip'];
       if(typeof forwarded!=='string'||!normalizeClientAddress(forwarded))throw new AppError('INVALID_PROXY_ADDRESS','Invalid proxy client address',400);

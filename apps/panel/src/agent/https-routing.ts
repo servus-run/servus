@@ -1,6 +1,16 @@
+import { join } from 'node:path';
 import { isEntityId } from '../shared/snowflake.js';
 import { escapeTraefikRuleValue } from '../shared/route-validation.js';
 import { canonicalDnsName } from './acme/dns01.js';
+import { composeProviderArguments } from './compose-ingress.js';
+
+export const HOST_FILE_PROVIDER_LABEL = 'panel.file-provider';
+export const HOST_FILE_PROVIDER_VALUE = 'servus-host-v1';
+export const HOST_FILE_PROVIDER_MOUNT_TARGET = '/servus-host';
+export const HOST_FILE_PROVIDER_ARGS = [
+  '--providers.file.directory=/servus-host/dynamic',
+  '--providers.file.watch=true',
+] as const;
 
 /** Add a distinct HTTPS router without changing the existing HTTP router. */
 export function httpsRouteLabels(serviceId:string, index:number, hostname:string, port:number,centralCertificate=false, pathPrefix?:string):Record<string,string> {
@@ -64,7 +74,7 @@ export function httpsIngressOptions(env:NodeJS.ProcessEnv): {email:string;stagin
 }
 
 /** Build a migration target without mutating the live ingress or its current HTTP routes. */
-export function planHttpsIngressMigration(spec:import('dockerode').ServiceSpec,nodeId:string,settings:{email:string;staging:boolean},access:'direct'|'external'='direct'):import('dockerode').ServiceSpec {
+export function planHttpsIngressMigration(spec:import('dockerode').ServiceSpec,nodeId:string,settings:{email:string;staging:boolean},access:'direct'|'external'='direct',dataDir?:string):import('dockerode').ServiceSpec {
   if(access!=='direct' && access!=='external')throw new Error('Invalid HTTPS ingress access mode.');
   const options=httpsIngressOptions({PANEL_HTTPS_ENABLED:'true',PANEL_HTTPS_EMAIL:settings.email,PANEL_HTTPS_STAGING:String(settings.staging)});
   if(!options || !/^[a-z0-9]{25}$/.test(nodeId))throw new Error('A stable Swarm manager and valid ACME settings are required.');
@@ -72,13 +82,23 @@ export function planHttpsIngressMigration(spec:import('dockerode').ServiceSpec,n
   const task=spec.TaskTemplate,container=task && 'ContainerSpec' in task ? task.ContainerSpec : undefined;
   const args=container?.Args ?? [],ports=spec.EndpointSpec?.Ports ?? [],mounts=container?.Mounts ?? [];
   const required=['--providers.swarm.endpoint=unix:///var/run/docker.sock','--providers.swarm.exposedbydefault=false','--providers.swarm.network=panel-ingress','--entrypoints.web.address=:8080','--api.dashboard=false','--log.level=WARN'];
-  const optionalKnown=new Set(['--providers.swarm.refreshSeconds=2']);
-  const unexpectedArgs=args.filter(arg=>!required.includes(arg)&&!optionalKnown.has(arg));
+  const hasCompose=args.some(arg=>arg.startsWith('--providers.docker.'));
+  const validCompose=!hasCompose || composeProviderArguments.every(arg=>args.includes(arg));
+  const hasFileProvider=args.some(arg=>arg.startsWith('--providers.file.'));
+  const validFileProvider=!hasFileProvider || (spec.Labels?.[HOST_FILE_PROVIDER_LABEL]===HOST_FILE_PROVIDER_VALUE && HOST_FILE_PROVIDER_ARGS.every(arg=>args.includes(arg)));
+  const allowedArgs=new Set([...required,'--providers.swarm.refreshSeconds=2',...(hasCompose?composeProviderArguments:[]),...(hasFileProvider?HOST_FILE_PROVIDER_ARGS:[])]);
+  const unexpectedArgs=args.filter(arg=>!allowedArgs.has(arg));
+  const dockerMount=mounts.find(mount=>mount.Target==='/var/run/docker.sock');
+  const hostMount=mounts.find(mount=>mount.Target===HOST_FILE_PROVIDER_MOUNT_TARGET);
+  const expectedHostSource=dataDir?join(dataDir,'host-domain'):undefined;
+  const validHostMount=hasFileProvider
+    ? Boolean(hostMount && hostMount.Type==='bind' && hostMount.ReadOnly===true && typeof hostMount.Source==='string' && (expectedHostSource ? hostMount.Source===expectedHostSource : /^\/.+\/host-domain$/.test(hostMount.Source) && !hostMount.Source.includes('..')) && mounts.length===2)
+    : mounts.length===1 && !hostMount;
   const nodeConstraints=task?.Placement?.Constraints ?? [];
   if(spec.Labels?.['panel.owner']!=='self-hosted-panel' || spec.Labels?.['panel.https'] || spec.Labels?.['panel.https-access'] || spec.Mode?.Replicated?.Replicas!==1 || !container?.Image ||
-     unexpectedArgs.length>0 || required.some(arg=>!args.includes(arg)) ||
+     !validCompose || !validFileProvider || unexpectedArgs.length>0 || required.some(arg=>!args.includes(arg)) ||
      ports.length!==1 || ports[0]?.Protocol!=='tcp' || ports[0]?.PublishedPort!==80 || ports[0]?.TargetPort!==8080 || ports[0]?.PublishMode!=='host' ||
-     mounts.length!==1 || mounts[0]?.Type!=='bind' || mounts[0]?.Source!=='/var/run/docker.sock' || mounts[0]?.Target!=='/var/run/docker.sock' || mounts[0]?.ReadOnly!==true ||
+     !dockerMount || dockerMount.Type!=='bind' || dockerMount.Source!=='/var/run/docker.sock' || dockerMount.ReadOnly!==true || !validHostMount ||
      nodeConstraints.length!==1 || !['node.role==manager',`node.id==${nodeId}`].includes(nodeConstraints[0]!)) {
     throw new Error('Existing ingress differs from the supported HTTP configuration; automatic migration is not safe.');
   }
@@ -86,7 +106,9 @@ export function planHttpsIngressMigration(spec:import('dockerode').ServiceSpec,n
   if(!target.TaskTemplate || !('ContainerSpec' in target.TaskTemplate) || !target.TaskTemplate.ContainerSpec)throw new Error('Invalid ingress task.');
   target.Labels={...target.Labels,'panel.https':'servus-acme-v1',...(access==='external'?{'panel.https-access':'loopback-forwarder-v1'}:{})};
   target.TaskTemplate.Placement={...target.TaskTemplate.Placement,Constraints:[`node.id==${nodeId}`]};
-  target.TaskTemplate.ContainerSpec.Args=[...args,'--entrypoints.websecure.address=:8443',`--certificatesresolvers.servus.acme.email=${options.email}`,'--certificatesresolvers.servus.acme.storage=/letsencrypt/acme.json','--certificatesresolvers.servus.acme.httpchallenge.entrypoint=web',...(options.staging?['--certificatesresolvers.servus.acme.caserver=https://acme-staging-v02.api.letsencrypt.org/directory']:[])];
+  const fileProviderSet=new Set<string>(HOST_FILE_PROVIDER_ARGS);
+  const baseArgs=args.filter(arg=>!fileProviderSet.has(arg));
+  target.TaskTemplate.ContainerSpec.Args=[...baseArgs,'--entrypoints.websecure.address=:8443',`--certificatesresolvers.servus.acme.email=${options.email}`,'--certificatesresolvers.servus.acme.storage=/letsencrypt/acme.json','--certificatesresolvers.servus.acme.httpchallenge.entrypoint=web',...(options.staging?['--certificatesresolvers.servus.acme.caserver=https://acme-staging-v02.api.letsencrypt.org/directory']:[]),...(hasFileProvider?[...HOST_FILE_PROVIDER_ARGS]:[])];
   // Swarm omits the false default on inspection; use its canonical form so
   // recovery can identify exactly the configuration that was applied.
   target.TaskTemplate.ContainerSpec.Mounts=[...mounts,{Type:'volume',Source:'servus-acme',Target:'/letsencrypt'}];

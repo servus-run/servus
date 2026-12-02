@@ -247,12 +247,15 @@ append_origin() {
   case ",$allowed_origins," in *",$item,"*) ;; *) allowed_origins+="${allowed_origins:+,}$item";; esac
 }
 read_saved_origins() {
-  local file=$1 line count=0 public_count=0 raw= item canonical stored_public= public_host
+  local file=$1 line count=0 public_count=0 raw= item canonical stored_public= stored_port=4180 public_host
   saved_origins=
   [[ -f $file ]] || return 0
   [[ ! -L $file ]] || fail 'Configuration must not be a symlink.'
   while IFS= read -r line || [[ -n $line ]]; do
     case "$line" in
+      SERVUS_PORT=*)
+        stored_port=${line#*=}
+        ;;
       SERVUS_PUBLIC_URL|SERVUS_PUBLIC_URL=*)
         ((public_count+=1))
         [[ $line == SERVUS_PUBLIC_URL=* ]] || fail 'Invalid saved origin configuration.'
@@ -270,13 +273,22 @@ read_saved_origins() {
   [[ -n $raw && $raw != ,* && $raw != *, && $raw != *,,* ]] || fail 'Invalid saved origin configuration.'
   [[ $public_count == 1 ]] || fail 'Invalid saved origin configuration.'
   stored_public=$(canonical_saved_origin "$stored_public") || fail 'Invalid saved origin configuration.'
+  local stored_ipv4_host=
+  if [[ $stored_public == http://* ]]; then
+    local candidate_host=${stored_public#http://}
+    candidate_host=${candidate_host%%:*}
+    if usable_swarm_ipv4 "$candidate_host" && [[ $stored_port =~ ^[0-9]{1,5}$ ]] && (( 10#$stored_port >= 1 && 10#$stored_port <= 65535 )); then
+      stored_ipv4_host=$candidate_host
+      stored_port=$((10#$stored_port))
+    fi
+  fi
   local allowed_origins=
   while [[ -n $raw ]]; do
     item=${raw%%,*}
     if [[ $raw == *,* ]]; then raw=${raw#*,}; else raw=; fi
     canonical=$(canonical_saved_origin "$item") || fail 'Invalid saved origin configuration.'
     public_host=${canonical#http://}; public_host=${public_host%%:*}
-    [[ $canonical == https://* || $canonical == "$stored_public" || $public_host == localhost || $public_host == 127.0.0.1 ]] || fail 'Invalid saved origin configuration.'
+    [[ $canonical == https://* || $canonical == "$stored_public" || ( -n $stored_ipv4_host && ( $canonical == "http://$stored_ipv4_host" || $canonical == "http://$stored_ipv4_host:$stored_port" ) ) || $public_host == localhost || $public_host == 127.0.0.1 ]] || fail 'Invalid saved origin configuration.'
     append_origin "$canonical"
   done
   saved_origins=$allowed_origins
@@ -842,12 +854,22 @@ main() {
   fi
   if [[ -n $hostname ]]; then validate_host "$hostname"; hostname=${hostname,,}; fi
   close_installer_tty
-  public_url=${public_url:-http://$hostname:$port}
+  if [[ -z $public_url ]]; then
+    if [[ $bind_address == 0.0.0.0 && $ingress_port == 80 ]] && usable_swarm_ipv4 "$hostname"; then
+      public_url="http://$hostname"
+    else
+      public_url="http://$hostname:$port"
+    fi
+  fi
   public_url=$(normalize_origin "$public_url")
   local secure_cookies=false
   [[ $public_url != https://* ]] || secure_cookies=true
   local allowed_origins=$saved_origins
   append_origin "$public_url"
+  if [[ $bind_address == 0.0.0.0 && $ingress_port == 80 && -n $hostname ]] && usable_swarm_ipv4 "$hostname" && [[ $public_url == "http://$hostname" || $public_url == "http://$hostname:$port" ]]; then
+    append_origin "http://$hostname"
+    append_origin "http://$hostname:$port"
+  fi
   append_origin "http://localhost:$port"
   append_origin "http://127.0.0.1:$port"
   local socket_gid release staging image old_env=

@@ -358,6 +358,34 @@ describe('runtime observation and console authorization',()=>{
     expect(execute).toHaveBeenCalledWith(expect.objectContaining({AttachStdin:true,Cmd:['nc','-w','4','127.0.0.1','8080']}));
     expect(start).toHaveBeenCalledWith({hijack:true,stdin:true});
   });
+  it('treats fallback panel responses carrying X-Servus-Panel as 404 for app ingress probes',async()=>{
+    const f=fixture();
+    const respond=(raw:string,splitAt?:number,closeOnly=false)=>{
+      const payload=Buffer.from(raw);
+      const header=Buffer.alloc(8);header[0]=1;header.writeUInt32BE(payload.length,4);
+      const frame=Buffer.concat([header,payload]);
+      const stream=new Duplex({
+        read(){},
+        write(_chunk,_encoding,callback){
+          callback();
+          if(splitAt!==undefined){
+            this.push(frame.subarray(0,splitAt));
+            setTimeout(()=>{this.push(frame.subarray(splitAt));if(closeOnly)this.push(null);},5);
+          }else{
+            this.push(frame);
+            if(closeOnly)this.push(null);
+          }
+        },
+      });
+      f.client.getContainer=()=>({exec:async()=>({start:async()=>stream})});
+    };
+    respond('HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nX-Servus-Panel: 1\r\n\r\n<html>panel</html>',24);
+    expect(await ingressStatus(f.runtime.docker,'ingress','132.243.242.194')).toBe(404);
+    respond('HTTP/1.1 200 OK\r\nX-Servus-Panel: 1\r\n',undefined,true);
+    expect(await ingressStatus(f.runtime.docker,'ingress','132.243.242.194')).toBe(404);
+    respond('HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html>app</html>');
+    expect(await ingressStatus(f.runtime.docker,'ingress','132.243.242.194')).toBe(200);
+  });
   it('decodes Docker multiplex frames and redacts secret log values',async()=>{
     const f=fixture(),secret='hidden-log-password';f.vault.put(secret);
     await f.runtime.apply(f.service,'deploy',randomUUID());

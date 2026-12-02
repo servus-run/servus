@@ -79,7 +79,7 @@ def main():
             old_ids[role]=item['Id'];image_ids.add(item.get('Image'))
         if len(image_ids)!=1:raise PrepareError('Legacy images differ')
         image_id=image_ids.pop()
-        ingress=provision.trusted_ingress(docker_config,policy);ingress=tuple(ingress) if ingress is not None else None
+        ingress=provision.trusted_ingress(docker_config,policy,data_dir=source);ingress=tuple(ingress) if ingress is not None else None
         row=journal.db.execute("SELECT preparation_id,staging_path FROM preparations WHERE operation_id=? AND status='prepared'",(args.operation,)).fetchone()
         if not row or not supervisor._uuid4(row[0]) or not isinstance(row[1],str) or not os.path.isabs(row[1]) or os.path.normpath(row[1])!=row[1]:
             raise PrepareError('Verified preparation is unavailable')
