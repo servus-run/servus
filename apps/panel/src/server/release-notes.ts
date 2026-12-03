@@ -9,7 +9,7 @@ export function registerReleaseNotes(app:FastifyInstance,options:{administrator:
     const tag=z.string().max(64).regex(/^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/).parse(request.params.tag);
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10_000);timer.unref();
     try {
-      const response=await (options.fetch??fetch)(`https://api.github.com/repos/raxon/servus/releases/tags/${tag}`,{redirect:'error',signal:controller.signal,headers:{Accept:'application/vnd.github+json','User-Agent':'Servus','X-GitHub-Api-Version':'2022-11-28'}});
+      const response=await (options.fetch??fetch)(`https://api.github.com/repos/servus-run/servus/releases/tags/${tag}`,{redirect:'error',signal:controller.signal,headers:{Accept:'application/vnd.github+json','User-Agent':'Servus','X-GitHub-Api-Version':'2022-11-28'}});
       if(response.status===404){await response.body?.cancel();options.administrator(request);return {tag,notes:null};}
       if(!response.ok||!response.body){await response.body?.cancel();throw new Error();}
       const reader=response.body.getReader();let size=0;const chunks:Uint8Array[]=[];

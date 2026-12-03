@@ -107,7 +107,7 @@ try {
       await page.getByRole('dialog',{name:'Service sections'}).getByRole('link',{name:label,exact}).click();
     };
     await openSection('Source');
-    await page.getByText('The shared token will be used for this repository.',{exact:false}).waitFor();
+    await page.getByText('Shared GitHub token',{exact:false}).waitFor();
     assert.equal(await page.getByLabel('Private repository').count(),0);
     await page.getByLabel('Branch or ref').fill('fixture-ref');
     const updateRequest=page.waitForResponse(response=>response.url().endsWith(`/services/${value.service.id}`) && response.request().method()==='PATCH');
@@ -195,12 +195,12 @@ try {
     });
     await page.getByRole('button', { name: 'Add domain' }).click();
     const addModal = page.locator('dialog[open]');
-    await addModal.getByRole('textbox', { name: 'Host' }).fill('second.example.com');
+    await addModal.getByRole('textbox', { name: 'Host' }).fill(`second.${name}.example.com`);
     const secondSaved = page.waitForResponse(response => response.url().endsWith(`/services/${value.service.id}`) && response.request().method() === 'PATCH');
     await addModal.getByRole('button', { name: 'Create' }).click();
     assert.equal((await secondSaved).status(), 200);
-    await page.getByRole('button', { name: 'Diagnostics for second.example.com' }).click();
-    await page.getByRole('button', { name: 'Check DNS for second.example.com' }).click();
+    await page.getByRole('button', { name: `Diagnostics for second.${name}.example.com` }).click();
+    await page.getByRole('button', { name: `Check DNS for second.${name}.example.com` }).click();
     await page.getByText('A: 1.1.1.1', { exact: false }).waitFor();
     for (const width of [375, 768, 1440]) {
       await page.setViewportSize({ width, height: 850 });

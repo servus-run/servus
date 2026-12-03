@@ -21,7 +21,7 @@ def stop(journal,operation,active_env,source,old_image,old_image_id,old_ids,supe
     """Stop only the recorded legacy containers, leaving durable recovery state."""
     if sys.platform!='linux' or os.geteuid()!=0 or not sys.flags.isolated:raise LegacyStopError('Isolated Linux root is required')
     if (not supervisor._uuid4(operation) or not isinstance(source,str) or not source.startswith('/') or source=='/' or os.path.normpath(source)!=source or
-        not isinstance(old_image,str) or not re.fullmatch(r'ghcr\.io/raxon/servus@sha256:[a-f0-9]{64}',old_image) or
+        not isinstance(old_image,str) or not re.fullmatch(r'ghcr\.io/servus-run/servus@sha256:[a-f0-9]{64}',old_image) or
         not isinstance(old_image_id,str) or not re.fullmatch(r'sha256:[a-f0-9]{64}',old_image_id) or
         not isinstance(old_ids,dict) or set(old_ids)!={'api','worker','agent'} or
         any(not isinstance(value,str) or not re.fullmatch(r'[a-f0-9]{64}',value) for value in old_ids.values()) or len(set(old_ids.values()))!=3):

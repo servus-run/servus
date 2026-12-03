@@ -34,7 +34,7 @@ if os.environ.get('SERVUS_COMPOSE_INSPECT_FILE'):
 HOST_CONFIGS = {role: copy.deepcopy(HOST_CONFIG) for role in supervisor.ROLES}
 HOST_CONFIGS['api']['PortBindings'] = {'4180/tcp': [{'HostIp': '0.0.0.0', 'HostPort': '4180'}]}
 POLICY = supervisor.RuntimePolicy(
-    image_reference='ghcr.io/raxon/servus@sha256:' + 'a' * 64,
+    image_reference='ghcr.io/servus-run/servus@sha256:' + 'a' * 64,
     image_id='sha256:' + 'b' * 64,
     install_dir='/opt/servus', data_dir='/var/lib/servus', gate_dir='/etc/servus/lifecycle', control_dir='/run/servus-supervisor',
     secret_sources={role: '/etc/servus/secrets/' + role for role in supervisor.ROLES},

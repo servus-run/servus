@@ -19,7 +19,7 @@ from typing import Mapping, Sequence
 
 _HEX = re.compile(r'^[0-9a-f]{64}$')
 _IMAGE = re.compile(r'^sha256:[0-9a-f]{64}$')
-_REF = re.compile(r'^ghcr\.io/raxon/servus@sha256:[0-9a-f]{64}$')
+_REF = re.compile(r'^ghcr\.io/servus-run/servus@sha256:[0-9a-f]{64}$')
 _SERVICES = frozenset(('api', 'worker', 'agent'))
 
 

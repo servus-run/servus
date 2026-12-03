@@ -42,8 +42,8 @@ daemon_module=load('fixture_daemon','supervisor-daemon.py')
 bootstrap_module=load('fixture_bootstrap','bootstrap-initial.py')
 handoff_module=load('fixture_handoff','bootstrap-handoff.py')
 verifier=load('fixture_verifier','verify-release.py')
-OLD='ghcr.io/raxon/servus@sha256:32f7cccf97841716ffae6bbff4f4234d5c3575e3b3ad9daa61dcf5afba72a13c'
-NEW='ghcr.io/raxon/servus@sha256:68e56744e3a81249154e90012a7440041f87b965686f1c52e5e31bf3be0113c4'
+OLD='ghcr.io/servus-run/servus@sha256:32f7cccf97841716ffae6bbff4f4234d5c3575e3b3ad9daa61dcf5afba72a13c'
+NEW='ghcr.io/servus-run/servus@sha256:68e56744e3a81249154e90012a7440041f87b965686f1c52e5e31bf3be0113c4'
 
 def after_reboot():
     info=json.loads((BASE/'post-reboot.json').read_text());origin='http://127.0.0.1:4180';cookie='';csrf=''
@@ -297,7 +297,7 @@ def main():
         invalid=subprocess.run(['/usr/bin/python3','-I','/usr/local/libexec/servus/legacy-prepare.py','--operation',str(uuid.uuid4()),'--old-env',str(old_env)],
             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30)
         if invalid.returncode==0 or request('/health').get('version')!='0.1.5':raise RuntimeError('Unknown preparation stopped the legacy panel')
-        wrong_env=config/'wrong-old.env';wrong_env.write_text(old_env.read_text().replace(OLD,'ghcr.io/raxon/servus@sha256:'+'0'*64));wrong_env.chmod(0o600)
+        wrong_env=config/'wrong-old.env';wrong_env.write_text(old_env.read_text().replace(OLD,'ghcr.io/servus-run/servus@sha256:'+'0'*64));wrong_env.chmod(0o600)
         invalid=subprocess.run(['/usr/bin/python3','-I','/usr/local/libexec/servus/legacy-prepare.py','--operation',op,'--old-env',str(wrong_env)],
             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30)
         if invalid.returncode==0 or request('/health').get('version')!='0.1.5':raise RuntimeError('Wrong legacy image was accepted')

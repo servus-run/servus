@@ -62,7 +62,7 @@ class HostProvisioningTest(unittest.TestCase):
     def test_legacy_runtime_requires_matching_managed_running_containers(self):
         install=self.runtime_fixture();(install/'.servus-install').write_text('servus-installer-v1\n');(install/'.servus-install').chmod(0o600)
         data=self.root/'data';data.mkdir(mode=0o700);os.chown(data,1000,1000)
-        image='ghcr.io/raxon/servus@sha256:'+'a'*64
+        image='ghcr.io/servus-run/servus@sha256:'+'a'*64
         env=self.config/'servus.env';env.write_text('SERVUS_IMAGE='+image+'\nSERVUS_DATA_DIR='+str(data)+'\n');env.chmod(0o600)
         ids=[letter*64 for letter in 'abc'];records=[]
         for role,cid in zip(('api','agent','worker'),ids):

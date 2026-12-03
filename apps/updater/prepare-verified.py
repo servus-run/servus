@@ -11,7 +11,7 @@ import re
 import sys
 
 DIGEST = re.compile(r'^sha256:[a-f0-9]{64}$')
-IMAGE = 'ghcr.io/raxon/servus'
+IMAGE = 'ghcr.io/servus-run/servus'
 LEGACY_V015 = ('v0.1.5', '7c2013b081b4c26244a52c75b51e6ca2226c8a5a',
                'sha256:32f7cccf97841716ffae6bbff4f4234d5c3575e3b3ad9daa61dcf5afba72a13c')
 

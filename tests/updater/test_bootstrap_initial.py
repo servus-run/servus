@@ -33,7 +33,7 @@ class BootstrapInitialTest(unittest.TestCase):
         os.chown(self.data,1000,1000);(self.state/'docker-config').mkdir(mode=0o700)
         (self.install/'install.lock').touch(mode=0o600)
         self.op=str(uuid.uuid4());self.commit='a'*40;self.digest='sha256:'+'b'*64;self.tag='v1.0.0'
-        content={'SERVUS_IMAGE':'ghcr.io/raxon/servus@'+self.digest,'SERVUS_DATA_DIR':str(self.data),
+        content={'SERVUS_IMAGE':'ghcr.io/servus-run/servus@'+self.digest,'SERVUS_DATA_DIR':str(self.data),
                  'SERVUS_LIFECYCLE_DIR':str(self.config/'lifecycle'), 'SERVUS_SUPERVISOR_CONTROL_DIR':str(self.config/'supervisor-control'),
                  'SERVUS_SUPERVISOR_SECRET_DIR':str(self.config/'supervisor-secrets'),'SERVUS_UPDATER_SOCKET_DIR':'/run/servus-updater/control'}
         self.env=self.config/'servus.env';self.env.write_text(''.join(k+'='+v+'\n' for k,v in content.items()));self.env.chmod(0o600)

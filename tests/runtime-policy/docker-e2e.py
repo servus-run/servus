@@ -47,7 +47,7 @@ def systemd_compose_fixture(runtime, image_name, env_file, approved_env, active,
     unit_path = pathlib.Path('/run/systemd/system') / unit
     maintenance = active.parent.parent / 'maintenance'; maintenance.mkdir(mode=0o700)
     daemon_file = runtime / 'supervisor-daemon.py'
-    daemon_source = daemon_file.read_text().replace("APPROVED_IMAGE = 'ghcr.io/raxon/servus'", 'APPROVED_IMAGE = ' + repr(image_name))
+    daemon_source = daemon_file.read_text().replace("APPROVED_IMAGE = 'ghcr.io/servus-run/servus'", 'APPROVED_IMAGE = ' + repr(image_name))
     daemon_source = daemon_source.replace("except (supervisor.SupervisorError, OSError, ValueError):\n        try:\n            supervisor._send_message(connection, {'version': 1, 'status': 'failed'}", "except (supervisor.SupervisorError, OSError, ValueError) as error:\n        print('Fixture command failure:', error, flush=True)\n        try:\n            supervisor._send_message(connection, {'version': 1, 'status': 'failed'}")
     daemon_file.write_text(daemon_source)
     supervisor_file = runtime / 'supervisor.py'

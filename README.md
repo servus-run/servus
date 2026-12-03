@@ -17,7 +17,7 @@ When a deployment fails, open the logs in the browser. You can also redeploy an 
 Use a supported Ubuntu or Debian VPS with systemd. The installer sets up Docker if needed. To install from this repository, run the following commands on the server.
 
 ```sh
-git clone https://github.com/raxon/servus.git
+git clone https://github.com/servus-run/servus.git
 cd servus
 sudo bash scripts/install.sh --source "$PWD"
 ```

@@ -15,7 +15,7 @@ spec.loader.exec_module(executor)
 DIGEST = 'sha256:' + 'a' * 64
 COMMIT = 'b' * 40
 TAG = 'v1.2.3'
-EXPECTED = {'image': 'ghcr.io/raxon/servus', 'digest': DIGEST, 'commit': COMMIT, 'tag': TAG, 'verified': True, 'configDigest': 'sha256:' + 'c' * 64}
+EXPECTED = {'image': 'ghcr.io/servus-run/servus', 'digest': DIGEST, 'commit': COMMIT, 'tag': TAG, 'verified': True, 'configDigest': 'sha256:' + 'c' * 64}
 
 
 class VerificationExecutorTest(unittest.TestCase):

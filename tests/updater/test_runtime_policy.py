@@ -121,8 +121,8 @@ class LockedActivationTests(unittest.TestCase):
         self.op = str(uuid.uuid4()); self.old_op = str(uuid.uuid4())
         self.attempt = str(uuid.uuid4()); self.nonce = 'e'*64; self.prep = str(uuid.uuid4())
         self.root_digest = 'sha256:'+'a'*64; self.config_digest = 'sha256:'+'b'*64
-        self.env = ('SERVUS_IMAGE=ghcr.io/raxon/servus@'+self.root_digest+'\n').encode()
-        self.old_env = b'SERVUS_IMAGE=ghcr.io/raxon/servus@sha256:' + b'c'*64 + b'\n'
+        self.env = ('SERVUS_IMAGE=ghcr.io/servus-run/servus@'+self.root_digest+'\n').encode()
+        self.old_env = b'SERVUS_IMAGE=ghcr.io/servus-run/servus@sha256:' + b'c'*64 + b'\n'
         self.accepted = self.private/'candidate.env'; self.snapshot = self.private/'snapshot.env'
         self.active_env = self.private/'active.env'; self.old_snapshot = self.private/'old.env'
         self.old_policy = self.private/'old.json'; self.candidate = self.private/'candidate.json'
@@ -130,7 +130,7 @@ class LockedActivationTests(unittest.TestCase):
         for path, content in ((self.accepted,self.env),(self.snapshot,self.env),(self.active_env,self.old_env),
                               (self.old_snapshot,self.old_env),(self.old_policy,b'old policy')):
             path.write_bytes(content); path.chmod(0o600)
-        self.candidate.write_text(json.dumps({'version':1,'policy':{'image_reference':'ghcr.io/raxon/servus@'+self.root_digest,'install_dir':str(self.install),'control_dir':str(self.control)}}))
+        self.candidate.write_text(json.dumps({'version':1,'policy':{'image_reference':'ghcr.io/servus-run/servus@'+self.root_digest,'install_dir':str(self.install),'control_dir':str(self.control)}}))
         self.candidate.chmod(0o600)
         self.db = sqlite3.connect(':memory:', isolation_level=None)
         self.db.executescript('''
@@ -233,7 +233,7 @@ class LockedActivationTests(unittest.TestCase):
             destination.mkdir(mode=0o700)
             self.db.execute("UPDATE update_transactions SET phase='intent',backup_path=NULL,backup_manifest_digest=NULL WHERE operation_id=?", (self.op,))
             roles = supervisor.ROLES
-            fields = {'image_reference': 'ghcr.io/raxon/servus@' + self.root_digest,
+            fields = {'image_reference': 'ghcr.io/servus-run/servus@' + self.root_digest,
                 'image_id': 'sha256:' + 'b'*64, 'install_dir': str(self.install),
                 'data_dir': '/var/lib/servus', 'gate_dir': str(gate), 'control_dir': str(self.control),
                 'secret_sources': {role: str(self.private / ('secret-' + role)) for role in roles},

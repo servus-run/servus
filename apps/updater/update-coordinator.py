@@ -457,7 +457,7 @@ def create_generation(journal, operation_id, lease, daemon_ownership, approval_j
         (operation_id, policy_path, accepted_env, active_env)).fetchone()
     if (not row or not isinstance(row[0], str) or not os.path.isabs(row[0]) or os.path.normpath(row[0]) != row[0] or
         not re.fullmatch(r'servus-install-[a-f0-9]{32}', os.path.basename(row[0])) or
-        policy.image_reference != 'ghcr.io/raxon/servus@' + row[3]):
+        policy.image_reference != 'ghcr.io/servus-run/servus@' + row[3]):
         raise UpdateError('Active generation does not match the verified update')
     stage = row[0]
     stage_fd = supervisor._trusted_directory(stage, 0o700)
@@ -537,7 +537,7 @@ def start_generation(journal, operation_id, lease, daemon_ownership, approval_jo
         "AND a.attempt_id=t.attempt_id AND a.attempt_nonce=t.attempt_nonce AND a.preparation_id=t.preparation_id "
         "AND a.root_digest=t.root_digest AND a.image_config_digest=o.config_digest",
         (operation_id, policy_path, accepted_env, active_env)).fetchone()
-    if not row or policy.image_reference != 'ghcr.io/raxon/servus@' + row[2]:
+    if not row or policy.image_reference != 'ghcr.io/servus-run/servus@' + row[2]:
         raise UpdateError('Candidate generation is not approved')
     verify_snapshot(row[0], row[1], backup_module, node_fd, supervisor)
     if supervisor.inspect_servus(policy, created=True) != candidates:
@@ -611,10 +611,10 @@ def prepare_update_policy(journal, operation_id, active_env, policy_root, mainte
     if 'SERVUS_IMAGE' not in env:
         raise UpdateError('Active image is unavailable')
     lines = previous.splitlines(keepends=True)
-    replacement = ('SERVUS_IMAGE=ghcr.io/raxon/servus@' + row[2]).encode('ascii')
+    replacement = ('SERVUS_IMAGE=ghcr.io/servus-run/servus@' + row[2]).encode('ascii')
     candidate = b''.join(replacement + (b'\n' if line.endswith(b'\n') else b'') if line.startswith(b'SERVUS_IMAGE=') else line for line in lines)
     candidate_env = runtime_policy._env(candidate)
-    if (candidate_env.get('SERVUS_IMAGE') != 'ghcr.io/raxon/servus@' + row[2] or
+    if (candidate_env.get('SERVUS_IMAGE') != 'ghcr.io/servus-run/servus@' + row[2] or
         any(candidate_env.get(key) != value for key, value in env.items() if key != 'SERVUS_IMAGE') or set(candidate_env) != set(env)):
         raise UpdateError('Candidate environment is invalid')
     directory = supervisor._trusted_directory(policy_root, 0o700)

@@ -950,7 +950,7 @@ class VerificationWorker:
                     value = json.loads(self.output.decode('utf-8'), object_pairs_hook=no_duplicate_keys)
                     candidate = value.get('configDigest') if isinstance(value, dict) else None
                     if (isinstance(candidate, str) and DIGEST_PATTERN.fullmatch(candidate) and
-                        value == {'image': 'ghcr.io/raxon/servus', 'commit': operation['commit'], 'digest': operation['digest'], 'tag': operation['tag'], 'verified': True, 'configDigest': candidate} and type(value.get('verified')) is bool):
+                        value == {'image': 'ghcr.io/servus-run/servus', 'commit': operation['commit'], 'digest': operation['digest'], 'tag': operation['tag'], 'verified': True, 'configDigest': candidate} and type(value.get('verified')) is bool):
                         status = 'verified'
                         config_digest = candidate
                 except (UnicodeError, ValueError, RecursionError, AttributeError): pass

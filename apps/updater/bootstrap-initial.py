@@ -172,7 +172,7 @@ def bootstrap(operation,commit,digest,tag,install_dir,config_dir,state_dir,super
         # another copy of this open file description. Handoff later releases it.
         if take_lock_fd is not None:os.close(take_lock_fd)
         config=policy._read_private_file(active,65536);env=policy._env(config)
-        if env.get('SERVUS_IMAGE')!='ghcr.io/raxon/servus@'+digest:
+        if env.get('SERVUS_IMAGE')!='ghcr.io/servus-run/servus@'+digest:
             raise BootstrapError('Accepted image does not match the release')
         expected={'SERVUS_LIFECYCLE_DIR':config_dir+'/lifecycle',
                   'SERVUS_SUPERVISOR_CONTROL_DIR':config_dir+'/supervisor-control',

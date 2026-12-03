@@ -73,7 +73,7 @@ docker --context "$fixture_context" swarm init >/dev/null
 docker --context "$fixture_context" build --network=none --tag "$fixture_image" "$fixture_stage"
 fixture_digest=$(docker --context "$fixture_context" image inspect "$fixture_image" --format '{{.Id}}')
 case "$fixture_digest" in sha256:*) ;; *) printf 'Missing immutable fixture digest.\n' >&2; exit 1;; esac
-fixture_reference="ghcr.io/raxon/servus@$fixture_digest"
+fixture_reference="ghcr.io/servus-run/servus@$fixture_digest"
 # Only add a local content-addressed alias. No registry push or DNS override.
 colima ssh --profile "$fixture_profile" -- sudo ctr --address /run/containerd/containerd.sock --namespace moby images tag \
   "docker.io/library/$fixture_image" "$fixture_reference"

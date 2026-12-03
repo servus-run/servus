@@ -51,7 +51,7 @@ finally: os.close(other)
 path=pathlib.Path('/etc/servus/servus.env'); info=path.stat()
 assert (info.st_uid,info.st_gid,stat.S_IMODE(info.st_mode),info.st_nlink)==(0,0,0o600,1)
 values=dict(line.split('=',1) for line in path.read_text().splitlines())
-assert values['SERVUS_IMAGE']=='ghcr.io/raxon/servus@sha256:'+'b'*64
+assert values['SERVUS_IMAGE']=='ghcr.io/servus-run/servus@sha256:'+'b'*64
 assert values['SERVUS_SOURCE_REF']=='v0.1.6'
 assert values['SERVUS_DATA_DIR']==str(root/'data')
 assert values['SERVUS_BIND_ADDRESS']=='0.0.0.0'

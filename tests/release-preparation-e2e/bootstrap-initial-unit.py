@@ -22,7 +22,7 @@ config.mkdir(mode=0o700);data.mkdir(mode=0o700);os.chown(data,1000,1000)
 state=Path('/var/lib/servus-updater');install=Path('/opt/servus')
 op='029f678e-52dc-4529-9fa4-3140ce64d12e'
 commit='7c2013b081b4c26244a52c75b51e6ca2226c8a5a';digest='sha256:32f7cccf97841716ffae6bbff4f4234d5c3575e3b3ad9daa61dcf5afba72a13c'
-env={'SERVUS_IMAGE':'ghcr.io/raxon/servus@'+digest,'SERVUS_DATA_DIR':str(data),
+env={'SERVUS_IMAGE':'ghcr.io/servus-run/servus@'+digest,'SERVUS_DATA_DIR':str(data),
      'SERVUS_LIFECYCLE_DIR':str(config/'lifecycle'),'SERVUS_SUPERVISOR_CONTROL_DIR':str(config/'supervisor-control'),
      'SERVUS_SUPERVISOR_SECRET_DIR':str(config/'supervisor-secrets'),'SERVUS_UPDATER_SOCKET_DIR':'/run/servus-updater/control'}
 path=config/'servus.env';path.write_text(''.join(k+'='+v+'\n' for k,v in env.items()));path.chmod(0o600)

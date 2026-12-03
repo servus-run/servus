@@ -23,7 +23,7 @@ import sys
 import uuid
 
 BASE = pathlib.Path('/usr/local/libexec/servus')
-IMAGE = 'ghcr.io/raxon/servus'
+IMAGE = 'ghcr.io/servus-run/servus'
 ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C',
        'DOCKER_HOST': 'unix:///var/run/docker.sock', 'DOCKER_CONFIG': '/dev/null'}
 DIGEST = re.compile(r'sha256:[a-f0-9]{64}\Z')

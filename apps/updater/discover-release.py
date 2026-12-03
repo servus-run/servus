@@ -17,9 +17,9 @@ import time
 import urllib.error
 import urllib.request
 
-REPOSITORY = 'raxon/servus'
-REPOSITORY_ID = 1457036654
-OWNER_ID = 1338844
+REPOSITORY = 'servus-run/servus'
+REPOSITORY_ID = 1482124880
+OWNER_ID = 364404773
 GITHUB = 'https://api.github.com'
 REGISTRY = 'https://ghcr.io'
 TAG = re.compile(r'^v(0|[1-9][0-9]{0,17})\.(0|[1-9][0-9]{0,17})\.(0|[1-9][0-9]{0,17})$')
@@ -140,7 +140,7 @@ def _check_identity(transport):
     if (not isinstance(obj, dict) or type(obj.get('id')) is not int or obj['id'] != REPOSITORY_ID
             or obj.get('full_name') != REPOSITORY or not isinstance(obj.get('owner'), dict)
             or type(obj['owner'].get('id')) is not int or obj['owner']['id'] != OWNER_ID
-            or obj['owner'].get('login') != 'raxon'):
+            or obj['owner'].get('login') != 'servus-run'):
         raise DiscoveryError('Repository identity mismatch')
 
 
@@ -234,7 +234,7 @@ def _find_release(transport, tag):
 
 
 def _candidate_for(transport, tag, commit):
-    body, _ = transport.get(f'{REGISTRY}/token?service=ghcr.io&scope=repository%3Araxon%2Fservus%3Apull', limit=16384, accept='application/json')
+    body, _ = transport.get(f'{REGISTRY}/token?service=ghcr.io&scope=repository%3Aservus-run%2Fservus%3Apull', limit=16384, accept='application/json')
     obj = decode_json(body)
     token = obj.get('token') if isinstance(obj, dict) else None
     if not isinstance(token, str) or not TOKEN.fullmatch(token):

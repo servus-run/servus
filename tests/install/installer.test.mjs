@@ -153,7 +153,7 @@ test('exact signed releases reject ambiguous source selection before host change
     fails(run(f,['main','--dry-run','--release',tag]),/Invalid signed release tag/);
   fails(run(f,['main','--release']),/Missing value/);
   fails(run(f,['main','--release','v0.1.52','--release','v0.1.53']),/specified once/);
-  for(const extra of [['--source',f.source],['--image',`ghcr.io/raxon/servus@sha256:${'a'.repeat(64)}`],['--ref','main']])
+  for(const extra of [['--source',f.source],['--image',`ghcr.io/servus-run/servus@sha256:${'a'.repeat(64)}`],['--ref','main']])
     fails(run(f,['main','--dry-run','--release','v0.1.52',...extra]),/cannot be combined/);
   f.env.SERVUS_REF='v0.1.52';
   fails(run(f,['main','--dry-run','--release','v0.1.52']),/source ref override/);
@@ -229,8 +229,8 @@ test('refs and hostnames reject shell metacharacters and traversal', () => {
   for(const value of ['-label.example','label-.example','a..b','999.1.1.1','01.2.3.4'])fails(run(f,['main','--dry-run','--hostname',value]),/Invalid/);
 });
 test('pinned image mode requires a matching registry digest and an explicit full commit', () => {
-  const f=fixture(), digest='a'.repeat(64), image=`ghcr.io/raxon/servus@sha256:${digest}`, commit='b'.repeat(40);
-  for(const invalid of ['', 'ghcr.io/raxon/servus:latest', `docker.io/raxon/servus@sha256:${digest}`, `ghcr.io/raxon/servus@sha256:${'a'.repeat(63)}`, `ghcr.io/raxon/servus@sha256:${'A'.repeat(64)}`]) {
+  const f=fixture(), digest='a'.repeat(64), image=`ghcr.io/servus-run/servus@sha256:${digest}`, commit='b'.repeat(40);
+  for(const invalid of ['', 'ghcr.io/servus-run/servus:latest', `docker.io/servus-run/servus@sha256:${digest}`, `ghcr.io/servus-run/servus@sha256:${'a'.repeat(63)}`, `ghcr.io/servus-run/servus@sha256:${'A'.repeat(64)}`]) {
     fails(run(f,['main','--dry-run','--image',invalid,'--ref',commit]),/Image must/);
   }
   fails(run(f,['main','--dry-run','--image',image]),/requires --ref/);
@@ -376,7 +376,7 @@ print('ready',flush=True);sys.stdin.read();c.close()`,db],{stdio:['pipe','pipe',
 
 test('image pull failure and revision mismatch preserve existing configuration and data', () => {
   for (const failure of ['pull','revision']) {
-    const f=fixture(),commit='b'.repeat(40),image=`ghcr.io/raxon/servus@sha256:${'a'.repeat(64)}`;
+    const f=fixture(),commit='b'.repeat(40),image=`ghcr.io/servus-run/servus@sha256:${'a'.repeat(64)}`;
     for(const path of [f.env.SERVUS_INSTALL_DIR,f.env.SERVUS_CONFIG_DIR,f.env.SERVUS_DATA_DIR])mkdirSync(path);
     writeFileSync(join(f.env.SERVUS_INSTALL_DIR,'.servus-install'),'servus-installer-v1\n');
     const env=`SERVUS_PORT=4180\nSERVUS_INGRESS_PORT=80\nSERVUS_DATA_DIR=${f.env.SERVUS_DATA_DIR}\nSERVUS_PUBLIC_URL=http://192.0.2.10:4180\nSERVUS_BIND_ADDRESS=127.0.0.1\nSERVUS_IMAGE=previous-image\n`;
@@ -393,7 +393,7 @@ test('image pull failure and revision mismatch preserve existing configuration a
   }
 });
 test('pinned image uses matching source and retains the previous configuration on startup failure', () => {
-  const f=fixture(),commit='b'.repeat(40),image=`ghcr.io/raxon/servus@sha256:${'a'.repeat(64)}`;
+  const f=fixture(),commit='b'.repeat(40),image=`ghcr.io/servus-run/servus@sha256:${'a'.repeat(64)}`;
   for(const path of [f.env.SERVUS_INSTALL_DIR,f.env.SERVUS_CONFIG_DIR,f.env.SERVUS_DATA_DIR])mkdirSync(path);
   writeFileSync(join(f.env.SERVUS_INSTALL_DIR,'.servus-install'),'servus-installer-v1\n');
   const previous=join(f.env.SERVUS_INSTALL_DIR,'releases/previous');mkdirSync(join(previous,'deployment'),{recursive:true});writeFileSync(join(previous,'deployment/compose.yaml'),'services: {}');symlinkSync(previous,join(f.env.SERVUS_INSTALL_DIR,'current'));
@@ -403,7 +403,7 @@ test('pinned image uses matching source and retains the previous configuration o
   Object.assign(f.env,{SERVUS_TEST_ROOT:f.root,SERVUS_TEST_COMMIT:commit,SERVUS_TEST_ARCHIVE:archiveFile});
   f.command('stat','if [[ $2 == %u ]]; then echo 1000; else echo 0; fi');
   f.command('curl',`if [[ -f "$SERVUS_TEST_ROOT/rollback-started" ]]; then echo '{"status":"ok","version":"0.1.0"}'; exit 0; fi
-[[ "$*" == *"https://github.com/raxon/servus/archive/$SERVUS_TEST_COMMIT.tar.gz"* ]] || exit 41
+[[ "$*" == *"https://github.com/servus-run/servus/archive/$SERVUS_TEST_COMMIT.tar.gz"* ]] || exit 41
 while [[ $# -gt 0 ]]; do if [[ $1 == -o ]]; then cp "$SERVUS_TEST_ARCHIVE" "$2"; exit; fi; shift; done
 exit 42`);
   f.command('docker',`case "$1" in

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 
 const root = resolve(import.meta.dirname, '../..'), dir = mkdtempSync(join(tmpdir(), 'servus-supervised-compose-'));
-const image = `ghcr.io/raxon/servus@sha256:${'a'.repeat(64)}`, data = '/var/lib/servus', gate = '/etc/servus/lifecycle';
+const image = `ghcr.io/servus-run/servus@sha256:${'a'.repeat(64)}`, data = '/var/lib/servus', gate = '/etc/servus/lifecycle';
 const control = '/run/servus-supervisor', secrets = '/etc/servus/supervisor-secrets', updater = '/run/servus-updater/control';
 try {
   const values = { SERVUS_IMAGE:image, SERVUS_DATA_DIR:data, SERVUS_LIFECYCLE_DIR:gate, SERVUS_SUPERVISOR_CONTROL_DIR:control,

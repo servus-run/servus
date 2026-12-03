@@ -29,7 +29,7 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import supervisor
 
-APPROVED_IMAGE = 'ghcr.io/raxon/servus'
+APPROVED_IMAGE = 'ghcr.io/servus-run/servus'
 
 
 def load_policy(path):

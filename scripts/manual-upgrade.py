@@ -32,8 +32,8 @@ import time
 import urllib.request
 import uuid
 
-OLD = 'ghcr.io/raxon/servus@sha256:466654f228cf3adb4e13369ce85b047458fa7eb64e20c46c222df2326c293370'
-NEW = 'ghcr.io/raxon/servus@sha256:32f7cccf97841716ffae6bbff4f4234d5c3575e3b3ad9daa61dcf5afba72a13c'
+OLD = 'ghcr.io/servus-run/servus@sha256:466654f228cf3adb4e13369ce85b047458fa7eb64e20c46c222df2326c293370'
+NEW = 'ghcr.io/servus-run/servus@sha256:32f7cccf97841716ffae6bbff4f4234d5c3575e3b3ad9daa61dcf5afba72a13c'
 REVISION = '7c2013b081b4c26244a52c75b51e6ca2226c8a5a'
 CONFIG_DIGEST = 'sha256:e000690194982b9a59ff56a9966794cac478903a63f2437e52381feb61cd53e8'
 VERIFIER_FILES = {
@@ -972,7 +972,7 @@ def verify_release_attestation(*, directory=pathlib.Path('/usr/local/libexec/ser
         value=json.loads(result.stdout)
     except (OSError,subprocess.TimeoutExpired,ValueError,UnicodeError):
         raise UpgradeError('Release attestation verification failed') from None
-    if value!={'image':'ghcr.io/raxon/servus','digest':digest,'commit':REVISION,'tag':'v0.1.5',
+    if value!={'image':'ghcr.io/servus-run/servus','digest':digest,'commit':REVISION,'tag':'v0.1.5',
                'verified':True,'configDigest':CONFIG_DIGEST}:
         raise UpgradeError('Release attestation does not match the approved image')
 

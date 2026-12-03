@@ -38,7 +38,7 @@ For a server with both public and private addresses, an automated installation
 must select the address explicitly:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/raxon/servus/main/scripts/install.sh | \
+curl -fsSL https://raw.githubusercontent.com/servus-run/servus/main/scripts/install.sh | \
   sudo bash -s -- --non-interactive --swarm-advertise-addr YOUR_SERVER_IPV4
 ```
 

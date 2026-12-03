@@ -6,8 +6,8 @@ import { Icon, ServusMark, type IconName } from './icons';
 import { WorkspaceShowcase } from './WorkspaceShowcase';
 
 const INSTALL_COMMAND = 'curl -fsSL https://servus.run/install.sh | sudo bash';
-const REPO_URL = 'https://github.com/raxon/servus';
-const RELEASE_URL = 'https://github.com/raxon/servus/releases/tag/v0.1.0';
+const REPO_URL = 'https://github.com/servus-run/servus';
+const RELEASE_URL = 'https://github.com/servus-run/servus/releases/tag/v0.1.0';
 
 interface FeatureItem {
   icon: IconName;

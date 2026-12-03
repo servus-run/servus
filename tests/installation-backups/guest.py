@@ -168,7 +168,7 @@ def start_daemon(name, args):
 
 
 def prepare(image):
-    if not re.fullmatch(r'ghcr\.io/raxon/servus@sha256:[a-f0-9]{64}', image):
+    if not re.fullmatch(r'ghcr\.io/servus-run/servus@sha256:[a-f0-9]{64}', image):
         raise RuntimeError('An immutable local fixture image is required')
     if any(path.exists() for path in (CONFIG, INSTALL, DATA, STATE, CONTROL, UPDATER)):
         raise RuntimeError('Fixture requires fresh owned host paths')

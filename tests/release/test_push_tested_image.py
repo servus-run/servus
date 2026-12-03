@@ -6,7 +6,7 @@ import unittest
 
 ROOT=Path(__file__).resolve().parents[2]
 SCRIPT=ROOT/'scripts/push-tested-image.sh'
-IMAGE='ghcr.io/raxon/servus'
+IMAGE='ghcr.io/servus-run/servus'
 IMAGE_ID='sha256:'+'a'*64
 DIGEST='sha256:'+'b'*64
 

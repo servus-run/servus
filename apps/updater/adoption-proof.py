@@ -51,7 +51,7 @@ def prepared_binding(journal, operation, active_env, policy_root, supervisor, ru
     if not isinstance(document,dict) or set(document)!={'version','policy'} or type(document['version']) is not int or document['version']!=1 or not isinstance(document['policy'],dict):
         raise AdoptionError('Prepared policy is invalid')
     approved=supervisor.RuntimePolicy(**document['policy'])
-    if approved.image_reference!='ghcr.io/raxon/servus@'+row[3] or runtime._env(original).get('SERVUS_IMAGE')!=approved.image_reference:
+    if approved.image_reference!='ghcr.io/servus-run/servus@'+row[3] or runtime._env(original).get('SERVUS_IMAGE')!=approved.image_reference:
         raise AdoptionError('Prepared release does not match')
     return os.path.join(policy_root,'policy-'+operation+'.json'),row[7],approved,row[:5]
 
@@ -75,7 +75,7 @@ def _binding(journal, operation, active_env, supervisor, daemon):
     if (not row or not supervisor._uuid4(row[0]) or not supervisor._uuid4(row[1]) or
         not isinstance(row[2],str) or not re.fullmatch(r'[0-9a-f]{64}',row[2]) or
         any(not isinstance(value,str) or not re.fullmatch(r'sha256:[0-9a-f]{64}',value) for value in row[3:]) or
-        approved.image_reference!='ghcr.io/raxon/servus@'+row[3]):
+        approved.image_reference!='ghcr.io/servus-run/servus@'+row[3]):
         raise AdoptionError('Verified release is not prepared')
     return policy_path,snapshot,approved,row
 

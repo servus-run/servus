@@ -27,10 +27,10 @@ class PreparedMigrationTest(unittest.TestCase):
         self.state=self.root/'state';self.state.mkdir(mode=0o700);self.policies=self.root/'policies';self.policies.mkdir(mode=0o700)
         self.op,self.prep,self.attempt=(str(uuid.uuid4()) for _ in range(3));self.nonce='a'*64
         self.digest='sha256:'+'b'*64;self.config='sha256:'+'c'*64
-        self.active=self.root/'active.env';env=('SERVUS_IMAGE=ghcr.io/raxon/servus@'+self.digest+'\n').encode();self.active.write_bytes(env);self.active.chmod(0o600)
+        self.active=self.root/'active.env';env=('SERVUS_IMAGE=ghcr.io/servus-run/servus@'+self.digest+'\n').encode();self.active.write_bytes(env);self.active.chmod(0o600)
         self.snapshot=self.policies/('env-'+self.prep+'.env');self.snapshot.write_bytes(env);self.snapshot.chmod(0o600)
         self.candidate=self.policies/('candidate-'+self.prep+'.json')
-        self.candidate.write_text(json.dumps({'version':1,'policy':{'image_reference':'ghcr.io/raxon/servus@'+self.digest}}));self.candidate.chmod(0o600)
+        self.candidate.write_text(json.dumps({'version':1,'policy':{'image_reference':'ghcr.io/servus-run/servus@'+self.digest}}));self.candidate.chmod(0o600)
         self.db=updater.Journal(self.state)
         self.db.db.executescript('''CREATE TABLE policy_approvals(operation_id TEXT,state TEXT,policy_path TEXT,source_env_path TEXT,attempt_id TEXT,attempt_nonce TEXT,preparation_id TEXT,root_digest TEXT,image_config_digest TEXT,candidate_path TEXT,candidate_digest TEXT,accepted_env_path TEXT,env_digest TEXT);
         CREATE TABLE policy_probes(operation_id TEXT,preparation_id TEXT,attempt_id TEXT,attempt_nonce TEXT,config_digest TEXT,state TEXT);''')
@@ -47,7 +47,7 @@ class PreparedMigrationTest(unittest.TestCase):
         path,snapshot,approved,binding=self.resolve()
         self.assertEqual(path,str(self.policies/('policy-'+self.op+'.json')))
         self.assertEqual(snapshot,str(self.snapshot))
-        self.assertEqual(approved.image_reference,'ghcr.io/raxon/servus@'+self.digest)
+        self.assertEqual(approved.image_reference,'ghcr.io/servus-run/servus@'+self.digest)
         self.assertEqual(binding,(self.prep,self.attempt,self.nonce,self.digest,self.config))
     def test_rejects_changed_policy_environment_and_probe(self):
         original=self.candidate.read_bytes();self.candidate.write_text('{}')

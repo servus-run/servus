@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 VALIDATOR = Path(__file__).resolve().parents[2] / 'apps/updater/validate-compose.py'
-IMAGE = 'ghcr.io/raxon/servus@sha256:' + 'a' * 64
+IMAGE = 'ghcr.io/servus-run/servus@sha256:' + 'a' * 64
 DATA, GATE, CONTROL, SECRETS = '/var/lib/servus', '/etc/servus/lifecycle', '/run/servus-supervisor', '/etc/servus/supervisor-secrets'
 UPDATER = '/run/servus-updater/control'
 

@@ -13,7 +13,7 @@ spec.loader.exec_module(pf)
 
 class PreflightFixtures(unittest.TestCase):
     def setUp(self):
-        self.ref = 'ghcr.io/raxon/servus@sha256:' + 'a' * 64
+        self.ref = 'ghcr.io/servus-run/servus@sha256:' + 'a' * 64
         self.image_id = 'sha256:' + 'b' * 64
         data = pf.ExpectedMount('bind', '/var/lib/servus', '/var/lib/servus', True)
         docker = pf.ExpectedMount('bind', '/var/run/docker.sock', '/var/run/docker.sock', True)
@@ -55,7 +55,7 @@ class PreflightFixtures(unittest.TestCase):
             lambda: self.image.update(Id='sha256:' + 'c' * 64),
             lambda: self.image.update(RepoDigests=[]),
             lambda: self.containers[0].update(Image='sha256:' + 'c' * 64),
-            lambda: self.containers[0]['Config'].update(Image='ghcr.io/raxon/servus:latest'),
+            lambda: self.containers[0]['Config'].update(Image='ghcr.io/servus-run/servus:latest'),
         ):
             self.setUp(); mutate()
             with self.assertRaises(pf.InconsistentState): self.check()

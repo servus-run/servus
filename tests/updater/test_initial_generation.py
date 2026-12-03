@@ -51,7 +51,7 @@ class InitialGenerationTest(unittest.TestCase):
         self.journal.db.execute('INSERT INTO preparations VALUES(?,?,?,?,?,?)',(self.op,self.attempt,self.nonce,self.prep,'prepared',str(self.stage)))
         self.env=str(self.root/'active.env');self.path=str(self.root/'policy');self.snapshot=str(self.root/'snapshot')
         self.journal.db.execute('INSERT INTO policy_approvals VALUES(?,?,?,?,?,?,?,?,?,?)',(self.op,self.attempt,self.nonce,self.prep,self.digest,self.digest,self.path,self.snapshot,self.env,'active'))
-        self.approved=SimpleNamespace(install_dir=str(self.install),gate_dir=str(self.gate),control_dir=str(self.control),data_dir=str(self.data),updater_dir='/run/servus-updater/control',image_reference='ghcr.io/raxon/servus@'+self.digest)
+        self.approved=SimpleNamespace(install_dir=str(self.install),gate_dir=str(self.gate),control_dir=str(self.control),data_dir=str(self.data),updater_dir='/run/servus-updater/control',image_reference='ghcr.io/servus-run/servus@'+self.digest)
         self.daemon=SimpleNamespace(resolve_active_policy=mock.Mock(return_value=(self.path,self.snapshot,self.approved)))
         self.extractor=SimpleNamespace(MANIFEST_LIMIT=4096,MAX_FILE=4096,_manifest_files=lambda _: {'deployment/compose-supervised.yaml':(0o644,7,hashlib.sha256(b'fixture').hexdigest())})
         self.ids={role:{'id':letter*64} for role,letter in zip(supervisor.ROLES,'abc')}

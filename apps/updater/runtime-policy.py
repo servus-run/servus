@@ -20,7 +20,7 @@ import tempfile
 import time
 
 ROLES = ('api', 'worker', 'agent')
-IMAGE = 'ghcr.io/raxon/servus'
+IMAGE = 'ghcr.io/servus-run/servus'
 DIGEST = re.compile(r'^sha256:[a-f0-9]{64}$')
 CONTAINER = re.compile(r'^[a-f0-9]{64}$')
 HASH = re.compile(r'^[a-f0-9]{64}$')

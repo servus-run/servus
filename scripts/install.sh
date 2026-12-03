@@ -143,7 +143,7 @@ Without either flag, a terminal session uses the wizard, including curl | sudo b
           Cannot be combined with --source, --image or a source ref override.
 --source builds an existing local monorepo instead of downloading GitHub source.
 --ref selects a GitHub branch, tag or commit (default: main).
---image pulls ghcr.io/raxon/servus by sha256 digest instead of building.
+--image pulls ghcr.io/servus-run/servus by sha256 digest instead of building.
         Requires --ref with the 40-character Git commit recorded in the image label.
 --hostname sets the panel HTTP hostname. HTTPS needs a separate reverse proxy.
 --swarm-advertise-addr selects an IPv4 address when initializing a new Docker Swarm.
@@ -179,7 +179,7 @@ cleanup_staging() {
   if [[ -n $servus_config_temp ]]; then rm -f -- "$servus_config_temp"; servus_config_temp=; fi
   if [[ -n $servus_docker_config ]]; then rm -rf -- "$servus_docker_config"; servus_docker_config=; fi
 }
-validate_image() { [[ $1 =~ ^ghcr\.io/raxon/servus@sha256:[0-9a-f]{64}$ ]] || fail 'Image must be ghcr.io/raxon/servus with a lowercase sha256 digest.'; }
+validate_image() { [[ $1 =~ ^ghcr\.io/servus-run/servus@sha256:[0-9a-f]{64}$ ]] || fail 'Image must be ghcr.io/servus-run/servus with a lowercase sha256 digest.'; }
 validate_ref() { [[ $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$ && $1 != *..* && $1 != */ && $1 != *//* ]] || fail 'Invalid source ref.'; }
 validate_origin() {
   [[ $1 =~ ^https?://([a-zA-Z0-9][a-zA-Z0-9.-]*)(:([0-9]{1,5}))?$ ]] || fail 'SERVUS_PUBLIC_URL must be an HTTP(S) origin without a path.'
@@ -778,7 +778,7 @@ main() {
   fi
   detect_platform
   if (( dry_run )); then
-    printf 'Servus install plan\nOS: %s %s (%s)\nSource: %s\nInstall: %s\nConfig: %s\nData: %s\nPanel port: %s\nApplication ingress port: %s\n' "$os_id" "$os_version" "$architecture" "${source_dir:-https://github.com/raxon/servus/archive/$ref.tar.gz}" "$install_dir" "$config_dir" "$data_dir" "$port" "$ingress_port"
+    printf 'Servus install plan\nOS: %s %s (%s)\nSource: %s\nInstall: %s\nConfig: %s\nData: %s\nPanel port: %s\nApplication ingress port: %s\n' "$os_id" "$os_version" "$architecture" "${source_dir:-https://github.com/servus-run/servus/archive/$ref.tar.gz}" "$install_dir" "$config_dir" "$data_dir" "$port" "$ingress_port"
     printf 'Management bind address: %s\n' "$bind_address"
     printf 'New installation host domain API: %s\nAutomatic host registration: %s\n' "${host_domain_api:-disabled}" "$host_domain_automatic"
     if [[ -n $image_ref ]]; then printf 'Image: %s\n' "$image_ref"; fi
@@ -888,7 +888,7 @@ main() {
   if [[ -n $source_dir ]]; then
     COPYFILE_DISABLE=1 tar --exclude=.git --exclude=node_modules --exclude=dist --exclude=.data --exclude=artifacts --exclude=design --exclude=.env --exclude='.env.*' --exclude=.turbo -czf "$staging/source.tar.gz" -C "$(dirname "$source_dir")" "$(basename "$source_dir")"
   else
-    curl --proto '=https' --tlsv1.2 -fSL "https://github.com/raxon/servus/archive/$ref.tar.gz" -o "$staging/source.tar.gz"
+    curl --proto '=https' --tlsv1.2 -fSL "https://github.com/servus-run/servus/archive/$ref.tar.gz" -o "$staging/source.tar.gz"
   fi
   extract_source "$staging/source.tar.gz" "$staging/source"
   [[ -f $staging/source/apps/panel/package.json && -f $staging/source/deployment/compose.yaml && -f $staging/source/deployment/compose-supervised.yaml && -f $staging/source/Dockerfile ]] || fail 'Downloaded revision has no Servus monorepo installer. Publish a compatible revision, then retry.'

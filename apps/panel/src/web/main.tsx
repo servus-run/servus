@@ -1159,7 +1159,6 @@ function CreateProject({ onClose }: { onClose: () => void }) {
       icon={<FolderPlus size={17} />}
       title="Create a project"
       description="Give related applications a place to work together."
-      dismissible={!mutation.isPending}
       onClose={onClose}
     >
       <form
@@ -1198,7 +1197,7 @@ function CreateProject({ onClose }: { onClose: () => void }) {
               />
               <small>Use lowercase letters, numbers, and hyphens.</small>
             </label>
-            <div className="sv-side-drawer-chips" role="group" aria-label="Suggested project names">
+            <div className="sv-side-drawer-chips" role="group" aria-label="Suggested names">
               <span className="sv-side-drawer-chips-label">Quick pick:</span>
               {PROJECT_NAME_PRESETS.map((preset) => (
                 <button
@@ -1227,7 +1226,6 @@ function CreateProject({ onClose }: { onClose: () => void }) {
             <button
               className="button"
               type="button"
-              disabled={mutation.isPending}
               onClick={onClose}
             >
               Cancel

@@ -57,7 +57,7 @@ def inspect(stage, version, schema, port):
     if stage not in ('baseline', 'target', 'reboot') or not re.fullmatch(r'\d+\.\d+\.\d+', version):
         raise RuntimeError('Invalid verification input')
     release = json.loads((BASE / f'release-{version}.json').read_text())
-    expected_image = 'ghcr.io/raxon/servus@' + release['digest']
+    expected_image = 'ghcr.io/servus-run/servus@' + release['digest']
     observed = health(port)
     assert observed['version'] == version and observed['revision'] == release['commit'], 'Wrong installed release'
     values = dict(line.split('=', 1) for line in Path('/etc/servus/servus.env').read_text().splitlines() if '=' in line)

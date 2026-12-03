@@ -54,7 +54,7 @@ CONTAINER = re.compile(r'^[0-9a-f]{64}$')
 DOCKER = '/usr/bin/docker'
 PROC = pathlib.Path('/proc')
 CLEAN_ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'DOCKER_HOST': 'unix:///var/run/docker.sock', 'LANG': 'C'}
-IMAGE_REFERENCE = re.compile(r'^ghcr\.io/raxon/servus@sha256:[0-9a-f]{64}$')
+IMAGE_REFERENCE = re.compile(r'^ghcr\.io/servus-run/servus@sha256:[0-9a-f]{64}$')
 IMAGE_ID = re.compile(r'^sha256:[0-9a-f]{64}$')
 
 

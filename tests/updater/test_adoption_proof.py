@@ -34,7 +34,7 @@ class AdoptionProofTest(unittest.TestCase):
         self.root_digest='sha256:'+'a'*64;self.config_digest='sha256:'+'b'*64;self.nonce='c'*64
         self.parent=str(self.root/'migrations');self.snapshot=str(self.root/'snapshot');self.digest='sha256:'+'d'*64
         self.active_env=str(self.root/'active.env');self.policy_path=str(self.root/'policy');self.accepted=str(self.root/'accepted.env')
-        self.approved=SimpleNamespace(install_dir=str(self.install),data_dir=os.path.join(self.parent,'restore-'+self.op),image_reference='ghcr.io/raxon/servus@'+self.root_digest)
+        self.approved=SimpleNamespace(install_dir=str(self.install),data_dir=os.path.join(self.parent,'restore-'+self.op),image_reference='ghcr.io/servus-run/servus@'+self.root_digest)
         self.daemon=SimpleNamespace(resolve_active_policy=mock.Mock(return_value=(self.policy_path,self.accepted,self.approved)))
         self.restore=SimpleNamespace(verify_staged=mock.Mock(return_value=(123,456)))
         self.quiet=SimpleNamespace(ensure_host_namespaces=mock.Mock(),ensure_no_uid_writers=mock.Mock(),ensure_no_open_data=mock.Mock())

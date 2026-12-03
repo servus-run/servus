@@ -48,7 +48,7 @@ def main():
                 raise AssertionError('Old release unexpectedly has installation files')
             assert journal.db.execute('SELECT status FROM preparations').fetchone()[0] == 'recovery_required'
             assert not list(staging.iterdir())
-            image = subprocess.check_output(['/usr/bin/docker', 'image', 'inspect', '--platform=linux/amd64', '--format', '{{.Id}}', 'ghcr.io/raxon/servus@' + digest], env=extractor.ENV, text=True).strip()
+            image = subprocess.check_output(['/usr/bin/docker', 'image', 'inspect', '--platform=linux/amd64', '--format', '{{.Id}}', 'ghcr.io/servus-run/servus@' + digest], env=extractor.ENV, text=True).strip()
             assert image in (digest, config)
             print('Actual GHCR pull and identity passed; old bundle refused and operation requires recovery')
         finally:

@@ -97,14 +97,14 @@ class ApplyPreparedTest(unittest.TestCase):
         stage = staging / ('servus-install-' + 'd' * 32); stage.mkdir(mode=0o700)
         self.journal.db.execute('UPDATE preparations SET staging_path=?', (str(stage),))
         active = self.root / 'active.env'
-        before = b'SERVUS_IMAGE=ghcr.io/raxon/servus@sha256:' + b'f' * 64 + b'\nSERVUS_PORT=4180\n'
+        before = b'SERVUS_IMAGE=ghcr.io/servus-run/servus@sha256:' + b'f' * 64 + b'\nSERVUS_PORT=4180\n'
         active.write_bytes(before); active.chmod(0o600)
         with supervisor.MaintenanceSupervisor(str(install), str(gate), str(maintenance)) as owner:
             def produce(_journal, op, parent, input_path, install_path, output_path, _extractor, _supervisor, **kwargs):
                 self.assertEqual(op, self.op); self.assertEqual(parent, str(staging)); self.assertEqual(install_path, str(install))
                 self.assertIs(kwargs['lock_owner'], owner)
                 candidate = Path(input_path).read_bytes()
-                self.assertEqual(policy._env(candidate)['SERVUS_IMAGE'], 'ghcr.io/raxon/servus@sha256:' + 'a' * 64)
+                self.assertEqual(policy._env(candidate)['SERVUS_IMAGE'], 'ghcr.io/servus-run/servus@sha256:' + 'a' * 64)
                 self.assertEqual(policy._env(candidate)['SERVUS_PORT'], '4180')
                 return output_path
             with mock.patch.object(policy, 'produce', side_effect=produce) as generated:

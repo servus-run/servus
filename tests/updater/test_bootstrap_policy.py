@@ -39,8 +39,8 @@ class BootstrapPolicyTest(unittest.TestCase):
         self.env = self.private/'servus.env'; self.snapshot = self.private/'snapshot.env'
         self.candidate = self.private/('candidate-'+self.prep+'.json'); self.active = self.private/('policy-'+self.op+'.json')
         self.digest='sha256:'+'b'*64; self.config='sha256:'+'c'*64
-        env=('SERVUS_IMAGE=ghcr.io/raxon/servus@'+self.digest+'\n').encode()
-        document=json.dumps({'version':1,'policy':{'image_reference':'ghcr.io/raxon/servus@'+self.digest,'install_dir':str(self.install),'control_dir':str(self.control)}}).encode()
+        env=('SERVUS_IMAGE=ghcr.io/servus-run/servus@'+self.digest+'\n').encode()
+        document=json.dumps({'version':1,'policy':{'image_reference':'ghcr.io/servus-run/servus@'+self.digest,'install_dir':str(self.install),'control_dir':str(self.control)}}).encode()
         for path, content in ((self.env,env),(self.snapshot,env),(self.candidate,document)):
             path.write_bytes(content);path.chmod(0o600)
         self.db=sqlite3.connect(':memory:',isolation_level=None)
@@ -57,7 +57,7 @@ class BootstrapPolicyTest(unittest.TestCase):
         self.db.execute('INSERT INTO policy_approvals VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(self.op,'candidate',str(self.candidate),str(self.env),self.attempt,'nonce',self.prep,self.digest,self.config,eh,ch,str(self.snapshot),None))
         self.db.execute('INSERT INTO policy_probes VALUES(?,?,?,?)',(self.op,self.prep,eh,'removed'))
         self.journal=SimpleNamespace(db=self.db)
-        self.policy_value=SimpleNamespace(image_reference='ghcr.io/raxon/servus@'+self.digest,install_dir=str(self.install),control_dir=str(self.control))
+        self.policy_value=SimpleNamespace(image_reference='ghcr.io/servus-run/servus@'+self.digest,install_dir=str(self.install),control_dir=str(self.control))
 
     def tearDown(self): self.db.close();self.temp.cleanup()
 

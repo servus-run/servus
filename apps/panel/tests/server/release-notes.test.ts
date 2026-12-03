@@ -9,7 +9,7 @@ function fixture(body:unknown,{status=200,allowed=true}={}) {
   const app=Fastify();close.push(()=>app.close());let calls=0,permitted=allowed;
   app.setErrorHandler((error,_req,reply)=>reply.code(error instanceof AppError?error.statusCode:400).send({error:true}));
   registerReleaseNotes(app,{administrator:()=>{if(!permitted)throw new AppError('FORBIDDEN','Forbidden',403);},fetch:(async(url,init)=>{
-    calls++;expect(String(url)).toBe('https://api.github.com/repos/raxon/servus/releases/tags/v1.2.3');expect(init?.redirect).toBe('error');
+    calls++;expect(String(url)).toBe('https://api.github.com/repos/servus-run/servus/releases/tags/v1.2.3');expect(init?.redirect).toBe('error');
     return new Response(JSON.stringify(body),{status});
   }) as typeof fetch});
   return {app,calls:()=>calls,revoke:()=>{permitted=false;}};

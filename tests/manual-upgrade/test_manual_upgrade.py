@@ -218,7 +218,7 @@ class AttestationTests(unittest.TestCase):
             for name in ('verification-executor.py','verify-release.py'):
                 data=name.encode();path=base/name;path.write_bytes(data);os.chmod(path,0o644)
                 entries[name]=hashlib.sha256(data).hexdigest()
-            good={'image':'ghcr.io/raxon/servus','digest':module.NEW.split('@')[1],
+            good={'image':'ghcr.io/servus-run/servus','digest':module.NEW.split('@')[1],
                   'commit':module.REVISION,'tag':'v0.1.5','verified':True,'configDigest':module.CONFIG_DIGEST}
             with mock.patch.object(module,'VERIFIER_FILES',entries),mock.patch.object(module.subprocess,'run') as run:
                 run.return_value=types.SimpleNamespace(returncode=0,stdout=json.dumps(good).encode())

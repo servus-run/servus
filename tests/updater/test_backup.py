@@ -550,7 +550,7 @@ await h.close();s.close();if(count!==0)process.exit(2);'''
             journal.db.execute('INSERT INTO operations(id,commit_sha,digest,tag,status,attempt_id,attempt_nonce,config_digest) VALUES(?,?,?,?,?,?,?,?)',(UUID,'d'*40,image,'v1.0.0','verified',attempt,nonce,config))
             journal.db.execute('INSERT INTO preparations(operation_id,attempt_id,attempt_nonce,preparation_id,status) VALUES(?,?,?,?,?)',(UUID,attempt,nonce,prep,'prepared'))
             journal.db.execute('INSERT INTO policy_approvals VALUES(?,?,?,?,?,?,?,?,?,?)',(UUID,attempt,nonce,prep,image,config,policy_path,accepted,active,'active'))
-            approved=SimpleNamespace(install_dir=str(install),data_dir=destination,image_reference='ghcr.io/raxon/servus@'+image)
+            approved=SimpleNamespace(install_dir=str(install),data_dir=destination,image_reference='ghcr.io/servus-run/servus@'+image)
             daemon=SimpleNamespace(resolve_active_policy=lambda *_:(policy_path,accepted,approved))
             quiet=SimpleNamespace(ensure_host_namespaces=lambda:None,ensure_no_uid_writers=lambda _:None,ensure_no_open_data=lambda _:None)
             lock=os.open(install/'install.lock',os.O_RDONLY);fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -626,7 +626,7 @@ await h.close();s.close();if(count!==0)process.exit(2);'''
             stage=state/('servus-install-'+'a'*32);stage.mkdir(mode=0o700);(stage/'deployment').mkdir(mode=0o755)
             compose=stage/'deployment'/'compose-supervised.yaml';compose.write_bytes(b'fixture');compose.chmod(0o644)
             manifest=stage/'manifest.json';manifest.write_bytes(b'fixture');manifest.chmod(0o644)
-            old_image='ghcr.io/raxon/servus@sha256:'+'e'*64;old_image_id='sha256:'+'e'*64
+            old_image='ghcr.io/servus-run/servus@sha256:'+'e'*64;old_image_id='sha256:'+'e'*64
             old_env=root/'old.env';old_env.write_text('SERVUS_IMAGE='+old_image+'\nSERVUS_DATA_DIR='+str(self.src)+'\n');old_env.chmod(0o600)
             old_compose=root/'old-compose.yaml';old_compose.write_text('fixture\n');old_compose.chmod(0o644)
             journal=updater.Journal(state);attempt='12345678-1234-4123-8123-123456789abd';prep='12345678-1234-4123-8123-123456789abe'
@@ -636,7 +636,7 @@ await h.close();s.close();if(count!==0)process.exit(2);'''
             journal.db.execute('INSERT INTO preparations VALUES(?,?,?,?,?,?)',(UUID,attempt,nonce,prep,'prepared',str(stage)))
             journal.db.execute('INSERT INTO policy_approvals VALUES(?,?,?,?,?,?,?,?,?,?)',(UUID,attempt,nonce,prep,image,config,'/policy','/accepted','/active','active'))
             approved=SimpleNamespace(install_dir=str(install),data_dir=str(parent/('restore-'+UUID)),gate_dir=str(gate),
-                                     control_dir='/control',updater_dir='/updater',image_reference='ghcr.io/raxon/servus@'+image)
+                                     control_dir='/control',updater_dir='/updater',image_reference='ghcr.io/servus-run/servus@'+image)
             pathlib.Path(approved.data_dir).mkdir(mode=0o700)
             daemon=SimpleNamespace(resolve_active_policy=lambda *_:('/policy','/accepted',approved))
             old_ids={role:letter*64 for role,letter in zip(('api','worker','agent'),'abc')};items={};services={}

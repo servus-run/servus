@@ -93,7 +93,7 @@ class ExecutorJournalTest(unittest.TestCase):
     def test_success_exact_match_idempotency_and_next_request(self):
         self.assertEqual(self.submit()['status'], 'accepted')
         with self.assertRaises(self.mod.ProtocolError): self.submit(OTHER)
-        result = json.dumps({'image':'ghcr.io/raxon/servus','commit':COMMIT,'digest':DIGEST,'tag':TAG,'verified':True,'configDigest':CONFIG})
+        result = json.dumps({'image':'ghcr.io/servus-run/servus','commit':COMMIT,'digest':DIGEST,'tag':TAG,'verified':True,'configDigest':CONFIG})
         worker = self.mod.VerificationWorker(self.journal, self.launcher(result), lambda _: None, lambda _: None)
         worker.tick()
         attempt = worker.operation.copy()
@@ -113,7 +113,7 @@ class ExecutorJournalTest(unittest.TestCase):
 
     def test_valid_output_with_revoke_failure_stays_recovery_required(self):
         self.submit()
-        result=json.dumps({'image':'ghcr.io/raxon/servus','commit':COMMIT,'digest':DIGEST,'tag':TAG,'verified':True,'configDigest':CONFIG})
+        result=json.dumps({'image':'ghcr.io/servus-run/servus','commit':COMMIT,'digest':DIGEST,'tag':TAG,'verified':True,'configDigest':CONFIG})
         def deny(_): raise RuntimeError('fence is held')
         worker=self.mod.VerificationWorker(self.journal,self.launcher(result),lambda _: None,deny)
         worker.tick(); finish(worker)
@@ -129,7 +129,7 @@ class ExecutorJournalTest(unittest.TestCase):
         with self.assertRaises(self.mod.ProtocolError): self.journal.retry(ID)
 
     def test_mismatch_duplicate_json_and_failure_are_not_verified(self):
-        good = {'image':'ghcr.io/raxon/servus','commit':COMMIT,'digest':DIGEST,'tag':TAG,'verified':True,'configDigest':CONFIG}
+        good = {'image':'ghcr.io/servus-run/servus','commit':COMMIT,'digest':DIGEST,'tag':TAG,'verified':True,'configDigest':CONFIG}
         bad_values = [json.dumps({**good,'commit':'c'*40}), json.dumps({key:value for key,value in good.items() if key != 'configDigest'}),
                       json.dumps({**good, 'configDigest':'sha256:'+'A'*64}), json.dumps({**good, 'configDigest':None}),
                       json.dumps({**good, 'extra':True}),

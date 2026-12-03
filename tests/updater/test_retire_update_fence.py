@@ -17,7 +17,7 @@ def load(name, file):
 retire=load('retire','retire-update-fence.py')
 fence=load('fence','reconcile-policy-fence.py')
 journal=load('journal','reconcile-policy-journal.py')
-IMAGE='ghcr.io/raxon/servus@sha256:'+'a'*64
+IMAGE='ghcr.io/servus-run/servus@sha256:'+'a'*64
 INACTIVE='LoadState=loaded\nActiveState=inactive\nControlGroup=\n'
 
 
@@ -63,7 +63,7 @@ class RetireFenceTest(unittest.TestCase):
         self.records[0]['State']['Health']['Status']='unhealthy'
         with self.assertRaises(retire.RetirementError):self.run_retire()
         self.assertFalse((self.root/'state'/('retired-update-'+fixture.OP)).exists())
-        self.records[0]['State']['Health']['Status']='healthy';self.policy.image_reference='ghcr.io/raxon/servus@sha256:'+'b'*64
+        self.records[0]['State']['Health']['Status']='healthy';self.policy.image_reference='ghcr.io/servus-run/servus@sha256:'+'b'*64
         with self.assertRaises(retire.RetirementError):self.run_retire()
         self.assertEqual(self.db.execute('SELECT phase FROM update_transactions').fetchone(),('recovery_required',))
 

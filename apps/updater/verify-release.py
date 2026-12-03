@@ -19,9 +19,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-IMAGE = 'ghcr.io/raxon/servus'
-REPO = 'raxon/servus'
-WORKFLOW = 'raxon/servus/.github/workflows/release-image.yml'
+IMAGE = 'ghcr.io/servus-run/servus'
+REPO = 'servus-run/servus'
+WORKFLOW = 'servus-run/servus/.github/workflows/release-image.yml'
 PREDICATE = 'https://slsa.dev/provenance/v1'
 BUNDLE_MEDIA = 'application/vnd.dev.sigstore.bundle.v0.3+json'
 OCI_INDEX = 'application/vnd.oci.image.index.v1+json'
@@ -256,7 +256,7 @@ class Registry:
             raise VerificationError('Registry response failed') from None
 
     def authenticate(self):
-        data = decode_json(self._request('https://ghcr.io/token?service=ghcr.io&scope=repository%3Araxon%2Fservus%3Apull', 16384))
+        data = decode_json(self._request('https://ghcr.io/token?service=ghcr.io&scope=repository%3Aservus-run%2Fservus%3Apull', 16384))
         token = data.get('token') if isinstance(data, dict) else None
         if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9._~+/=-]{1,8192}', token):
             raise VerificationError('Invalid anonymous registry token')
@@ -265,12 +265,12 @@ class Registry:
     def manifest(self, reference, limit=MAX_MANIFEST):
         if not (DIGEST_PATTERN.fullmatch(reference) or re.fullmatch(r'sha256-[a-f0-9]{64}', reference)):
             raise VerificationError('Invalid manifest reference')
-        return self._request('https://ghcr.io/v2/raxon/servus/manifests/' + reference, limit, token=True)
+        return self._request('https://ghcr.io/v2/servus-run/servus/manifests/' + reference, limit, token=True)
 
     def blob(self, digest):
         if not DIGEST_PATTERN.fullmatch(digest):
             raise VerificationError('Invalid blob digest')
-        return self._request('https://ghcr.io/v2/raxon/servus/blobs/' + digest, MAX_BUNDLE, token=True, redirect=True)
+        return self._request('https://ghcr.io/v2/servus-run/servus/blobs/' + digest, MAX_BUNDLE, token=True, redirect=True)
 
 def cert_and_subject_match(result, digest, commit, tag):
     if not isinstance(result, list) or not result or len(result) > 16:
@@ -291,10 +291,10 @@ def cert_and_subject_match(result, digest, commit, tag):
             'issuer': 'https://token.actions.githubusercontent.com',
             'subjectAlternativeName': workflow_uri,
             'buildSignerURI': workflow_uri,
-            'sourceRepositoryURI': 'https://github.com/raxon/servus',
-            'sourceRepositoryIdentifier': '1457036654',
-            'sourceRepositoryOwnerURI': 'https://github.com/raxon',
-            'sourceRepositoryOwnerIdentifier': '1338844',
+            'sourceRepositoryURI': 'https://github.com/servus-run/servus',
+            'sourceRepositoryIdentifier': '1482124880',
+            'sourceRepositoryOwnerURI': 'https://github.com/servus-run',
+            'sourceRepositoryOwnerIdentifier': '364404773',
             'sourceRepositoryDigest': commit,
             'sourceRepositoryRef': ref,
             'runnerEnvironment': 'github-hosted',

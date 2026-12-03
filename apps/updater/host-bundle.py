@@ -41,7 +41,7 @@ def completed_update(db, operation_id, staging_parent, policy_path, active_env, 
     if (not isinstance(operation_id, str) or not OPERATION.fullmatch(operation_id) or
         any(not isinstance(path, str) or not os.path.isabs(path) or os.path.normpath(path) != path
             for path in (staging_parent, policy_path, active_env)) or
-        not isinstance(image_reference, str) or not re.fullmatch(r'ghcr\.io/raxon/servus@sha256:[a-f0-9]{64}', image_reference)):
+        not isinstance(image_reference, str) or not re.fullmatch(r'ghcr\.io/servus-run/servus@sha256:[a-f0-9]{64}', image_reference)):
         raise HostBundleError('Invalid completed update input')
     row = db.execute("SELECT o.digest,o.config_digest,o.attempt_id,o.attempt_nonce,p.preparation_id,p.staging_path "
         "FROM operations o JOIN preparations p ON p.operation_id=o.id "
@@ -56,7 +56,7 @@ def completed_update(db, operation_id, staging_parent, policy_path, active_env, 
     if not row:
         raise HostBundleError('Completed update is unavailable')
     digest, config_digest, attempt, nonce, preparation, stage = row
-    if (not isinstance(digest, str) or not DIGEST.fullmatch(digest) or image_reference != 'ghcr.io/raxon/servus@' + digest or
+    if (not isinstance(digest, str) or not DIGEST.fullmatch(digest) or image_reference != 'ghcr.io/servus-run/servus@' + digest or
         not isinstance(config_digest, str) or not DIGEST.fullmatch(config_digest) or
         not isinstance(attempt, str) or not OPERATION.fullmatch(attempt) or
         not isinstance(preparation, str) or not OPERATION.fullmatch(preparation) or

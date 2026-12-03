@@ -33,7 +33,7 @@ class LegacyStopTest(unittest.TestCase):
         self.state=self.root/'state';self.state.mkdir(mode=0o700)
         self.source=self.root/'source';self.source.mkdir(mode=0o700);os.chown(self.source,1000,1000)
         self.operation=str(uuid.uuid4());self.old={role:letter*64 for role,letter in zip(('api','worker','agent'),'abc')}
-        self.image='ghcr.io/raxon/servus@sha256:'+'d'*64
+        self.image='ghcr.io/servus-run/servus@sha256:'+'d'*64
         self.binding=(str(uuid.uuid4()),str(uuid.uuid4()),'e'*64,'sha256:'+'f'*64,'sha256:'+'1'*64)
         self.approved=SimpleNamespace(install_dir=str(self.install),data_dir=str(self.root/'restore'))
         self.adoption=SimpleNamespace(_binding=mock.Mock(return_value=('/policy','/accepted',self.approved,self.binding)),_check_paths=mock.Mock())

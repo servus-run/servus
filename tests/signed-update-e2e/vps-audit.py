@@ -31,7 +31,7 @@ def audit():
     network = json.loads(subprocess.check_output(['ip', '-j', 'address']))
     assert any(a.get('local') == '159.65.115.230' for link in network for a in link.get('addr_info', [])), 'Wrong VPS address'
     values = dict(line.split('=', 1) for line in Path('/etc/servus/servus.env').read_text().splitlines() if '=' in line)
-    expected = 'ghcr.io/raxon/servus@' + DIGEST
+    expected = 'ghcr.io/servus-run/servus@' + DIGEST
     assert values['SERVUS_IMAGE'] == expected, 'Configured image differs from the published target'
     data = Path(values['SERVUS_DATA_DIR'])
     with urllib.request.urlopen('http://127.0.0.1:4180/api/v1/health', timeout=10) as response:

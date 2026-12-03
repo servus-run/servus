@@ -40,7 +40,7 @@ def bootstrap(operation,commit,digest,tag,old_compose,supervisor,daemon,policy,u
         old=policy._read_private_file(active,65536);values=policy._env(old)
         source=values.get('SERVUS_DATA_DIR');image=values.get('SERVUS_IMAGE')
         if (not isinstance(source,str) or not os.path.isabs(source) or os.path.normpath(source)!=source or source=='/' or
-            not isinstance(image,str) or not re.fullmatch(r'ghcr\.io/raxon/servus@sha256:[a-f0-9]{64}',image) or image.endswith(digest)):
+            not isinstance(image,str) or not re.fullmatch(r'ghcr\.io/servus-run/servus@sha256:[a-f0-9]{64}',image) or image.endswith(digest)):
             raise BootstrapError('Legacy installation configuration is invalid')
         supervisor._verify_data_directory(source)
         parent,name=os.path.split(old_compose);directory=supervisor._trusted_directory(parent)
@@ -117,7 +117,7 @@ def bootstrap(operation,commit,digest,tag,old_compose,supervisor,daemon,policy,u
             for name in ('legacy-recovery-'+operation,'legacy-snapshot-'+operation):os.mkdir(name,0o700,dir_fd=state_fd)
             os.fsync(state_fd)
         finally:os.close(state_fd)
-        values.update({'SERVUS_IMAGE':'ghcr.io/raxon/servus@'+digest,'SERVUS_DATA_DIR':data_parent+'/restore-'+operation,
+        values.update({'SERVUS_IMAGE':'ghcr.io/servus-run/servus@'+digest,'SERVUS_DATA_DIR':data_parent+'/restore-'+operation,
                        'SERVUS_SOURCE_REF':tag,'SERVUS_LIFECYCLE_DIR':'/etc/servus/lifecycle',
                        'SERVUS_SUPERVISOR_CONTROL_DIR':'/etc/servus/supervisor-control',
                        'SERVUS_SUPERVISOR_SECRET_DIR':'/etc/servus/supervisor-secrets',

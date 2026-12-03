@@ -193,7 +193,7 @@ def validate_result(data, digest, commit, tag):
     config_digest = result.get('configDigest') if isinstance(result, dict) else None
     if (not isinstance(result, dict) or type(result.get('verified')) is not bool or
         not isinstance(config_digest, str) or not DIGEST.fullmatch(config_digest) or
-        result != {'image': 'ghcr.io/raxon/servus', 'digest': digest, 'commit': commit, 'tag': tag,
+        result != {'image': 'ghcr.io/servus-run/servus', 'digest': digest, 'commit': commit, 'tag': tag,
                    'verified': True, 'configDigest': config_digest}):
         raise ExecutorError('The verifier result does not match the requested release')
     return result

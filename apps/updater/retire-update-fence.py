@@ -14,7 +14,7 @@ def assert_restored(db, operation_id, state_fd, gate_fd, journal_path, active_en
                     expected_image, fence, supervisor, daemon, *, execute=None):
     """Check host state while the caller holds updater and installation locks."""
     execute = execute or fence.run
-    if not re.fullmatch(r'ghcr\.io/raxon/servus@sha256:[a-f0-9]{64}', expected_image):
+    if not re.fullmatch(r'ghcr\.io/servus-run/servus@sha256:[a-f0-9]{64}', expected_image):
         raise RetirementError('Invalid expected image')
     row = db.execute('SELECT preparation_id,status FROM preparations WHERE operation_id=?', (operation_id,)).fetchone()
     if not row or not isinstance(row[0], str) or not fence.UUID.fullmatch(row[0]) or row[1] != 'prepared':

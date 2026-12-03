@@ -27,7 +27,7 @@ class CompletedUpdateTest(unittest.TestCase):
         self.op='11111111-1111-4111-8111-111111111111';self.attempt='22222222-2222-4222-8222-222222222222'
         self.prep='33333333-3333-4333-8333-333333333333';self.nonce='d'*64
         self.digest='sha256:'+'a'*64;self.config='sha256:'+'b'*64
-        self.stage='/root/staging/servus-install-'+'c'*32;self.image='ghcr.io/raxon/servus@'+self.digest
+        self.stage='/root/staging/servus-install-'+'c'*32;self.image='ghcr.io/servus-run/servus@'+self.digest
         self.db.execute('INSERT INTO operations VALUES(?,?,?,?,?,?)',(self.op,'verified',self.digest,self.config,self.attempt,self.nonce))
         self.db.execute('INSERT INTO preparations VALUES(?,?,?,?,?,?)',(self.op,'completed',self.attempt,self.nonce,self.prep,self.stage))
         self.db.execute('INSERT INTO update_transactions VALUES(?,?,?,?,?,?)',(self.op,'completed',self.digest,self.attempt,self.nonce,self.prep))
@@ -68,7 +68,7 @@ class CompletedUpdateTest(unittest.TestCase):
                 with self.assertRaises(bundle.HostBundleError):self.check()
                 self.db.execute('ROLLBACK TO test');self.db.execute('RELEASE test')
         with self.assertRaises(bundle.HostBundleError):
-            bundle.completed_update(self.db,self.op,'/root/staging','/root/policy','/root/env','ghcr.io/raxon/servus@sha256:'+'f'*64)
+            bundle.completed_update(self.db,self.op,'/root/staging','/root/policy','/root/env','ghcr.io/servus-run/servus@sha256:'+'f'*64)
 
 
 @unittest.skipUnless(os.geteuid() == 0 and Path('/proc/self/fd').exists(), 'Requires Linux root')

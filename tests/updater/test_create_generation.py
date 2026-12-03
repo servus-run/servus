@@ -55,7 +55,7 @@ class CreateGenerationTest(unittest.TestCase):
         self.journal.db.execute("UPDATE update_transactions SET phase='snapshot_verified',backup_path=?,backup_manifest_digest=?", ('/root/backup', 'sha256:' + 'e' * 64))
         self.journal.db.execute('INSERT INTO policy_approvals VALUES (?,?,?,?,?,?,?,?,?,?)', (self.op, attempt, nonce, prep, self.digest, self.digest, self.policy_path, self.accepted, self.env, 'active'))
         self.policy = mock.create_autospec(supervisor.RuntimePolicy, instance=True)
-        self.policy.control_dir = str(self.control); self.policy.image_reference = 'ghcr.io/raxon/servus@' + self.digest
+        self.policy.control_dir = str(self.control); self.policy.image_reference = 'ghcr.io/servus-run/servus@' + self.digest
         self.policy.image_id = 'sha256:' + 'f' * 64
         self.policy.healthchecks = {role: None for role in supervisor.ROLES}
         self.daemon = SimpleNamespace(resolve_active_policy=mock.Mock(return_value=(self.policy_path, self.accepted, self.policy)))
@@ -93,7 +93,7 @@ class CreateGenerationTest(unittest.TestCase):
         self.assertEqual(self.journal.db.execute('SELECT phase FROM update_transactions').fetchone(), ('snapshot_verified',))
 
     def test_different_verified_image_is_never_created(self):
-        self.policy.image_reference = 'ghcr.io/raxon/servus@sha256:' + 'f' * 64
+        self.policy.image_reference = 'ghcr.io/servus-run/servus@sha256:' + 'f' * 64
         with mock.patch.object(self.lease, 'assert_snapshot_verified'):
             with self.assertRaisesRegex(coordinator.UpdateError, 'does not match'):
                 self.execute()

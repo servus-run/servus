@@ -44,20 +44,20 @@ class FakeServer:
                 outer.seen.append((self.path, self.headers.get('Authorization')))
                 if outer.delay:
                     time.sleep(outer.delay)
-                if self.path == '/repos/raxon/servus':
-                    data = json.dumps({'id': discovery.REPOSITORY_ID, 'full_name': 'raxon/servus', 'owner': {'id': 1 if outer.invalid_owner else discovery.OWNER_ID, 'login': 'raxon'}}).encode()
+                if self.path == '/repos/servus-run/servus':
+                    data = json.dumps({'id': discovery.REPOSITORY_ID, 'full_name': 'servus-run/servus', 'owner': {'id': 1 if outer.invalid_owner else discovery.OWNER_ID, 'login': 'servus-run'}}).encode()
                     kind = 'application/json'
-                elif self.path.startswith('/repos/raxon/servus/releases?'):
+                elif self.path.startswith('/repos/servus-run/servus/releases?'):
                     data = json.dumps(outer.releases).encode()
                     kind = 'application/json'
-                elif self.path.startswith('/repos/raxon/servus/tags?'):
+                elif self.path.startswith('/repos/servus-run/servus/tags?'):
                     page = int(self.path.rsplit('=', 1)[-1])
                     data = json.dumps(outer.tags if outer.pages is None else outer.pages.get(page, [])).encode()
                     kind = 'application/json'
                 elif self.path.startswith('/token?'):
                     data = b'{"token":"synthetic-token"}'
                     kind = 'application/json'
-                elif self.path.startswith('/v2/raxon/servus/manifests/'):
+                elif self.path.startswith('/v2/servus-run/servus/manifests/'):
                     if outer.manifest_status:
                         self.send_error(outer.manifest_status)
                         return
@@ -131,7 +131,7 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(result, {'status': 'candidate', 'verified': False, 'tag': 'v0.1.4', 'commit': 'a' * 40, 'digest': 'sha256:' + hashlib.sha256(self.server.body).hexdigest()})
         self.assertTrue(all(auth is None for path, auth in self.server.seen if not path.startswith('/v2/')))
         self.assertEqual([auth for path, auth in self.server.seen if path.startswith('/v2/')], ['Bearer synthetic-token'])
-        self.assertEqual(sum(path == '/repos/raxon/servus' for path, _ in self.server.seen), 2)
+        self.assertEqual(sum(path == '/repos/servus-run/servus' for path, _ in self.server.seen), 2)
 
     def test_initial_discovery_accepts_first_stable_version_without_claiming_verification(self):
         self.server.tags = [{'name': 'v0.0.0', 'commit': {'sha': 'a' * 40}}]
@@ -146,7 +146,7 @@ class DiscoveryTest(unittest.TestCase):
         result = discovery.discover_release(self.server.transport(), 'v0.1.3')
         self.assertEqual(result, {'status': 'candidate', 'verified': False, 'tag': 'v0.1.3', 'commit': 'b' * 40, 'digest': 'sha256:' + hashlib.sha256(self.server.body).hexdigest()})
         manifests = [path for path, _ in self.server.seen if path.startswith('/v2/')]
-        self.assertEqual(manifests, ['/v2/raxon/servus/manifests/v0.1.3'])
+        self.assertEqual(manifests, ['/v2/servus-run/servus/manifests/v0.1.3'])
         self.assertTrue(any(path.endswith('page=2') for path, _ in self.server.seen))
 
     def test_explicit_release_rejects_invalid_missing_and_duplicate_tags(self):
@@ -169,7 +169,7 @@ class DiscoveryTest(unittest.TestCase):
         result = discovery.discover_release(self.server.transport(), 'v0.1.3')
         self.assertEqual(result, {'status': 'release_pending', 'verified': False, 'tag': 'v0.1.3', 'commit': 'b' * 40, 'reason': 'manifest_not_available'})
         manifests = [path for path, _ in self.server.seen if path.startswith('/v2/')]
-        self.assertEqual(manifests, ['/v2/raxon/servus/manifests/v0.1.3'])
+        self.assertEqual(manifests, ['/v2/servus-run/servus/manifests/v0.1.3'])
 
     def test_cli_release_option_routes_to_explicit_discovery(self):
         output = io.StringIO()

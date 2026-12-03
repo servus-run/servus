@@ -190,7 +190,7 @@ def validate_legacy_runtime(config_dir,install_fd,supervisor,runtime,docker_conf
     environment=runtime._read_private_file(config_dir+'/servus.env',65536);values=runtime._env(environment)
     source=values.get('SERVUS_DATA_DIR');image=values.get('SERVUS_IMAGE')
     if (not isinstance(source,str) or not source.startswith('/') or source=='/' or os.path.normpath(source)!=source or
-        not isinstance(image,str) or not re.fullmatch(r'ghcr\.io/raxon/servus@sha256:[a-f0-9]{64}',image)):
+        not isinstance(image,str) or not re.fullmatch(r'ghcr\.io/servus-run/servus@sha256:[a-f0-9]{64}',image)):
         raise ProvisionError('Legacy configuration is invalid')
     supervisor._verify_data_directory(source)
     try:ids=runtime._docker(docker_config,'ps','-aq','--no-trunc','--filter','label=com.docker.compose.project=servus').decode('ascii').splitlines()

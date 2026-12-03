@@ -42,7 +42,7 @@ PYCANDIDATE
   mapfile -t fields <<< "$parsed"
   [[ ${#fields[@]} == 4 ]] || fail 'Release candidate is invalid.'
   tag=${fields[0]}; commit=${fields[1]}; digest=${fields[2]}; operation=${fields[3]}
-  image=ghcr.io/raxon/servus@$digest
+  image=ghcr.io/servus-run/servus@$digest
   log "Preparing $tag for signed installation."
   /usr/bin/python3 -I "$source/apps/updater/install-host.py" --source "$source" --install-dir "$install_dir" --install-lock-fd 9
   /usr/bin/python3 -I /usr/local/libexec/servus/install-gh.py --install-dir "$install_dir" --install-lock-fd 9
