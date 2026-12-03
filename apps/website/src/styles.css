@@ -1,5 +1,6 @@
 :root {
   color-scheme: dark;
+  --in-oklab: ;
 
   --bg: #090b0f;
   --bg-elevated: #0e1218;
@@ -11,11 +12,21 @@
   --text-secondary: #b4c0d0;
   --text-muted: #8b98ab;
 
-  --accent: #5eead4;
-  --accent-strong: #2dd4bf;
-  --accent-ink: #051614;
-  --accent-soft: color-mix(in oklab, var(--accent) 13%, transparent);
+  /* Signature Low Tide Accent */
+  --accent: #6eb6b2;
+  --accent-strong: #86c7c2;
+  --accent-deep: #3e767e;
+  --accent-abyss: #173c4a;
+  --accent-mist: #c8d5c7;
+  --accent-ink: #041c24;
+  --accent-soft: color-mix(in oklab, var(--accent) 14%, transparent);
   --accent-border: color-mix(in oklab, var(--accent) 34%, transparent);
+  --accent-gradient: linear-gradient(
+    135deg var(--in-oklab),
+    var(--accent) 0%,
+    color-mix(in oklab, var(--accent) 78%, var(--accent-deep)) 100%
+  );
+  --accent-wave-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='14' viewBox='0 0 56 14'%3E%3Cpath d='M0 7 Q14 1 28 7 T56 7' fill='none' stroke='%2386b1ac' stroke-opacity='0.18' stroke-width='1.1'/%3E%3C/svg%3E");
 
   --ok: #4ade80;
   --ok-soft: color-mix(in oklab, var(--ok) 14%, transparent);
@@ -36,6 +47,12 @@
 
   accent-color: var(--accent);
   scrollbar-color: #3a4658 #0c0f15;
+}
+
+@supports (background: linear-gradient(in oklab, white, black)) {
+  :root {
+    --in-oklab: in oklab;
+  }
 }
 
 *,
@@ -64,7 +81,8 @@ body {
   margin: 0;
   min-block-size: 100dvh;
   background:
-    radial-gradient(ellipse 75% 44% at 50% -6%, color-mix(in oklab, var(--accent) 16%, transparent), transparent 68%),
+    radial-gradient(ellipse 78% 46% at 50% -6%, color-mix(in oklab, var(--accent-deep) 34%, transparent), transparent 68%),
+    radial-gradient(ellipse 48% 34% at 72% 4%, color-mix(in oklab, var(--accent) 14%, transparent), transparent 64%),
     var(--bg);
   color: var(--text);
 }
@@ -305,20 +323,21 @@ div[id] {
 }
 
 .button-primary {
-  background: var(--accent);
+  background: var(--accent-gradient);
   color: var(--accent-ink);
-  border-color: var(--accent);
+  border-color: transparent;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
 .button-primary:hover {
   background: var(--accent-strong);
-  border-color: var(--accent-strong);
+  border-color: transparent;
 }
 
 .site-menu a.button-primary,
 .site-menu a.button-primary:hover {
   color: var(--accent-ink);
-  background: var(--accent);
+  background: var(--accent-gradient);
 }
 
 .site-menu a.button-primary:hover {
@@ -362,10 +381,16 @@ div[id] {
   inset: 0;
   pointer-events: none;
   background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
-  background-size: 48px 48px;
-  mask-image: radial-gradient(ellipse 80% 70% at 50% 25%, black 20%, transparent 78%);
+    var(--accent-wave-pattern),
+    linear-gradient(
+      160deg var(--in-oklab),
+      color-mix(in oklab, var(--accent-abyss) 26%, transparent) 0%,
+      color-mix(in oklab, var(--accent-deep) 18%, transparent) 52%,
+      transparent 100%
+    );
+  background-size: 56px 12px, 100% 100%;
+  mask-image: radial-gradient(ellipse 84% 72% at 50% 24%, black 22%, transparent 78%);
+  -webkit-mask-image: radial-gradient(ellipse 84% 72% at 50% 24%, black 22%, transparent 78%);
 }
 
 .hero-inner {
@@ -425,7 +450,7 @@ div[id] {
 }
 
 .hero-inner h1 span {
-  background: linear-gradient(125deg, #ffffff 15%, var(--accent) 95%);
+  background: linear-gradient(125deg var(--in-oklab), #f8fafc 14%, var(--accent-mist) 54%, var(--accent) 98%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -1567,6 +1592,7 @@ div[id] {
 }
 
 .install-card {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem;
@@ -1575,8 +1601,28 @@ div[id] {
   border: 1px solid var(--accent-border);
   border-radius: var(--radius-lg);
   background:
-    radial-gradient(ellipse 65% 75% at 100% 0%, color-mix(in oklab, var(--accent) 12%, transparent), transparent 65%),
+    radial-gradient(ellipse 68% 78% at 100% 0%, color-mix(in oklab, var(--accent-deep) 24%, transparent), transparent 66%),
+    radial-gradient(ellipse 46% 52% at 90% 10%, color-mix(in oklab, var(--accent) 12%, transparent), transparent 60%),
     var(--surface);
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.install-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image: var(--accent-wave-pattern);
+  background-size: 56px 12px;
+  mask-image: radial-gradient(ellipse 70% 80% at 96% 8%, black 12%, transparent 74%);
+  -webkit-mask-image: radial-gradient(ellipse 70% 80% at 96% 8%, black 12%, transparent 74%);
+}
+
+.install-card > * {
+  position: relative;
+  z-index: 1;
 }
 
 .install-head {
@@ -1695,6 +1741,7 @@ div[id] {
 }
 
 .closing-card {
+  position: relative;
   display: grid;
   justify-items: center;
   text-align: center;
@@ -1703,8 +1750,33 @@ div[id] {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   background:
-    radial-gradient(ellipse 65% 80% at 50% 0%, color-mix(in oklab, var(--accent) 14%, transparent), transparent 72%),
+    radial-gradient(ellipse 68% 82% at 50% 0%, color-mix(in oklab, var(--accent-deep) 28%, transparent), transparent 72%),
+    radial-gradient(ellipse 46% 58% at 50% 0%, color-mix(in oklab, var(--accent) 12%, transparent), transparent 66%),
     var(--surface);
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.closing-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image: var(--accent-wave-pattern);
+  background-size: 56px 12px;
+  opacity: 0.65;
+  mask-image: radial-gradient(ellipse 78% 75% at 50% 8%, black 15%, transparent 76%);
+  -webkit-mask-image: radial-gradient(ellipse 78% 75% at 50% 8%, black 15%, transparent 76%);
+}
+
+.closing-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+.closing-card .eyebrow {
+  color: var(--accent-mist);
 }
 
 .closing-card h2 {
@@ -1758,6 +1830,12 @@ div[id] {
 
 /* Forced Colors Mode (Windows High Contrast) */
 @media (forced-colors: active) {
+  .hero-grid-bg,
+  .install-card::before,
+  .closing-card::before {
+    display: none;
+  }
+
   .hero-inner h1 span {
     background: none;
     color: CanvasText;

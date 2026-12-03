@@ -6,6 +6,12 @@ import { httpsRouteLabels, httpsRedirectLabels } from './https-routing.js';
 
 const target = z.string().min(2).max(255).refine(value => value.startsWith('/') && !/[\\\x00-\x1f]/.test(value) && !value.split('/').includes('..') && !['/proc','/sys','/dev','/run','/var/run'].some(path => value === path || value.startsWith(path + '/')));
 const mount = z.union([z.string().max(512), z.object({ type: z.literal('volume'), source: composeName, target, read_only: z.boolean().optional() }).strict()]);
+const inlineConfigDefinition = z.object({ content: z.string().max(65536) }).strict();
+const serviceConfigMode = z.union([
+  z.number().int().min(0o400).max(0o777),
+  z.string().regex(/^0?[4-7][0-7]{2}$/).transform(value => parseInt(value, 8)),
+]).optional();
+const serviceConfig = z.object({ source: composeName, target, mode: serviceConfigMode }).strict();
 const environment = z.union([z.array(z.string().max(32768).regex(/^[A-Za-z_][A-Za-z0-9_]*=/)).max(100), z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.union([z.string().max(32768), z.number(), z.boolean()]))]);
 const healthcheck = z.object({ test: z.union([z.string().max(4096), z.array(z.string().max(4096)).max(30)]), interval: z.string().regex(/^\d+(ms|s|m|h)$/).optional(), timeout: z.string().regex(/^\d+(ms|s|m|h)$/).optional(), start_period: z.string().regex(/^\d+(ms|s|m|h)$/).optional(), retries: z.number().int().min(1).max(100).optional() }).strict();
 const buildPath=z.string().min(1).max(255).regex(/^[A-Za-z0-9_.\/-]+$/).refine(value=>!value.startsWith('/'),'Build paths must be relative to the pinned checkout');
@@ -35,8 +41,8 @@ const controlledPortEntry = z.union([
 ]).refine(value => parseControlledComposePort(value) !== null, 'Published Compose ports must use an unprivileged host port (1024-65535) outside reserved panel and Swarm ports');
 const buildOptions=z.object({context:buildPath.default('.'),dockerfile:buildPath.optional(),dockerfile_inline:z.string().min(1).max(65536).optional(),args:z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(128),z.union([z.string().max(4096),z.number().finite(),z.boolean()])).optional(),target:z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/).optional(),additional_contexts:z.record(secretIdSchema,additionalContextValue).optional(),secrets:z.array(secretIdSchema).max(20).optional(),ssh:z.array(z.enum(['default'])).max(1).optional()}).strict().refine(value=>!(value.dockerfile&&value.dockerfile_inline),'Use dockerfile or dockerfile_inline, not both').refine(value=>Buffer.byteLength(JSON.stringify(value.args??{}))<=16384,'Build arguments exceed 16 KiB');
 const build=z.union([buildPath,buildOptions]);
-const service = z.object({ image: z.string().min(1).max(300).regex(/^[A-Za-z0-9][A-Za-z0-9._/:@-]*$/).optional(), build:build.optional(), command: z.union([z.string().max(8192), z.array(z.string().max(8192)).max(100)]).optional(), entrypoint: z.union([z.string().max(8192), z.array(z.string().max(8192)).max(100)]).optional(), environment: environment.optional(), volumes: z.array(mount).max(20).optional(), networks: z.array(composeName).max(20).optional(), restart: z.enum(['no','always','on-failure','unless-stopped']).optional(), depends_on: z.array(composeName).max(20).optional(), healthcheck: healthcheck.optional(), expose: z.array(z.union([z.number().int().min(1).max(65535), z.string().regex(/^\d{1,5}(?:\/(?:tcp|udp))?$/)])).max(20).optional(), ports: z.array(controlledPortEntry).max(10).optional(), user: z.string().max(128).regex(/^[A-Za-z0-9_.:-]+$/).optional(), working_dir: target.optional(), cpus: z.number().positive().max(64).optional(), mem_limit: z.string().regex(/^[1-9]\d{0,5}[kKmMgG]$/).optional(), init: z.boolean().optional(), read_only: z.boolean().optional() }).strict().refine(value=>Boolean(value.image||value.build),'A service requires image or build');
-const definition = z.object({ version: z.string().optional(), services: z.record(composeName, service).refine(value => Object.keys(value).length > 0 && Object.keys(value).length <= 20), volumes: z.record(composeName, z.object({}).strict().nullable()).optional(), networks: z.record(composeName, z.object({ internal: z.boolean().optional() }).strict().nullable()).optional() }).strict();
+const service = z.object({ image: z.string().min(1).max(300).regex(/^[A-Za-z0-9][A-Za-z0-9._/:@-]*$/).optional(), build:build.optional(), command: z.union([z.string().max(8192), z.array(z.string().max(8192)).max(100)]).optional(), entrypoint: z.union([z.string().max(8192), z.array(z.string().max(8192)).max(100)]).optional(), environment: environment.optional(), volumes: z.array(mount).max(20).optional(), configs: z.array(serviceConfig).max(20).optional(), networks: z.array(composeName).max(20).optional(), restart: z.enum(['no','always','on-failure','unless-stopped']).optional(), depends_on: z.array(composeName).max(20).optional(), healthcheck: healthcheck.optional(), expose: z.array(z.union([z.number().int().min(1).max(65535), z.string().regex(/^\d{1,5}(?:\/(?:tcp|udp))?$/)])).max(20).optional(), ports: z.array(controlledPortEntry).max(10).optional(), user: z.string().max(128).regex(/^[A-Za-z0-9_.:-]+$/).optional(), working_dir: target.optional(), cpus: z.number().positive().max(64).optional(), mem_limit: z.string().regex(/^[1-9]\d{0,5}[kKmMgG]$/).optional(), init: z.boolean().optional(), read_only: z.boolean().optional() }).strict().refine(value=>Boolean(value.image||value.build),'A service requires image or build');
+const definition = z.object({ version: z.string().optional(), services: z.record(composeName, service).refine(value => Object.keys(value).length > 0 && Object.keys(value).length <= 20), volumes: z.record(composeName, z.object({}).strict().nullable()).optional(), networks: z.record(composeName, z.object({ internal: z.boolean().optional() }).strict().nullable()).optional(), configs: z.record(composeName, inlineConfigDefinition).refine(value => Object.keys(value).length <= 20, 'At most 20 inline configs are supported').optional() }).strict();
 export type ComposeDefinition = z.infer<typeof definition>;
 
 /** Parse before invoking Compose, which otherwise resolves local includes and env files. */
@@ -49,6 +55,8 @@ export function parseComposeDefinition(yaml: string, sourceType: 'inline' | 'git
   const result = definition.safeParse(value);
   if (!result.success) throw new Error('Unsupported Compose configuration. Use images or bounded Dockerfile builds, named volumes, private networks and explicit values. Host mounts, privileged ports, includes, external resources and privileged settings are unsupported.');
   const config = result.data;
+  const totalInlineConfigBytes = Object.values(config.configs ?? {}).reduce((sum, item) => sum + Buffer.byteLength(item.content), 0);
+  if (totalInlineConfigBytes > 192 * 1024) throw new Error('Inline Compose configs exceed 192 KiB.');
   for (const item of Object.values(config.services)) {
     if (item.build && typeof item.build !== 'string' && item.build.ssh?.length && !options.allowSsh) {
       throw new Error('Compose build SSH forwarding requires sshForwarding to be explicitly enabled.');
@@ -57,12 +65,20 @@ export function parseComposeDefinition(yaml: string, sourceType: 'inline' | 'git
       throw new Error('Only administrators can publish host ports in Compose workloads.');
     }
     if(sourceType==='inline'&&item.build&&(typeof item.build==='string'||!item.build.dockerfile_inline||!['.','./'].includes(item.build.context)))throw new Error('Inline Compose builds require dockerfile_inline and an empty context (.). File-based build contexts require a Git source.');
+    const mountTargets = new Set<string>();
     for (const entry of item.volumes ?? []) {
       const parts = typeof entry === 'string' ? entry.split(':') : undefined;
       const name = parts ? parts[0]! : (entry as { source: string }).source;
       const path = parts ? parts[1] : (entry as { target: string }).target;
       if (!composeName.safeParse(name).success || !target.safeParse(path).success || parts && (parts.length < 2 || parts.length > 3 || parts[2] !== undefined && !['ro','rw'].includes(parts[2]))) throw new Error('Only named volume mounts with safe container targets are supported.');
       if (!Object.hasOwn(config.volumes ?? {}, name)) throw new Error('Declare every named volume in the volumes section.');
+      if (mountTargets.has(path!)) throw new Error('Mount and config targets must be unique within a service.');
+      mountTargets.add(path!);
+    }
+    for (const entry of item.configs ?? []) {
+      if (!Object.hasOwn(config.configs ?? {}, entry.source)) throw new Error('Declare every inline config in the configs section.');
+      if (mountTargets.has(entry.target)) throw new Error('Mount and config targets must be unique within a service.');
+      mountTargets.add(entry.target);
     }
     for (const name of item.networks ?? []) if (!Object.hasOwn(config.networks ?? {}, name)) throw new Error('Declare every network in the networks section.');
     for (const dependency of item.depends_on ?? []) if (!Object.hasOwn(config.services, dependency)) throw new Error('Compose dependency does not exist.');
@@ -87,6 +103,9 @@ export function compileComposeDefinition(config: ComposeDefinition, configuratio
   const compiled: any = structuredClone(config); delete compiled.version;
   compiled.volumes = Object.fromEntries(Object.keys(config.volumes ?? {}).map(name => [name, { name: `${prefix}_${name}`, labels }]));
   compiled.networks = Object.fromEntries(Object.entries(config.networks ?? { default: {} }).map(([name, item]) => [name, { ...item, name: `${prefix}_${name}`, labels }]));
+  if (config.configs && Object.keys(config.configs).length > 0) {
+    compiled.configs = Object.fromEntries(Object.entries(config.configs).map(([name, item]) => [name, { name: `${prefix}_${name}`, content: item.content }]));
+  }
   if (!compiled.networks.default) compiled.networks.default = { name: `${prefix}_default`, labels };
   for (const [name, item] of Object.entries(compiled.services) as [string, any][]) {
     if(item.build){if(!/^sha256:[a-f0-9]{64}$/.test(images[name]??''))throw new Error('The Compose build image has not been resolved.');item.image=images[name];delete item.build;}

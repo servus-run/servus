@@ -130,6 +130,84 @@ export const trustedProxiesSchema = z
     'Trusted proxies must specify either a hop depth or excluded proxy IP/CIDR ranges, not both',
   );
 
+export const certResolverSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z0-9][a-z0-9_-]{0,63}$/, 'Certificate resolver must use lowercase letters, numbers, hyphens, or underscores');
+
+const FORBIDDEN_CUSTOM_HEADERS = new Set([
+  'host',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'upgrade',
+  'keep-alive',
+  'te',
+  'trailer',
+  'proxy-authorization',
+  'proxy-authenticate',
+]);
+
+export const customHeadersSchema = z
+  .record(
+    z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(/^[A-Za-z][A-Za-z0-9-]{0,63}$/, 'Header names must use ASCII letters, numbers, and hyphens')
+      .refine((name) => !FORBIDDEN_CUSTOM_HEADERS.has(name.toLowerCase()), 'Hop-by-hop and host headers cannot be overridden'),
+    z
+      .string()
+      .max(512)
+      .refine((value) => !/[\x00-\x1f\x7f]/.test(value), 'Header values cannot contain control characters'),
+  )
+  .refine((headers) => Object.keys(headers).length >= 1 && Object.keys(headers).length <= 15, 'Configure between 1 and 15 custom headers');
+
+export const rateLimitSchema = z
+  .object({
+    average: z.number().int().min(1).max(10000),
+    burst: z.number().int().min(1).max(20000),
+  })
+  .strict();
+
+export const redirectRegexSchema = z
+  .string()
+  .trim()
+  .min(1, 'Redirect regex is required')
+  .max(300)
+  .refine((value) => !/[\x00-\x1f\x7f`]/.test(value), 'Redirect regex cannot contain control characters or backticks')
+  .refine((value) => {
+    try {
+      new RegExp(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }, 'Enter a valid regular expression');
+
+export const redirectReplacementSchema = z
+  .string()
+  .trim()
+  .min(1, 'Redirect replacement is required')
+  .max(500)
+  .refine((value) => !/[\x00-\x1f\x7f`]/.test(value), 'Redirect replacement cannot contain control characters or backticks')
+  .refine(
+    (value) => /^https?:\/\//i.test(value) || value.startsWith('/'),
+    'Replacement must start with http://, https://, or /',
+  );
+
+export const serviceRedirectRuleSchema = z
+  .object({
+    id: z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/),
+    enabled: z.boolean(),
+    regex: redirectRegexSchema,
+    replacement: redirectReplacementSchema,
+    permanent: z.boolean(),
+  })
+  .strict();
+
 /**
  * Validate and escape a literal value for Traefik v3 backtick-quoted matcher arguments.
  * Rejects control chars, backticks, quotes, and backslashes to prevent rule injection.

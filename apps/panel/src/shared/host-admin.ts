@@ -59,13 +59,6 @@ export interface HostAuditEvent {
   createdAt: string;
 }
 
-export interface HostExecResult {
-  exitCode: number;
-  output: string;
-  truncated: boolean;
-  durationMs: number;
-}
-
 export interface SourceUploadRecord {
   id: string;
   projectId: string;
@@ -73,4 +66,91 @@ export interface SourceUploadRecord {
   sizeBytes: number;
   sha256: string;
   createdAt: string;
+}
+
+export type DockerEventSeverity = 'info' | 'success' | 'warning' | 'error';
+
+export interface DockerRuntimeEvent {
+  id: string;
+  time: string;
+  timeMs: number;
+  type: string;
+  action: string;
+  actionName: string;
+  actionDetail?: string;
+  severity: DockerEventSeverity;
+  actorId: string;
+  actorName?: string;
+  projectId?: string;
+  projectName?: string;
+  serviceId?: string;
+  serviceName?: string;
+  serviceKind?: string;
+  workloadId?: string;
+  workloadKind?: 'service' | 'compose';
+  attributes: Record<string, string>;
+}
+
+export interface AgentStorageVolume {
+  name: string;
+  mountpoint: string;
+  sizeBytes: number;
+  refCount: number;
+  serviceId?: string;
+  workloadId?: string;
+  projectId?: string;
+  mountTarget?: string;
+}
+
+export interface AgentStorageContainer {
+  id: string;
+  name: string;
+  state: string;
+  sizeRwBytes: number;
+  serviceId?: string;
+  workloadId?: string;
+  projectId?: string;
+  volumeNames: string[];
+  bindMounts: Array<{ source: string; destination: string; sizeBytes?: number }>;
+}
+
+export interface AgentHostStorageResponse {
+  usage: DockerDiskUsage;
+  volumes: AgentStorageVolume[];
+  containers: AgentStorageContainer[];
+}
+
+export interface MonitorStoragePath {
+  kind: 'volume' | 'bind' | 'container';
+  path: string;
+  target?: string;
+  volumeName?: string;
+  sizeBytes: number;
+}
+
+export interface MonitorServiceStorageItem {
+  id: string;
+  kind: 'service' | 'compose' | 'unmanaged';
+  serviceKind: string;
+  image?: string;
+  projectId: string | null;
+  projectName: string;
+  serviceName: string;
+  state: string;
+  totalBytes: number;
+  volumesBytes: number;
+  containersBytes: number;
+  bindBytes: number;
+  volumeCount: number;
+  containerCount: number;
+  primaryPath: string;
+  paths: MonitorStoragePath[];
+}
+
+export interface MonitorStorageResponse {
+  sampledAt: string;
+  usage: DockerDiskUsage;
+  services: MonitorServiceStorageItem[];
+  attributedBytes: number;
+  unattributedBytes: number;
 }

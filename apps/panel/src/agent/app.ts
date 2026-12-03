@@ -43,13 +43,17 @@ import { inspectHostCertificate } from './host-certificate.js';
 import { hostCertificateSchema } from '../shared/host-domain.js';
 import { databaseAccessSchema } from '../shared/database-access.js';
 import {
+  certResolverSchema,
+  customHeadersSchema,
   digestAuthEntrySchema,
   digestRealmSchema,
   hostnameSchema,
   htpasswdEntrySchema,
   ipAllowEntrySchema,
   pathPrefixSchema,
+  rateLimitSchema,
   redirectTargetSchema,
+  serviceRedirectRuleSchema,
   trustedProxiesSchema,
 } from '../shared/route-validation.js';
 import { entityIdSchema } from '../shared/snowflake.js';
@@ -79,7 +83,8 @@ const input = z.object({
     ]).optional(),
     registry:z.object({server:z.string().min(1).max(253),username:z.string().min(1).max(256),secretRef:z.string().uuid()}).strict().nullable().optional(),
     environment: z.array(z.object({name:z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(128),value:z.string().max(32768).optional(),secret:z.boolean().optional(),secretRef:z.string().uuid().optional()}).refine(value=>!value.secret||Boolean(value.secretRef)&&value.value===undefined)).max(100).optional(),
-    domains: z.array(z.object({hostname,port:z.number().int().min(1).max(65535),primary:z.boolean().optional(),https:z.boolean().optional(),redirectHttps:z.boolean().optional(),pathPrefix:pathPrefixSchema.optional(),stripPrefix:z.boolean().optional(),ipAllowList:z.array(ipAllowEntrySchema).min(1).max(32).optional(),trustedProxies:trustedProxiesSchema.optional(),basicAuth:z.object({users:z.array(htpasswdEntrySchema).min(1).max(20)}).strict().optional(),digestAuth:z.object({users:z.array(digestAuthEntrySchema).min(1).max(20),realm:digestRealmSchema.optional()}).strict().optional(),redirectTarget:redirectTargetSchema.optional(),redirectPermanent:z.boolean().optional()})).max(20).optional(),
+    domains: z.array(z.object({hostname,port:z.number().int().min(1).max(65535),primary:z.boolean().optional(),https:z.boolean().optional(),redirectHttps:z.boolean().optional(),pathPrefix:pathPrefixSchema.optional(),stripPrefix:z.boolean().optional(),targetProtocol:z.enum(['http','https']).optional(),targetPath:pathPrefixSchema.optional(),ipAllowList:z.array(ipAllowEntrySchema).min(1).max(32).optional(),trustedProxies:trustedProxiesSchema.optional(),basicAuth:z.object({users:z.array(htpasswdEntrySchema).min(1).max(20)}).strict().optional(),digestAuth:z.object({users:z.array(digestAuthEntrySchema).min(1).max(20),realm:digestRealmSchema.optional()}).strict().optional(),redirectTarget:redirectTargetSchema.optional(),redirectPermanent:z.boolean().optional(),customHeaders:customHeadersSchema.optional(),rateLimit:rateLimitSchema.optional(),compress:z.boolean().optional(),maxBodyMb:z.number().int().min(1).max(1024).optional(),certResolver:certResolverSchema.optional(),wildcard:z.boolean().optional()})).max(20).optional(),
+    redirects: z.array(serviceRedirectRuleSchema).max(20).optional(),
     mounts: z.array(z.object({type:z.enum(['volume','file','bind']),name:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/),target:z.string().startsWith('/').max(256),readOnly:z.boolean().optional(),content:z.string().max(32768).optional(),source:z.string().max(512).optional()})).max(20).optional(),
     resources: z.object({cpu:z.number().min(0.1).max(64).optional(),memoryMb:z.number().int().min(32).max(131072).optional()}).refine(v=>v.cpu!==undefined||v.memoryMb!==undefined).optional(),
     database: z.object({database:z.string().min(1).max(63),user:z.string().min(1).max(63),passwordSecretRef:z.string().uuid().optional()}).strict().optional(),
@@ -203,7 +208,6 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
   app.get('/host/metrics', async () => collectHostMetrics(config.dataDir));
   registerHostAdminAgent(app, {
     getDocker: () => (runtime instanceof DockerRuntime ? runtime.docker : undefined),
-    dockerSocket: config.dockerSocket,
     vault,
     maintenance,
   });

@@ -418,9 +418,241 @@
   line-height: 1.55;
 }
 
+.template-catalog-header-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.template-sync-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.template-choice-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.template-pill-remote {
+  background: #e5f3ef;
+  color: #155e4c;
+}
+
+.template-files-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  word-break: break-word;
+}
+
+.template-group-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.template-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.template-profile-btn {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--ink);
+  text-align: left;
+  font-size: 12px;
+  min-width: 0;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.template-profile-btn span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.template-profile-btn.is-active {
+  border-color: #1d2420;
+  background: #f3f6f2;
+  box-shadow: 0 0 0 1px #1d2420;
+}
+
+.template-autodomain-box {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #f8faf7;
+}
+
+.template-autodomain-preview {
+  word-break: break-word;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.template-checkbox-field {
+  display: grid;
+  gap: 4px;
+}
+
+.template-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.template-checkbox-label input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+}
+
+.template-field-help {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.template-secret-input-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.template-secret-input-wrap .servus-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.template-secret-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--muted);
+}
+
+.template-advanced-fields {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: #fafbf9;
+}
+
+.template-advanced-fields summary {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.template-advanced-body {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
 .template-selected-meta strong {
   color: var(--ink);
   font-size: 13px;
+}
+
+.template-mode-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  margin-top: 4px;
+}
+
+.template-mode-tab {
+  position: relative;
+  flex: none;
+  min-block-size: 36px;
+  padding: 8px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.template-mode-tab:hover {
+  color: var(--ink);
+}
+
+.template-mode-tab:focus-visible {
+  outline: 2px solid var(--primary, #1f6feb);
+  outline-offset: -2px;
+}
+
+.template-mode-tab[aria-selected="true"] {
+  color: var(--primary, #1f6feb);
+}
+
+.template-mode-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2px solid currentColor;
+}
+
+.template-paste-panel {
+  display: grid;
+  gap: 12px;
+}
+
+.template-blueprint-textarea {
+  min-height: 260px;
+  resize: vertical;
+  font-size: 12.5px;
+  line-height: 1.5;
+  tab-size: 2;
+}
+
+.template-paste-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.template-paste-actions .button {
+  min-block-size: 34px;
+}
+
+.template-paste-status {
+  margin: 0;
+}
+
+.template-paste-empty {
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  background: #fafbf9;
 }
 
 .module-card {
@@ -473,7 +705,7 @@
 }
 
 /* ==========================================================================
-   Dark Terminal Output (Host Console, Script Output)
+   Dark Terminal Output (Script Output & Runtime Logs)
    ========================================================================== */
 .servus-terminal-box {
   border: 1px solid #2a332d;
@@ -586,12 +818,6 @@
   margin: 2px 0 0;
   flex: none;
   accent-color: #257a49;
-}
-
-.host-preset-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 
 .host-events-list {
@@ -917,6 +1143,9 @@
   .template-catalog-card,
   .template-deploy-card {
     padding: 16px;
+  }
+  .template-profile-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
   .module-card {
     padding: 16px;

@@ -1,0 +1,681 @@
+/* ==========================================================================
+   Shared Right-Docked Top-Layer Side Drawer (Create Project, Create Service)
+   Matches Domains / Redirects / Ports / Scripts slide-over drawers across
+   Light & Dark themes with clean input overrides over legacy styles.css.
+   ========================================================================== */
+
+dialog.sv-side-drawer {
+  inset: 0 0 0 auto;
+  margin: 0 0 0 auto;
+  width: min(560px, 100vw);
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  padding: 0;
+  border: 0;
+  border-inline-start: 1px solid var(--sv-border-strong);
+  border-radius: 0;
+  background: var(--sv-card-bg);
+  color: var(--sv-ink);
+  box-shadow: var(--sv-shadow-dock);
+  overflow: hidden;
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.22s;
+  transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition-behavior: allow-discrete;
+}
+
+dialog.sv-side-drawer--sm {
+  width: min(460px, 100vw);
+}
+
+dialog.sv-side-drawer--md {
+  width: min(560px, 100vw);
+}
+
+dialog.sv-side-drawer--lg {
+  width: min(640px, 100vw);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.sv-side-drawer {
+    transform: translateX(28px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.sv-side-drawer {
+    transition-duration: 0.1s;
+  }
+}
+
+dialog.sv-side-drawer[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.sv-side-drawer[open]:where(:not([data-closing])) {
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateX(0);
+
+    @starting-style {
+      transform: translateX(28px);
+    }
+  }
+}
+
+dialog.sv-side-drawer:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.sv-side-drawer::backdrop {
+  background-color: transparent;
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+  transition-property: background-color, display, overlay;
+  transition-duration: 0.22s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+dialog.sv-side-drawer[open]:where(:not([data-closing]))::backdrop {
+  background-color: light-dark(rgba(15, 23, 42, 0.32), rgba(1, 4, 9, 0.65));
+
+  @starting-style {
+    background-color: transparent;
+  }
+}
+
+/* Header */
+.sv-side-drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px 15px;
+  border-bottom: 1px solid var(--sv-border);
+  flex: 0 0 auto;
+}
+
+.sv-side-drawer-title-group {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.sv-side-drawer-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--sv-primary-border);
+  background: var(--sv-primary-soft);
+  color: var(--sv-primary-ink-soft);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.sv-side-drawer-heading-copy {
+  min-width: 0;
+}
+
+.sv-side-drawer-head h1 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 650;
+  color: var(--sv-ink);
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+}
+
+.sv-side-drawer-sub {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--sv-muted);
+}
+
+.sv-side-drawer-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--sv-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sv-side-drawer-close:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.sv-side-drawer-close:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .sv-side-drawer-close:not(:disabled):hover {
+    background: var(--sv-hover);
+    border-color: var(--sv-border);
+    color: var(--sv-ink);
+  }
+}
+
+/* Form, scrollable body, section blocks & sticky footer */
+.sv-side-drawer-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  margin: 0;
+}
+
+.sv-side-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 22px 22px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 20px;
+}
+
+.sv-side-drawer-body :is(input, select, textarea, button, summary) {
+  scroll-margin-block: 20px;
+}
+
+.sv-side-drawer-block {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  padding: 15px 16px;
+  border-radius: 12px;
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  min-width: 0;
+}
+
+.sv-side-drawer-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sv-side-drawer-block-label {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sv-muted);
+}
+
+.sv-side-drawer-block-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-bg);
+  color: var(--sv-ink-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sv-side-drawer-block-pill.is-accent {
+  border-color: var(--sv-primary-border);
+  background: var(--sv-primary-soft);
+  color: var(--sv-primary-ink-soft);
+}
+
+.sv-side-drawer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 22px;
+  border-top: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+  flex: 0 0 auto;
+}
+
+.sv-side-drawer-footer-note {
+  margin-inline-end: auto;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--sv-muted);
+}
+
+.sv-side-drawer-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Quick-pick chips (Project presets, etc.) */
+.sv-side-drawer-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.sv-side-drawer-chips-label {
+  font-size: 11.5px;
+  color: var(--sv-muted);
+  margin-inline-end: 2px;
+}
+
+.sv-side-drawer-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 25px;
+  padding: 0 8.5px;
+  border-radius: 999px;
+  border: 1px solid var(--sv-border-strong);
+  background: var(--sv-card-bg);
+  color: var(--sv-ink-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.sv-side-drawer-chip[aria-pressed="true"] {
+  background: var(--sv-primary-soft);
+  border-color: var(--sv-primary-border);
+  color: var(--sv-primary-ink-soft);
+}
+
+.sv-side-drawer-chip:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .sv-side-drawer-chip:hover {
+    background: var(--sv-hover);
+    border-color: var(--sv-primary-border);
+    color: var(--sv-ink);
+  }
+}
+
+/* Info callout strip inside drawers */
+.sv-side-drawer-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+  color: var(--sv-ink-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.sv-side-drawer-note > svg {
+  color: var(--sv-primary-ink-soft);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+/* ==========================================================================
+   Scoped Form Control Overrides (beats legacy styles.css `label input` white bg)
+   ========================================================================== */
+dialog.sv-side-drawer fieldset:not(.source-auth):not(.source-choice-group) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+dialog.sv-side-drawer label:not(.checkbox-label):not(.source-choice-option) {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--sv-ink);
+  min-width: 0;
+}
+
+dialog.sv-side-drawer label small,
+dialog.sv-side-drawer .source-field > small,
+dialog.sv-side-drawer .feature-helper {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--sv-muted);
+}
+
+dialog.sv-side-drawer label input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+dialog.sv-side-drawer label textarea,
+dialog.sv-side-drawer label select,
+dialog.sv-side-drawer .source-field > input:not([type="checkbox"]):not([type="radio"]),
+dialog.sv-side-drawer .source-field > textarea,
+dialog.sv-side-drawer .source-field > select,
+dialog.sv-side-drawer .sv-source-password-wrap > input,
+dialog.sv-side-drawer .sv-github-picker-col > select {
+  display: block;
+  width: 100%;
+  margin: 0;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid var(--sv-input-border);
+  border-radius: 10px;
+  background: var(--sv-input-bg);
+  color: var(--sv-ink);
+  font-size: 13.5px;
+  font-weight: 450;
+  line-height: 1.4;
+  box-shadow: var(--sv-input-shadow);
+  color-scheme: inherit;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+dialog.sv-side-drawer label textarea,
+dialog.sv-side-drawer .source-field > textarea {
+  min-height: 92px;
+  padding: 10px 12px;
+  resize: vertical;
+  line-height: 1.5;
+}
+
+dialog.sv-side-drawer label select,
+dialog.sv-side-drawer .source-field > select,
+dialog.sv-side-drawer .sv-github-picker-col > select {
+  appearance: none;
+  padding-inline-end: 34px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='%238b949e' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+  background-size: 13px 13px;
+}
+
+dialog.sv-side-drawer label input.mono,
+dialog.sv-side-drawer label textarea.mono,
+dialog.sv-side-drawer .source-field > input.mono,
+dialog.sv-side-drawer .source-field > textarea.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+}
+
+dialog.sv-side-drawer label input::placeholder,
+dialog.sv-side-drawer label textarea::placeholder,
+dialog.sv-side-drawer .source-field > input::placeholder,
+dialog.sv-side-drawer .source-field > textarea::placeholder,
+dialog.sv-side-drawer .sv-source-password-wrap > input::placeholder {
+  color: var(--sv-muted);
+  opacity: 0.78;
+}
+
+@media (hover: hover) {
+  dialog.sv-side-drawer label input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(:disabled):not(:focus):hover,
+  dialog.sv-side-drawer label textarea:not(:disabled):not(:focus):hover,
+  dialog.sv-side-drawer label select:not(:disabled):not(:focus):hover,
+  dialog.sv-side-drawer .source-field > input:not(:disabled):not(:focus):hover,
+  dialog.sv-side-drawer .source-field > textarea:not(:disabled):not(:focus):hover,
+  dialog.sv-side-drawer .sv-source-password-wrap > input:not(:disabled):not(:focus):hover,
+  dialog.sv-side-drawer .sv-github-picker-col > select:not(:disabled):not(:focus):hover {
+    background: var(--sv-input-bg-hover);
+    border-color: var(--sv-input-border-hover);
+  }
+}
+
+dialog.sv-side-drawer label input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus,
+dialog.sv-side-drawer label textarea:focus,
+dialog.sv-side-drawer label select:focus,
+dialog.sv-side-drawer .source-field > input:focus,
+dialog.sv-side-drawer .source-field > textarea:focus,
+dialog.sv-side-drawer .sv-source-password-wrap > input:focus,
+dialog.sv-side-drawer .sv-github-picker-col > select:focus {
+  outline: 2px solid transparent;
+  outline-offset: 0;
+  background: var(--sv-input-bg-focus);
+  border-color: var(--sv-primary);
+  box-shadow: var(--sv-input-focus-shadow), var(--sv-input-focus-glow);
+}
+
+dialog.sv-side-drawer label input[type="file"] {
+  display: block;
+  width: 100%;
+  margin: 0;
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 1px dashed var(--sv-border-strong);
+  border-radius: 10px;
+  background: var(--sv-input-bg);
+  color: var(--sv-ink-2);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+dialog.sv-side-drawer label input[type="file"]::file-selector-button {
+  margin-inline-end: 10px;
+  padding: 5px 11px;
+  border: 1px solid var(--sv-border-strong);
+  border-radius: 7px;
+  background: var(--sv-card-bg);
+  color: var(--sv-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+dialog.sv-side-drawer label.checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 520;
+  color: var(--sv-ink);
+  cursor: pointer;
+  min-height: 28px;
+}
+
+dialog.sv-side-drawer label.checkbox-label input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--sv-primary);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+dialog.sv-side-drawer .form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+
+/* Registry & SSH auth nested blocks inside drawer */
+dialog.sv-side-drawer .source-auth {
+  margin: 0;
+  padding: 13px 14px;
+  border: 1px solid var(--sv-border);
+  border-radius: 10px;
+  background: var(--sv-card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+dialog.sv-side-drawer .source-auth > legend {
+  padding: 0 4px;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sv-muted);
+}
+
+dialog.sv-side-drawer .source-credentials {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+dialog.sv-side-drawer .source-cred-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+
+dialog.sv-side-drawer .source-cred-pair .source-field {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  align-content: stretch;
+}
+
+dialog.sv-side-drawer .source-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+dialog.sv-side-drawer .source-field > label {
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--sv-ink);
+}
+
+dialog.sv-side-drawer .sv-source-password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+dialog.sv-side-drawer .sv-source-password-wrap > input {
+  padding-inline-end: 38px;
+}
+
+dialog.sv-side-drawer .sv-source-password-wrap .sv-ui-input-icon-btn {
+  position: absolute;
+  inset-inline-end: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sv-muted);
+  cursor: pointer;
+}
+
+dialog.sv-side-drawer .sv-source-ssh-intro {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--sv-ink-2);
+}
+
+dialog.sv-side-drawer .sv-source-ssh-intro p {
+  margin: 0;
+}
+
+dialog.sv-side-drawer .sv-source-ssh-intro svg {
+  color: var(--sv-primary-ink-soft);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+dialog.sv-side-drawer .sv-github-picker-panel {
+  margin-top: 10px;
+  padding: 13px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-bg);
+}
+
+dialog.sv-side-drawer .sv-github-picker-help,
+dialog.sv-side-drawer .sv-github-picker-note {
+  color: var(--sv-muted);
+}
+
+@media (max-width: 600px) {
+  .sv-side-drawer-head {
+    padding: 15px 16px 13px;
+  }
+
+  .sv-side-drawer-body {
+    padding: 14px 16px 18px;
+    gap: 14px;
+  }
+
+  .sv-side-drawer-block {
+    padding: 13px 14px;
+  }
+
+  .sv-side-drawer-footer {
+    padding: 12px 16px;
+    flex-wrap: wrap;
+  }
+
+  .sv-side-drawer-footer-note {
+    flex-basis: 100%;
+  }
+
+  .sv-side-drawer-footer-actions {
+    width: 100%;
+  }
+
+  .sv-side-drawer-footer-actions > button {
+    flex: 1;
+    min-height: 40px;
+  }
+
+  dialog.sv-side-drawer .form-grid,
+  dialog.sv-side-drawer .source-cred-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

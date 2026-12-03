@@ -25,6 +25,14 @@ export interface EnvironmentVariable { name: string; value?: string; secret?: bo
 export interface DomainBasicAuth { users: string[] }
 export interface DomainDigestAuth { users: string[]; realm?: string }
 export interface DomainTrustedProxies { depth?: number; excludedIps?: string[] }
+export interface DomainRateLimit { average: number; burst: number }
+export interface ServiceRedirectRule {
+  id: string;
+  enabled: boolean;
+  regex: string;
+  replacement: string;
+  permanent: boolean;
+}
 export interface DomainConfig {
   hostname: string;
   port: number;
@@ -33,12 +41,20 @@ export interface DomainConfig {
   redirectHttps?: boolean;
   pathPrefix?: string;
   stripPrefix?: boolean;
+  targetProtocol?: 'http' | 'https';
+  targetPath?: string;
   ipAllowList?: string[];
   trustedProxies?: DomainTrustedProxies;
   basicAuth?: DomainBasicAuth;
   digestAuth?: DomainDigestAuth;
   redirectTarget?: string;
   redirectPermanent?: boolean;
+  customHeaders?: Record<string, string>;
+  rateLimit?: DomainRateLimit;
+  compress?: boolean;
+  maxBodyMb?: number;
+  certResolver?: string;
+  wildcard?: boolean;
 }
 export interface MountConfig { type: 'volume' | 'file' | 'bind'; name: string; target: string; readOnly?: boolean; content?: string; source?: string }
 export interface ResourceConfig { cpu?: number; memoryMb?: number }
@@ -49,7 +65,7 @@ export interface DeploymentStrategyConfig { order?: 'start-first' | 'stop-first'
 export interface DatabaseConfig { database: string; user: string; password?: string; passwordSecretRef?: string }
 export interface ServiceConfiguration {
   kind?: ServiceKind; source?: SourceConfig; environment?: EnvironmentVariable[];
-  domains?: DomainConfig[]; mounts?: MountConfig[]; resources?: ResourceConfig; database?: DatabaseConfig;
+  domains?: DomainConfig[]; redirects?: ServiceRedirectRule[]; mounts?: MountConfig[]; resources?: ResourceConfig; database?: DatabaseConfig;
   databaseAccess?: import('./database-access.js').DatabaseAccess;
   registry?:import('./source-credentials.js').RegistryCredential|null;
   ports?: ServicePortConfig[];
@@ -98,7 +114,7 @@ export interface RuntimeStatus {
 export interface ActionDetail { action: Action; events: ActionEvent[] }
 export interface ApiError { error: { code: string; message: string } }
 export interface ServiceInput extends ServiceConfiguration { name: string; image: string; port: number; hostname: string; replicas?: number }
-export interface ServicePatch extends ServiceConfiguration { expectedRevision: number; image?: string; port?: number; hostname?: string; replicas?: number }
+export interface ServicePatch extends Omit<ServiceConfiguration, 'resources'> { expectedRevision: number; image?: string; port?: number; hostname?: string; replicas?: number; resources?: ResourceConfig | null }
 export interface ContainerInfo { id: string; name: string; state: string }
 export interface ServiceMetrics { cpuPercent: number; memoryBytes: number; memoryLimitBytes: number; networkRxBytes: number; networkTxBytes: number; containers: number; sampledAt?: string; generation?: string | null }
 export type { HostMetrics, MetricsWindow, ServiceMetricPoint, ServiceMetricsHistory } from './metrics.js';

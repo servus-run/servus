@@ -2,14 +2,11 @@ import { useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
-  Box,
   ChevronDown,
   CircleAlert,
-  Database,
   Folder,
   FolderPlus,
   GitBranch,
-  Globe2,
   LayoutGrid,
   List,
   PackagePlus,
@@ -382,11 +379,13 @@ export function DashboardOverview({
                         params={{ projectId: project.id }}
                         className="dashboard-project-title-link"
                       >
-                        <span className="sv-project-folder-icon" aria-hidden="true">
-                          <Folder size={14} />
-                        </span>
                         <h3>{project.name}</h3>
                       </Link>
+                      {result.isSuccess ? (
+                        <span className="sv-project-count" aria-label={`${services.length} services`}>
+                          {services.length}
+                        </span>
+                      ) : null}
                     </div>
 
                     <div className="dashboard-project-meta">
@@ -487,18 +486,11 @@ export function DashboardOverview({
                                         <CircleAlert size={11} aria-hidden="true" />
                                         <span>{service.lastError}</span>
                                       </span>
-                                    ) : (
+                                    ) : viewMode === "list" ? (
                                       <span className="dashboard-service-endpoint" title={meta.subtitle}>
-                                        {meta.subtitleKind === "domain" ? (
-                                          <Globe2 size={11} aria-hidden="true" />
-                                        ) : meta.subtitleKind === "database" ? (
-                                          <Database size={11} aria-hidden="true" />
-                                        ) : (
-                                          <Box size={11} aria-hidden="true" />
-                                        )}
                                         <span>{meta.subtitle}</span>
                                       </span>
-                                    )}
+                                    ) : null}
                                   </span>
                                 </span>
 

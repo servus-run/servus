@@ -1,13 +1,16 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, rmSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { agentConfig } from '../apps/panel/src/agent/config.js';
 import { hashPassword } from '../apps/panel/src/server/auth.js';
+import { computeCatalogSha256 } from '../apps/panel/src/server/blueprint-compiler.js';
 import { Store } from '../apps/panel/src/server/store.js';
 import { SecurityStore } from '../apps/panel/src/server/security-store.js';
 import { isServiceBuiltFromSource, type AgentSecurityScanFinding, type AgentSecurityScanResult, type VulnerabilitySeverity } from '../apps/panel/src/shared/security.js';
+import type { AgentHostStorageResponse, AgentStorageContainer, AgentStorageVolume, DockerRuntimeEvent } from '../apps/panel/src/shared/host-admin.js';
 import { snowflakeId } from '../apps/panel/src/shared/snowflake.js';
+import { servusBlueprintSchema, type ServusBlueprintV1 } from '../apps/panel/src/shared/template-blueprint.js';
 
 const root = resolve(import.meta.dirname, '..');
 const dataDir = resolve(process.env.PANEL_DATA_DIR || join(root, '.data-sandbox'));
@@ -812,6 +815,230 @@ function startMockAgent() {
   const bootedAt = Date.now();
   const jitter = (base: number, span: number, seed = 0) =>
     Number((base + Math.sin(Date.now() / 4500 + seed) * span).toFixed(2));
+  let cachedCatalogAt = 0;
+  let cachedServices: ReturnType<Store['listServices']> = [];
+  const loadSandboxServices = () => {
+    if (Date.now() - cachedCatalogAt < 5000 && cachedServices.length) return cachedServices;
+    try {
+      const store = new Store(dataDir);
+      try {
+        cachedServices = store.listServices();
+        cachedCatalogAt = Date.now();
+      } finally {
+        store.close();
+      }
+    } catch { /* ignore if db not ready */ }
+    return cachedServices;
+  };
+  let sandboxEventSeq = 1;
+  const buildSandboxStorage = (): AgentHostStorageResponse => {
+    const services = loadSandboxServices();
+    const volumes: AgentStorageVolume[] = [
+      {
+        name: 'panel-ingress-certs',
+        mountpoint: '/var/lib/docker/volumes/panel-ingress-certs/_data',
+        sizeBytes: 42_000_000,
+        refCount: 1,
+      },
+    ];
+    const containers: AgentStorageContainer[] = [
+      {
+        id: 'a0b1c2d3e4f5',
+        name: 'panel-ingress.1',
+        state: 'running',
+        sizeRwBytes: 18_400_000,
+        volumeNames: ['panel-ingress-certs'],
+        bindMounts: [],
+      },
+    ];
+    for (let i = 0; i < services.length; i++) {
+      const svc = services[i]!;
+      const seed = (parseInt(svc.id.slice(-6), 36) || (i + 1)) % 97;
+      const isDb = (svc.kind ?? 'app') !== 'app';
+      const isHeavyAiOrData = /ollama|qdrant|milvus|clickhouse|elasticsearch|posthog|grafana|postgres|pgvector|mariadb|mysql|minio/i.test(svc.name);
+      const volNames: string[] = [];
+      if (isDb || isHeavyAiOrData || i % 2 === 0) {
+        const volName = `panel-data-${svc.id}-${isDb ? 'database' : 'data'}`;
+        const baseMb = /ollama|clickhouse|elasticsearch|primary-postgres|pgvector/i.test(svc.name)
+          ? 1_650 + seed * 48
+          : isDb
+            ? 380 + seed * 19
+            : 120 + seed * 11;
+        volumes.push({
+          name: volName,
+          mountpoint: `/var/lib/docker/volumes/${volName}/_data`,
+          sizeBytes: baseMb * 1024 * 1024,
+          refCount: svc.state === 'running' ? 1 : 0,
+          serviceId: svc.id,
+          projectId: svc.projectId,
+          mountTarget: isDb ? '/var/lib/postgresql/data' : '/data',
+        });
+        volNames.push(volName);
+      }
+      if (svc.state === 'running' || svc.state === 'failed') {
+        containers.push({
+          id: `${svc.id.replace(/[^a-f0-9]/gi, '').padEnd(12, '0').slice(0, 12)}`,
+          name: `panel-app-${svc.id}.1`,
+          state: svc.state === 'failed' ? 'exited' : 'running',
+          sizeRwBytes: (16 + (seed % 64)) * 1024 * 1024,
+          serviceId: svc.id,
+          projectId: svc.projectId,
+          volumeNames: volNames,
+          bindMounts: [],
+        });
+      }
+    }
+    const runningCount = containers.filter(c => c.state === 'running').length;
+    const stoppedCount = containers.length - runningCount;
+    const containersTotal = containers.reduce((sum, c) => sum + c.sizeRwBytes, 0);
+    const containersReclaimable = containers.filter(c => c.state !== 'running').reduce((sum, c) => sum + c.sizeRwBytes, 0);
+    const volumesTotal = volumes.reduce((sum, v) => sum + v.sizeBytes, 0);
+    const activeVolumes = volumes.filter(v => v.refCount > 0).length;
+    const imagesTotal = 1_280_000_000;
+    const imagesReclaimable = 195_000_000;
+    const cacheTotal = 340_000_000;
+    const cacheReclaimable = 210_000_000;
+    return {
+      usage: {
+        sampledAt: new Date().toISOString(),
+        images: {
+          count: 4,
+          totalSizeBytes: imagesTotal,
+          reclaimableBytes: imagesReclaimable,
+          items: [
+            { id: '9e2c1a4f7b11', tags: ['postgres:18-alpine'], sizeBytes: 420_000_000, inUse: true, createdAt: new Date(Date.now() - 86400_000 * 4).toISOString() },
+            { id: '3b7d8e1a2c40', tags: ['node:22-alpine'], sizeBytes: 510_000_000, inUse: true, createdAt: new Date(Date.now() - 86400_000 * 2).toISOString() },
+            { id: 'a12f90e44c19', tags: ['nginx:alpine'], sizeBytes: 155_000_000, inUse: true, createdAt: new Date(Date.now() - 86400_000 * 7).toISOString() },
+            { id: '77c10e3b9f02', tags: ['redis:7-alpine'], sizeBytes: 195_000_000, inUse: false, createdAt: new Date(Date.now() - 86400_000 * 11).toISOString() },
+          ],
+        },
+        containers: {
+          count: containers.length,
+          runningCount,
+          stoppedCount,
+          totalSizeBytes: containersTotal,
+          reclaimableBytes: containersReclaimable,
+        },
+        volumes: {
+          count: volumes.length,
+          activeCount: activeVolumes,
+          totalSizeBytes: volumesTotal,
+        },
+        buildCache: { count: 12, totalSizeBytes: cacheTotal, reclaimableBytes: cacheReclaimable },
+        totalBytes: imagesTotal + containersTotal + volumesTotal + cacheTotal,
+        totalReclaimableBytes: imagesReclaimable + containersReclaimable + cacheReclaimable,
+      },
+      volumes,
+      containers,
+    };
+  };
+  const makeSandboxEvent = (idx: number, timeMs = Date.now()): DockerRuntimeEvent => {
+    const services = loadSandboxServices();
+    const svc = services.length ? services[idx % services.length] : undefined;
+    const failedSvc = services.find(s => s.state === 'failed') ?? svc;
+    const templates: Array<() => Omit<DockerRuntimeEvent, 'id' | 'time' | 'timeMs'>> = [
+      () => ({
+        type: 'container',
+        action: 'exec_create: /bin/sh -c node -e "fetch(\'http://127.0.0.1:\'+(process.env.PORT||4000)+\'/healthz\').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"',
+        actionName: 'exec_create',
+        actionDetail: '/bin/sh -c node -e "fetch(\'http://127.0.0.1:\'+(process.env.PORT||4000)+\'/healthz\').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"',
+        severity: 'info',
+        actorId: (svc?.id ?? '8f31c0a9d211').slice(0, 12),
+        actorName: svc ? `panel-app-${svc.id}.1` : 'panel-app-api.1',
+        ...(svc ? { serviceId: svc.id, projectId: svc.projectId } : {}),
+        attributes: { image: svc?.image ?? 'node:22-alpine', execID: `e${idx.toString(16).padStart(11, '0')}` },
+      }),
+      () => ({
+        type: 'container',
+        action: 'exec_start: /bin/sh -c bun -e "const r = await fetch(\'http://127.0.0.1:${PORT:-3000}/api/health\'); process.exit(r.ok ? 0 : 1)"',
+        actionName: 'exec_start',
+        actionDetail: '/bin/sh -c bun -e "const r = await fetch(\'http://127.0.0.1:${PORT:-3000}/api/health\'); process.exit(r.ok ? 0 : 1)"',
+        severity: 'info',
+        actorId: (svc?.id ?? '8f31c0a9d211').slice(0, 12),
+        actorName: svc ? `panel-app-${svc.id}.1` : 'panel-app-api.1',
+        ...(svc ? { serviceId: svc.id, projectId: svc.projectId } : {}),
+        attributes: { image: svc?.image ?? 'oven/bun:1.2-alpine' },
+      }),
+      () => ({
+        type: 'container',
+        action: 'exec_die',
+        actionName: 'exec_die',
+        severity: 'info',
+        actorId: (svc?.id ?? '8f31c0a9d211').slice(0, 12),
+        actorName: svc ? `panel-app-${svc.id}.1` : 'panel-app-api.1',
+        ...(svc ? { serviceId: svc.id, projectId: svc.projectId } : {}),
+        attributes: { exitCode: '0', image: svc?.image ?? 'node:22-alpine' },
+      }),
+      () => ({
+        type: 'container',
+        action: 'health_status: healthy',
+        actionName: 'health_status',
+        actionDetail: 'healthy',
+        severity: 'success',
+        actorId: (svc?.id ?? '4b92e1c0a777').slice(0, 12),
+        actorName: svc ? `panel-app-${svc.id}.1` : 'panel-app-postgres.1',
+        ...(svc ? { serviceId: svc.id, projectId: svc.projectId } : {}),
+        attributes: { image: svc?.image ?? 'postgres:18-alpine' },
+      }),
+      () => ({
+        type: 'network',
+        action: 'connect',
+        actionName: 'connect',
+        severity: 'success',
+        actorId: 'net92ab4410',
+        actorName: svc ? `panel-project-${svc.projectId.slice(0, 8)}` : 'panel-ingress',
+        ...(svc ? { serviceId: svc.id, projectId: svc.projectId } : {}),
+        attributes: { type: 'overlay', container: svc ? `panel-app-${svc.id}.1` : 'panel-ingress.1' },
+      }),
+      () => ({
+        type: 'container',
+        action: 'start',
+        actionName: 'start',
+        severity: 'success',
+        actorId: (svc?.id ?? '2c88fa11e302').slice(0, 12),
+        actorName: svc ? `panel-app-${svc.id}.1` : 'panel-app-web.1',
+        ...(svc ? { serviceId: svc.id, projectId: svc.projectId } : {}),
+        attributes: { image: svc?.image ?? 'nginx:alpine' },
+      }),
+      () => ({
+        type: 'volume',
+        action: 'mount',
+        actionName: 'mount',
+        severity: 'success',
+        actorId: svc ? `panel-data-${svc.id}-data` : 'panel-data-db',
+        actorName: svc ? `panel-data-${svc.id}-data` : 'panel-data-db',
+        ...(svc ? { serviceId: svc.id, projectId: svc.projectId } : {}),
+        attributes: { driver: 'local', destination: '/data' },
+      }),
+      () => ({
+        type: 'image',
+        action: 'pull',
+        actionName: 'pull',
+        severity: 'success',
+        actorId: svc?.image ?? 'postgres:18-alpine',
+        actorName: svc?.image ?? 'postgres:18-alpine',
+        ...(svc ? { serviceId: svc.id, projectId: svc.projectId } : {}),
+        attributes: { name: svc?.image ?? 'postgres:18-alpine' },
+      }),
+      () => ({
+        type: 'container',
+        action: 'die',
+        actionName: 'die',
+        severity: 'error',
+        actorId: (failedSvc?.id ?? 'd9104f22c881').slice(0, 12),
+        actorName: failedSvc ? `panel-app-${failedSvc.id}.1` : 'panel-app-worker.1',
+        ...(failedSvc ? { serviceId: failedSvc.id, projectId: failedSvc.projectId } : {}),
+        attributes: { exitCode: '137', signal: '9', image: failedSvc?.image ?? 'rust:1.84-alpine' },
+      }),
+    ];
+    const picked = templates[idx % templates.length]!();
+    return {
+      ...picked,
+      id: `${timeMs}-${sandboxEventSeq++}`,
+      time: new Date(timeMs).toISOString(),
+      timeMs,
+    };
+  };
 
   const server = createServer((req, res) => {
     const auth = req.headers.authorization || '';
@@ -874,25 +1101,44 @@ function startMockAgent() {
       }
 
       if (req.method === 'GET' && path === '/host/docker/usage') {
-        return send(200, {
-          sampledAt: new Date().toISOString(),
-          images: {
-            count: 4,
-            totalSizeBytes: 1_280_000_000,
-            reclaimableBytes: 195_000_000,
-            items: [
-              { id: '9e2c1a4f7b11', tags: ['postgres:18-alpine'], sizeBytes: 420_000_000, inUse: true, createdAt: new Date(Date.now() - 86400_000 * 4).toISOString() },
-              { id: '3b7d8e1a2c40', tags: ['node:22-alpine'], sizeBytes: 510_000_000, inUse: true, createdAt: new Date(Date.now() - 86400_000 * 2).toISOString() },
-              { id: 'a12f90e44c19', tags: ['nginx:alpine'], sizeBytes: 155_000_000, inUse: true, createdAt: new Date(Date.now() - 86400_000 * 7).toISOString() },
-              { id: '77c10e3b9f02', tags: ['redis:7-alpine'], sizeBytes: 195_000_000, inUse: false, createdAt: new Date(Date.now() - 86400_000 * 11).toISOString() },
-            ],
-          },
-          containers: { count: 4, runningCount: 4, stoppedCount: 0, totalSizeBytes: 84_000_000, reclaimableBytes: 0 },
-          volumes: { count: 3, activeCount: 3, totalSizeBytes: 612_000_000 },
-          buildCache: { count: 12, totalSizeBytes: 340_000_000, reclaimableBytes: 210_000_000 },
-          totalBytes: 2_316_000_000,
-          totalReclaimableBytes: 405_000_000,
+        return send(200, buildSandboxStorage().usage);
+      }
+
+      if (req.method === 'GET' && path === '/host/docker/storage') {
+        return send(200, buildSandboxStorage());
+      }
+
+      if (req.method === 'GET' && path === '/host/docker/events/stream') {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+          connection: 'keep-alive',
         });
+        res.write(': connected\n\n');
+        const now = Date.now();
+        for (let i = 11; i >= 0; i--) {
+          const ev = makeSandboxEvent(i, now - i * 1800);
+          res.write(`id: ${Math.floor(ev.timeMs / 1000)}\ndata: ${JSON.stringify(ev)}\n\n`);
+        }
+        let tick = 12;
+        const streamTimer = setInterval(() => {
+          if (res.destroyed || res.writableEnded) return;
+          const ev = makeSandboxEvent(tick++, Date.now());
+          res.write(`id: ${Math.floor(ev.timeMs / 1000)}\ndata: ${JSON.stringify(ev)}\n\n`);
+        }, 2500);
+        streamTimer.unref();
+        const hbTimer = setInterval(() => {
+          if (!res.destroyed && !res.writableEnded) res.write(': heartbeat\n\n');
+        }, 15_000);
+        hbTimer.unref();
+        const close = () => {
+          clearInterval(streamTimer);
+          clearInterval(hbTimer);
+          if (!res.destroyed && !res.writableEnded) res.end();
+        };
+        req.on('close', close);
+        res.on('close', close);
+        return;
       }
 
       if (req.method === 'POST' && path === '/host/docker/prune') {
@@ -1367,7 +1613,94 @@ await seedIfEmpty();
   try { seedSandboxSecurity(s, sec); }
   finally { sec.close(); s.close(); }
 }
+function loadLocalCatalogBlueprints(): ServusBlueprintV1[] {
+  const publicDir = resolve(root, '../servus-blueprints/blueprints');
+  if (existsSync(publicDir)) {
+    const dirs = readdirSync(publicDir)
+      .filter(name => statSync(join(publicDir, name)).isDirectory())
+      .sort();
+    const list: ServusBlueprintV1[] = [];
+    for (const dir of dirs) {
+      const file = join(publicDir, dir, 'blueprint.json');
+      if (!existsSync(file)) continue;
+      const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+      const { $schema: _ignored, ...clean } = raw;
+      list.push(servusBlueprintSchema.parse(clean));
+    }
+    return list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+
+  const apiCatalogDir = resolve(root, '../servus-api/apps/api/src/templates/catalog');
+  if (existsSync(apiCatalogDir)) {
+    const files = readdirSync(apiCatalogDir)
+      .filter(name => name.endsWith('.json'))
+      .sort();
+    return files
+      .map(file => servusBlueprintSchema.parse(JSON.parse(readFileSync(join(apiCatalogDir, file), 'utf8'))))
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+
+  return [];
+}
+
+async function startLocalCatalogServer(): Promise<{ url: string; count: number; close: () => void } | undefined> {
+  if (process.env.PANEL_TEMPLATES_CATALOG_URL?.trim() || process.env.PANEL_TEMPLATES_API_URL?.trim()) {
+    return undefined;
+  }
+  const initial = loadLocalCatalogBlueprints();
+  if (initial.length === 0) return undefined;
+
+  const server = createServer((req, res) => {
+    const reqPath = (req.url ?? '/').split('?')[0];
+    if (req.method !== 'GET' || (reqPath !== '/catalog.json' && reqPath !== '/api/templates/catalog')) {
+      res.statusCode = 404;
+      res.end('Not found');
+      return;
+    }
+    const templates = loadLocalCatalogBlueprints();
+    const sha256 = computeCatalogSha256(templates);
+    const etag = `"${sha256.slice(0, 16)}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    if (req.headers['if-none-match'] === etag) {
+      res.statusCode = 304;
+      res.end();
+      return;
+    }
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(
+      JSON.stringify({
+        schemaVersion: 'servus-catalog/v1',
+        catalogVersion: `sandbox-${sha256.slice(0, 8)}`,
+        generatedAt: new Date().toISOString(),
+        sha256,
+        templates,
+      }),
+    );
+  });
+
+  const url = await new Promise<string>((resolveUrl, rejectUrl) => {
+    server.once('error', rejectUrl);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        rejectUrl(new Error('Unable to determine local catalog server port.'));
+        return;
+      }
+      resolveUrl(`http://127.0.0.1:${address.port}/catalog.json`);
+    });
+  });
+
+  return {
+    url,
+    count: initial.length,
+    close: () => server.close(),
+  };
+}
+
 const mockAgent = startMockAgent();
+const localCatalog = await startLocalCatalogServer();
 
 const env = {
   ...process.env,
@@ -1376,6 +1709,7 @@ const env = {
   PANEL_PORT: '4180',
   PANEL_ALLOWED_ORIGINS: 'http://127.0.0.1:4181,http://localhost:4181,http://127.0.0.1:4180,http://localhost:4180',
   PANEL_SECURE_COOKIES: 'false',
+  ...(localCatalog ? { PANEL_TEMPLATES_CATALOG_URL: localCatalog.url } : {}),
 };
 
 const children: ChildProcess[] = [];
@@ -1385,6 +1719,7 @@ function stop() {
   if (stopping) return;
   stopping = true;
   mockAgent.close();
+  localCatalog?.close();
   for (const child of children) child.kill('SIGTERM');
   setTimeout(() => { for (const child of children) child.kill('SIGKILL'); process.exit(0); }, 2500).unref();
 }
@@ -1415,6 +1750,9 @@ console.log('\n============================================================');
 console.log('  Servus Local Sandbox (Hot-Reload HMR + Mock Docker Agent)');
 console.log('  UI (HMR):  http://127.0.0.1:4181');
 console.log('  API:       http://127.0.0.1:4180');
+if (localCatalog) {
+  console.log(`  Catalog:   ${localCatalog.url} (${localCatalog.count} remote blueprints)`);
+}
 console.log(`  Login:     ${SANDBOX_EMAIL} / ${SANDBOX_PASSWORD}`);
 console.log(`  Data dir:  ${dataDir}  (use --reset to wipe & re-seed)`);
 console.log('============================================================\n');

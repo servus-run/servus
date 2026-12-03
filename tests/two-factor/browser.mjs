@@ -43,7 +43,7 @@ try {
   page.setDefaultTimeout(15_000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(`${base}/settings`);
+  await page.goto(`${base}/settings#account-access`);
   await page.getByLabel('Email address').fill(email);
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();

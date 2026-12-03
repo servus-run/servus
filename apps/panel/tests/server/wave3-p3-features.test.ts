@@ -214,5 +214,80 @@ describe('Wave 3 (P3): Backup providers, Project export/import, WordPress & Box 
     const errPage = await app.inject({ method: 'GET', url: '/api/v1/platform/status-page?mode=error' });
     expect(errPage.statusCode).toBe(502);
     expect(errPage.body).toContain('Usluga niedostepna');
+
+    // Upload a valid PNG logo and verify serving + CSP headers
+    const pngBytes = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex',
+    );
+    const uploadedPng = await app.inject({
+      method: 'POST',
+      url: '/api/v1/settings/branding/logo',
+      headers: { ...headers, 'content-type': 'application/octet-stream' },
+      payload: pngBytes,
+    });
+    expect(uploadedPng.statusCode).toBe(200);
+    const pngLogoUrl = (uploadedPng.json() as { logoUrl: string | null }).logoUrl;
+    expect(pngLogoUrl).toMatch(/^\/api\/v1\/platform\/logo\?v=[a-f0-9]{12}$/);
+
+    const servedLogo = await app.inject({ method: 'GET', url: pngLogoUrl! });
+    expect(servedLogo.statusCode).toBe(200);
+    expect(servedLogo.headers['content-type']).toContain('image/png');
+    expect(servedLogo.headers['x-content-type-options']).toBe('nosniff');
+    expect(servedLogo.rawPayload.equals(pngBytes)).toBe(true);
+
+    // Reject dangerous SVG containing <script>
+    const badSvg = await app.inject({
+      method: 'POST',
+      url: '/api/v1/settings/branding/logo',
+      headers: { ...headers, 'content-type': 'application/octet-stream' },
+      payload: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
+    });
+    expect(badSvg.statusCode).toBe(400);
+
+    // Accept clean SVG logo and verify PUT /settings/branding preserves uploaded logoUrl
+    const goodSvgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>');
+    const uploadedSvg = await app.inject({
+      method: 'POST',
+      url: '/api/v1/settings/branding/logo',
+      headers: { ...headers, 'content-type': 'application/octet-stream' },
+      payload: goodSvgBytes,
+    });
+    expect(uploadedSvg.statusCode).toBe(200);
+    const svgLogoUrl = (uploadedSvg.json() as { logoUrl: string | null }).logoUrl!;
+    const servedSvg = await app.inject({ method: 'GET', url: svgLogoUrl });
+    expect(servedSvg.statusCode).toBe(200);
+    expect(servedSvg.headers['content-type']).toContain('image/svg+xml');
+    expect(servedSvg.headers['content-security-policy']).toContain('sandbox');
+
+    const keepLogoPut = await app.inject({
+      method: 'PUT',
+      url: '/api/v1/settings/branding',
+      headers,
+      payload: {
+        brandName: 'Acme Cloud',
+        accentColor: '#2563eb',
+        logoUrl: svgLogoUrl,
+        defaultLocale: 'pl',
+        maintenanceMode: false,
+        maintenanceTitle: 'Przerwa techniczna',
+        maintenanceMessage: 'Wracamy za chwile.',
+        customErrorTitle: 'Usluga niedostepna',
+        customErrorMessage: 'Sprobuj ponownie.',
+      },
+    });
+    expect(keepLogoPut.statusCode).toBe(200);
+    expect((keepLogoPut.json() as { logoUrl: string | null }).logoUrl).toBe(svgLogoUrl);
+
+    // Delete uploaded logo clears logoUrl and makes GET return 404
+    const deleted = await app.inject({
+      method: 'DELETE',
+      url: '/api/v1/settings/branding/logo',
+      headers,
+    });
+    expect(deleted.statusCode).toBe(200);
+    expect((deleted.json() as { logoUrl: string | null }).logoUrl).toBeNull();
+    const afterDelete = await app.inject({ method: 'GET', url: '/api/v1/platform/logo' });
+    expect(afterDelete.statusCode).toBe(404);
   });
 });

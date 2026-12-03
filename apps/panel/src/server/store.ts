@@ -369,7 +369,8 @@ export class Store {
       const service = this.getService(id);
       if (!service) throw new AppError('NOT_FOUND', 'Service not found', 404);
       if (service.revision !== patch.expectedRevision) throw new AppError('REVISION_CONFLICT', 'Configuration changed. Reload before saving.', 409);
-      const next = { ...service, ...patch, revision: service.revision + 1, updatedAt: now() };
+      const next: Service = { ...service, ...patch, resources: patch.resources === null ? undefined : (patch.resources ?? service.resources), revision: service.revision + 1, updatedAt: now() };
+      if (patch.resources === null) delete next.resources;
       if(!patch.domains&&(patch.hostname!==undefined||patch.port!==undefined)&&(next.kind??'app')==='app'&&service.domains!==undefined) {
         if(!service.domains.length&&patch.hostname)next.domains=[{hostname:patch.hostname,port:patch.port??service.port,primary:true}];
         else {const index=Math.max(0,service.domains.findIndex(domain=>domain.primary));next.domains=service.domains.map((domain,i)=>i===index?{...domain,hostname:patch.hostname??domain.hostname,port:patch.port??domain.port}:domain);}
@@ -398,7 +399,10 @@ export class Store {
     return this.db.transaction(() => {
       const service = this.getService(serviceId,true);
       if (!service) throw new AppError('NOT_FOUND', 'Service not found', 404);
-      if(deploymentOptions?.forceRebuild && (type!=='deploy' || service.source?.type!=='git'))throw new AppError('BUILD_UNSUPPORTED','Force rebuild requires a Git deployment',400);
+      const buildableSource = service.source?.type === 'git' || service.source?.type === 'dockerfile' || service.source?.type === 'upload';
+      if (deploymentOptions?.forceRebuild && (type !== 'deploy' || !buildableSource)) {
+        throw new AppError('BUILD_UNSUPPORTED', 'Force rebuild requires a Git, Dockerfile, or archive deployment', 400);
+      }
       const requestHash = hashToken(JSON.stringify({ serviceId, type, ...(deploymentOptions?.forceRebuild?{forceRebuild:true}:{}) }));
       const previous = this.db.prepare('SELECT request_hash,action_id FROM idempotency WHERE actor_id=? AND key=?').get(actorId,key) as { request_hash: string; action_id: string } | undefined;
       if (previous) {
@@ -669,7 +673,7 @@ export class Store {
     if(!deployed)return {status:'unavailable',sections:[]};
     const sections: [string,(value:Service)=>unknown][]=[
       ['Source',value=>({image:value.image,source:value.source})],
-      ['Domains',value=>({hostname:value.hostname,port:value.port,domains:value.domains})],
+      ['Domains',value=>({hostname:value.hostname,port:value.port,domains:value.domains,redirects:value.redirects??[],ports:value.ports??[]})],
       ['Environment',value=>value.environment??[]],['Storage',value=>value.mounts??[]],
       ['Resources',value=>({resources:value.resources,replicas:value.replicas,restartPolicy:value.restartPolicy??'always'})],['Database',value=>value.database],
       ['External database access',value=>normalizedDatabaseAccess(value.databaseAccess)],

@@ -1,8 +1,14 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { DEFAULT_BRANDING, type PlatformBrandingSettings, type SupportedLocale } from "../shared/platform-settings.js";
+import {
+  DEFAULT_BRANDING,
+  LEGACY_DEFAULT_ACCENT_COLORS,
+  type PlatformBrandingSettings,
+  type SupportedLocale,
+} from "../shared/platform-settings.js";
 import { api } from "./api.js";
-import { applyAccentToRoot, readStoredAccent } from "./theme.js";
+import { applyAccentToRoot, cacheSystemAccent, resolveAccentToken } from "./theme.js";
+import { SearchSelect, type SearchSelectOption } from "./ui/index.js";
 
 const SUPPORTED_LOCALES: readonly SupportedLocale[] = ["en", "pl", "zh-CN"];
 
@@ -42,7 +48,7 @@ const DICTIONARY: Record<SupportedLocale, Record<string, string>> = {
     "service.tab.deployments": "Deployments",
     "service.tab.security": "Security",
     "service.tab.environment": "Environment",
-    "service.tab.domains": "Domains",
+    "service.tab.domains": "Domains & Redirects",
     "service.tab.scripts": "Scripts",
     "service.tab.storage": "Storage",
     "service.tab.backups": "Backups",
@@ -102,7 +108,7 @@ const DICTIONARY: Record<SupportedLocale, Record<string, string>> = {
     "service.tab.deployments": "Wdrożenia",
     "service.tab.security": "Bezpieczeństwo",
     "service.tab.environment": "Środowisko",
-    "service.tab.domains": "Domeny",
+    "service.tab.domains": "Domeny i przekierowania",
     "service.tab.scripts": "Skrypty",
     "service.tab.storage": "Magazyn",
     "service.tab.backups": "Kopie zapasowe",
@@ -162,7 +168,7 @@ const DICTIONARY: Record<SupportedLocale, Record<string, string>> = {
     "service.tab.deployments": "部署记录",
     "service.tab.security": "安全",
     "service.tab.environment": "环境变量",
-    "service.tab.domains": "域名",
+    "service.tab.domains": "域名与重定向",
     "service.tab.scripts": "脚本",
     "service.tab.storage": "存储",
     "service.tab.backups": "备份",
@@ -242,17 +248,17 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     if (brandingQuery.data.brandName) {
       document.title = brandingQuery.data.brandName;
     }
-    if (!readStoredAccent()) {
-      if (
-        brandingQuery.data.accentColor &&
-        brandingQuery.data.updatedAt &&
-        brandingQuery.data.accentColor.toLowerCase() !== DEFAULT_BRANDING.accentColor.toLowerCase()
-      ) {
-        applyAccentToRoot(brandingQuery.data.accentColor);
-      } else {
-        applyAccentToRoot(null);
-      }
-    }
+    const configuredAccent = brandingQuery.data.accentColor?.toLowerCase();
+    const isDefaultAccent =
+      !configuredAccent ||
+      configuredAccent === DEFAULT_BRANDING.accentColor.toLowerCase() ||
+      LEGACY_DEFAULT_ACCENT_COLORS.includes(configuredAccent);
+    const token =
+      brandingQuery.data.accentColor && brandingQuery.data.updatedAt && !isDefaultAccent
+        ? resolveAccentToken(brandingQuery.data.accentColor)
+        : null;
+    applyAccentToRoot(token);
+    cacheSystemAccent(token);
   }, [brandingQuery.data]);
 
   const setLocale = (next: SupportedLocale) => {
@@ -271,19 +277,113 @@ export function useI18n() {
   return useContext(I18nContext);
 }
 
-export function LocaleSwitcher() {
+function LocaleFlag({ locale }: { locale: SupportedLocale }) {
+  if (locale === "pl") {
+    return (
+      <svg className="sv-ui-flag" viewBox="0 0 18 13" aria-hidden="true">
+        <rect width="18" height="6.5" fill="#ffffff" />
+        <rect y="6.5" width="18" height="6.5" fill="#dc143c" />
+      </svg>
+    );
+  }
+  if (locale === "zh-CN") {
+    return (
+      <svg className="sv-ui-flag" viewBox="0 0 18 13" aria-hidden="true">
+        <rect width="18" height="13" fill="#de2910" />
+        <polygon points="3.6,2.2 4.1,3.7 5.6,3.7 4.4,4.6 4.8,6.1 3.6,5.2 2.4,6.1 2.8,4.6 1.6,3.7 3.1,3.7" fill="#ffde00" />
+        <circle cx="6.8" cy="2.1" r="0.55" fill="#ffde00" />
+        <circle cx="7.8" cy="3.2" r="0.55" fill="#ffde00" />
+        <circle cx="7.8" cy="4.7" r="0.55" fill="#ffde00" />
+        <circle cx="6.8" cy="5.8" r="0.55" fill="#ffde00" />
+      </svg>
+    );
+  }
+  return (
+    <svg className="sv-ui-flag" viewBox="0 0 18 13" aria-hidden="true">
+      <rect width="18" height="13" fill="#012169" />
+      <path d="M0 0L18 13M18 0L0 13" stroke="#ffffff" strokeWidth="2.4" />
+      <path d="M0 0L18 13M18 0L0 13" stroke="#c8102e" strokeWidth="1.2" />
+      <path d="M9 0V13M0 6.5H18" stroke="#ffffff" strokeWidth="3.6" />
+      <path d="M9 0V13M0 6.5H18" stroke="#c8102e" strokeWidth="2" />
+    </svg>
+  );
+}
+
+export const LOCALE_OPTIONS: readonly SearchSelectOption<SupportedLocale>[] = [
+  {
+    value: "en",
+    label: "English",
+    description: "EN",
+    keywords: ["english", "angielski", "en", "us", "uk", "gb"],
+    icon: <LocaleFlag locale="en" />,
+  },
+  {
+    value: "pl",
+    label: "Polski",
+    description: "PL",
+    keywords: ["polski", "polish", "polska", "pl"],
+    icon: <LocaleFlag locale="pl" />,
+  },
+  {
+    value: "zh-CN",
+    label: "简体中文",
+    description: "ZH-CN",
+    keywords: ["chinese", "chinski", "mandarin", "zh", "zh-cn", "cn", "中文"],
+    icon: <LocaleFlag locale="zh-CN" />,
+  },
+];
+
+export function LocaleSelect({
+  id,
+  value,
+  onChange,
+  size = "md",
+  align = "start",
+  ariaLabel = "Language",
+  className,
+}: {
+  id?: string;
+  value: SupportedLocale;
+  onChange: (next: SupportedLocale) => void;
+  size?: "sm" | "md";
+  align?: "start" | "end";
+  ariaLabel?: string;
+  className?: string;
+}) {
+  return (
+    <SearchSelect
+      id={id}
+      ariaLabel={ariaLabel}
+      value={value}
+      onChange={onChange}
+      options={LOCALE_OPTIONS}
+      searchPlaceholder="Search language..."
+      emptyLabel="No language found"
+      size={size}
+      align={align}
+      className={className}
+    />
+  );
+}
+
+export function LocaleSwitcher({
+  size = "md",
+  align = "end",
+  className,
+}: {
+  size?: "sm" | "md";
+  align?: "start" | "end";
+  className?: string;
+}) {
   const { locale, setLocale } = useI18n();
   return (
-    <div role="group" aria-label="Language" className="locale-switcher">
-      <button type="button" aria-pressed={locale === "en"} onClick={() => setLocale("en")}>
-        EN
-      </button>
-      <button type="button" aria-pressed={locale === "pl"} onClick={() => setLocale("pl")}>
-        PL
-      </button>
-      <button type="button" aria-pressed={locale === "zh-CN"} onClick={() => setLocale("zh-CN")} title="简体中文">
-        中文
-      </button>
-    </div>
+    <LocaleSelect
+      ariaLabel="Language"
+      value={locale}
+      onChange={setLocale}
+      size={size}
+      align={align}
+      className={className ? `sv-locale-dropdown ${className}` : "sv-locale-dropdown"}
+    />
   );
 }

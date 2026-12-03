@@ -1,0 +1,863 @@
+/* ==========================================================================
+   Servus Deployments & Operations Workspace
+   Architectural Slate & Low Tide — Light + Dark, Container-Query Adaptive
+   ========================================================================== */
+
+.sv-deploy-shell {
+  container-type: inline-size;
+  container-name: deploy-workspace;
+  min-width: 0;
+}
+
+.sv-deploy-shell .deployment-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas:
+    "history"
+    "detail"
+    "webhook";
+  gap: 20px;
+  align-items: start;
+  min-width: 0;
+}
+
+/* Fallback for browsers without container queries */
+@media (min-width: 1120px) {
+  .sv-deploy-shell .deployment-workspace {
+    grid-template-columns: minmax(256px, 304px) minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    grid-template-areas:
+      "history detail"
+      "webhook webhook";
+  }
+}
+
+/* Container-query adaptive layout overrides viewport fallback when supported */
+@supports (container-type: inline-size) {
+  @media (min-width: 1120px) {
+    .sv-deploy-shell .deployment-workspace {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto;
+      grid-template-areas:
+        "history"
+        "detail"
+        "webhook";
+    }
+  }
+
+  @container deploy-workspace (min-width: 860px) {
+    .sv-deploy-shell .deployment-workspace {
+      grid-template-columns: minmax(268px, 316px) minmax(0, 1fr);
+      grid-template-rows: auto auto;
+      grid-template-areas:
+        "history detail"
+        "webhook webhook";
+    }
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Left Rail: Deployment History Feed (Flat Hairline Architectural List)
+   -------------------------------------------------------------------------- */
+.sv-deploy-shell .deployment-history {
+  grid-area: history;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sv-deploy-shell .deployment-history .deployment-history-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 0 2px;
+}
+
+.sv-dep-history-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sv-dep-history-title h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--sv-ink);
+}
+
+.sv-dep-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--sv-muted);
+}
+
+.sv-deploy-shell .deployment-history-heading label {
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.sv-deploy-shell .deployment-history-heading select {
+  appearance: none;
+  min-height: 30px;
+  height: 30px;
+  padding: 0 28px 0 10px;
+  border: 1px solid var(--sv-border-strong);
+  border-radius: 8px;
+  background-color: var(--sv-card-bg);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b949e' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  color: var(--sv-ink);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sv-deploy-shell .deployment-history-heading select:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 2px;
+}
+
+/* History rows list */
+.sv-deploy-shell .deployment-history .action-table {
+  --scrollbar-thumb: light-dark(#64748b, #6e7681);
+  --scrollbar-track: transparent;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--sv-border);
+  border-radius: 0;
+  box-shadow: none;
+  max-block-size: 540px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+.sv-deploy-shell .deployment-history .action-table-head {
+  display: none;
+}
+
+.sv-deploy-shell .deployment-history .action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 10px 10px 11px;
+  border: 0;
+  border-bottom: 1px solid var(--sv-border);
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: var(--sv-ink);
+  transition: background-color 120ms ease;
+}
+
+@media (hover: hover) {
+  .sv-deploy-shell .deployment-history .action-row:hover {
+    background: light-dark(rgba(23, 41, 64, 0.03), rgba(240, 246, 252, 0.035));
+  }
+}
+
+.sv-deploy-shell .deployment-history .action-row[aria-pressed="true"] {
+  background: light-dark(rgba(12, 138, 108, 0.065), rgba(46, 205, 167, 0.08));
+  box-shadow: inset 2.5px 0 0 var(--sv-emerald);
+}
+
+.sv-deploy-shell .deployment-history .action-row:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: -2px;
+}
+
+.sv-deploy-shell .deployment-history .action-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.sv-deploy-shell .deployment-history .action-name > span:last-child {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sv-deploy-shell .deployment-history .action-name strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sv-ink);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sv-deploy-shell .deployment-history .action-name small {
+  font-size: 11.5px;
+  color: var(--sv-muted);
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sv-deploy-shell .deployment-history .action-glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-muted);
+}
+
+.sv-deploy-shell .deployment-history .action-glyph.is-succeeded {
+  background: var(--sv-emerald-soft);
+  border-color: light-dark(rgba(12, 138, 108, 0.25), rgba(46, 205, 167, 0.28));
+  color: var(--sv-emerald-ink);
+}
+
+.sv-deploy-shell .deployment-history .action-glyph.is-failed {
+  background: var(--sv-danger-soft);
+  border-color: var(--sv-danger-border);
+  color: var(--sv-danger);
+}
+
+.sv-deploy-shell .deployment-history .action-glyph.in-progress {
+  background: var(--sv-primary-soft);
+  border-color: var(--sv-primary-border);
+  color: var(--sv-primary-ink-soft);
+}
+
+.sv-deploy-shell .deployment-history .action-row .badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 2px 8px;
+}
+
+.sv-deploy-shell .deployment-history .empty-activity {
+  border-radius: 12px;
+  border: 1px dashed var(--sv-border-strong);
+  background: var(--sv-card-subtle);
+  padding: 18px 16px;
+  box-shadow: none;
+}
+
+/* --------------------------------------------------------------------------
+   Right Pane: Cohesive Operation Inspector (.log-card)
+   -------------------------------------------------------------------------- */
+.sv-op-card.log-card {
+  grid-area: detail;
+  display: flex;
+  flex-direction: column;
+  background: var(--sv-card-bg);
+  border: 1px solid var(--sv-border);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: none;
+  color: var(--sv-ink);
+  min-width: 0;
+}
+
+/* Zone 1: Top Header Bar */
+.sv-op-card .log-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 12px 16px;
+  background: var(--sv-card-subtle);
+  border-bottom: 1px solid var(--sv-border);
+}
+
+.sv-op-head-left {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  min-width: 0;
+}
+
+.sv-op-head-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--sv-card-bg);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-ink-2);
+  flex-shrink: 0;
+}
+
+.sv-op-head-title {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--sv-ink);
+}
+
+.sv-op-run-id {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--sv-card-bg);
+  border: 1px solid var(--sv-border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--sv-muted);
+}
+
+.sv-op-head-right {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sv-op-head-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--sv-border-strong);
+  background: var(--sv-card-bg);
+  color: var(--sv-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sv-op-head-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) {
+  .sv-op-head-btn:not(:disabled):hover {
+    background: var(--sv-hover);
+    border-color: var(--sv-border-strong);
+  }
+}
+
+.sv-op-head-btn:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 2px;
+}
+
+/* Zone 2: Failure Diagnosis & Structured Metadata Strip */
+.sv-op-card .deploy-diagnosis {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--sv-card-bg);
+  border-bottom: 1px solid var(--sv-border);
+}
+
+.sv-op-card .deploy-failure {
+  padding: 11px 14px;
+  border: 1px solid var(--sv-danger-border);
+  border-inline-start: 3px solid var(--sv-danger);
+  border-radius: 9px;
+  background: var(--sv-danger-soft);
+  color: var(--sv-danger);
+}
+
+.sv-op-card .deploy-failure h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+}
+
+.sv-op-card .deploy-failure p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--sv-ink);
+}
+
+.sv-op-card .deploy-phases {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sv-op-card .deploy-phases li {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+  color: var(--sv-muted);
+  font-size: 11.5px;
+  font-weight: 550;
+}
+
+.sv-op-card .deploy-phases .failed {
+  background: var(--sv-danger-soft);
+  border-color: var(--sv-danger-border);
+  color: var(--sv-danger);
+  font-weight: 650;
+}
+
+/* Structured Telemetry Strip */
+.sv-op-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 10px 16px;
+  background: var(--sv-card-bg);
+  border-bottom: 1px solid var(--sv-border);
+  font-size: 12px;
+}
+
+.sv-op-card .operation-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  width: auto;
+  flex: 1 1 auto;
+  color: var(--sv-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sv-op-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  color: var(--sv-muted);
+}
+
+.sv-op-stat-val {
+  color: var(--sv-ink);
+  font-weight: 550;
+}
+
+.sv-op-stat code {
+  display: inline-flex;
+  align-items: center;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--sv-ink);
+}
+
+.sv-op-card .deploy-revision {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  font-size: 11.5px;
+  color: var(--sv-ink-2);
+  white-space: nowrap;
+}
+
+.sv-op-card .deploy-revision strong {
+  font-weight: 600;
+  color: var(--sv-ink);
+}
+
+/* Zone 3: Single-Row Log Toolbar */
+.sv-op-card .operation-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 14px;
+  background: var(--sv-card-subtle);
+  border-bottom: 1px solid var(--sv-border);
+}
+
+.sv-op-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 200px;
+  min-width: 0;
+  margin: 0;
+}
+
+.sv-op-search-icon {
+  position: absolute;
+  inset-inline-start: 10px;
+  color: var(--sv-muted);
+  pointer-events: none;
+}
+
+.sv-op-card .operation-tools .sv-op-search input {
+  width: 100%;
+  max-width: none;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 28px 0 30px;
+  border: 1px solid var(--sv-border-strong);
+  border-radius: 8px;
+  background: var(--sv-card-bg);
+  color: var(--sv-ink);
+  font-size: 12.5px;
+}
+
+.sv-op-card .operation-tools .sv-op-search input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.sv-op-card .operation-tools .sv-op-search input::placeholder {
+  color: var(--sv-muted);
+}
+
+.sv-op-card .operation-tools .sv-op-search input:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 1px;
+  border-color: var(--sv-primary);
+}
+
+.sv-op-search-clear {
+  position: absolute;
+  inset-inline-end: 5px;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--sv-muted);
+  cursor: pointer;
+}
+
+.sv-op-search-clear:hover {
+  background: var(--sv-hover);
+  color: var(--sv-ink);
+}
+
+.sv-op-match-pill {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--sv-muted);
+  white-space: nowrap;
+}
+
+.sv-op-tool-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sv-op-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--sv-border-strong);
+  border-radius: 8px;
+  background: var(--sv-card-bg);
+  color: var(--sv-ink-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sv-op-tool-btn[aria-pressed="true"] {
+  border-color: light-dark(rgba(12, 138, 108, 0.32), rgba(46, 205, 167, 0.34));
+  background: var(--sv-emerald-soft);
+  color: var(--sv-emerald-ink);
+}
+
+@media (hover: hover) {
+  .sv-op-tool-btn:hover {
+    background: var(--sv-hover);
+    color: var(--sv-ink);
+  }
+}
+
+.sv-op-tool-btn:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 2px;
+}
+
+.sv-op-copy-status {
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--sv-emerald-ink);
+  white-space: nowrap;
+}
+
+.sv-op-copy-status:empty {
+  display: none;
+}
+
+/* Zone 3b: Theme-Matched Event Log Canvas */
+.sv-op-card .log-body {
+  --scrollbar-thumb: light-dark(#64748b, #6e7681);
+  --scrollbar-track: transparent;
+  background: light-dark(#f8fafc, #0b0f14);
+  color: light-dark(#1e293b, #d0d7de);
+  padding: 10px 0;
+  min-height: 200px;
+  max-height: 380px;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+.sv-op-card .log-body .log-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px;
+  padding: 3px 16px;
+  align-items: baseline;
+  border-inline-start: 2px solid transparent;
+}
+
+.sv-op-card .log-body .log-line:hover {
+  background: light-dark(rgba(15, 23, 42, 0.035), rgba(240, 246, 252, 0.04));
+}
+
+.sv-op-card .log-body .log-line time {
+  color: light-dark(#64748b, #7d8590);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.sv-op-card .log-body .log-line span {
+  overflow-wrap: anywhere;
+}
+
+.sv-op-card .log-body .log-line.log-error {
+  background: light-dark(rgba(220, 38, 38, 0.06), rgba(248, 81, 73, 0.09));
+  border-inline-start-color: var(--sv-danger);
+  color: light-dark(#b91c1c, #ff7b72);
+}
+
+.sv-op-card .log-body .log-line.log-warn {
+  background: light-dark(rgba(217, 119, 6, 0.06), rgba(210, 153, 34, 0.09));
+  border-inline-start-color: var(--sv-warn);
+  color: light-dark(#b45309, #e3b341);
+}
+
+.sv-op-card .log-body .log-placeholder {
+  margin: 0;
+  padding: 20px 16px;
+  color: var(--sv-muted);
+  font-family: var(--sv-font-sans, inherit);
+  font-size: 13px;
+}
+
+.sv-op-mark {
+  background: light-dark(rgba(250, 204, 21, 0.45), rgba(210, 153, 34, 0.35));
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+/* Zone 4: Native <details> Build Output Disclosure (modern-web-guidance: accordion) */
+.sv-op-card .build-log-details {
+  background: var(--sv-card-subtle);
+  border-top: 1px solid var(--sv-border);
+  padding: 0;
+}
+
+.sv-op-card .build-log-details > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 16px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sv-ink);
+  cursor: pointer;
+  user-select: none;
+}
+
+.sv-op-card .build-log-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.sv-op-card .build-log-details > summary::before {
+  content: "";
+  inline-size: 14px;
+  block-size: 14px;
+  flex-shrink: 0;
+  background-color: var(--sv-muted);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+    no-repeat center / contain;
+  rotate: -90deg;
+}
+
+.sv-op-card .build-log-details > summary:dir(rtl)::before {
+  rotate: 90deg;
+}
+
+.sv-op-card .build-log-details[open] > summary::before {
+  rotate: 0deg;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sv-op-card .build-log-details > summary::before {
+    transition: rotate 0.2s ease;
+  }
+}
+
+@media (hover: hover) {
+  .sv-op-card .build-log-details > summary:hover {
+    background: var(--sv-hover);
+  }
+}
+
+.sv-op-card .build-log-details > summary:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: -2px;
+}
+
+.sv-build-log-meta {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--sv-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sv-op-card .build-log-details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.sv-op-card .build-log-details:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sv-op-card .build-log-details::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.24s;
+    transition-timing-function: ease-in-out;
+    transition-behavior: allow-discrete;
+  }
+}
+
+.sv-op-card .build-log-details pre {
+  --scrollbar-thumb: light-dark(#64748b, #6e7681);
+  --scrollbar-track: transparent;
+  margin: 0;
+  padding: 12px 16px;
+  border-top: 1px solid var(--sv-border);
+  background: light-dark(#f8fafc, #0b0f14);
+  color: light-dark(#1e293b, #d0d7de);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 340px;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+.sv-op-card .build-log-details p {
+  margin: 0;
+  padding: 12px 16px;
+  border-top: 1px solid var(--sv-border);
+  color: var(--sv-muted);
+  font-size: 12.5px;
+}
+
+/* Deployment Webhook Full-Width Footer Card (Git services) */
+.sv-deploy-shell .deployment-webhook {
+  grid-area: webhook;
+  min-width: 0;
+}
+
+.sv-deploy-shell .deployment-webhook .details-card {
+  border-radius: 14px;
+  box-shadow: none;
+}
+
+/* Legacy WebKit scrollbar fallback (modern-web-guidance: customize-scrollbar-color-and-thickness) */
+@supports not (scrollbar-color: auto) {
+  .sv-deploy-shell .deployment-history .action-table,
+  .sv-op-card .log-body,
+  .sv-op-card .build-log-details pre {
+    scrollbar-width: auto;
+  }
+
+  .sv-deploy-shell .deployment-history .action-table::-webkit-scrollbar,
+  .sv-op-card .log-body::-webkit-scrollbar,
+  .sv-op-card .build-log-details pre::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .sv-deploy-shell .deployment-history .action-table::-webkit-scrollbar-thumb,
+  .sv-op-card .log-body::-webkit-scrollbar-thumb,
+  .sv-op-card .build-log-details pre::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+
+  .sv-deploy-shell .deployment-history .action-table::-webkit-scrollbar-track,
+  .sv-op-card .log-body::-webkit-scrollbar-track,
+  .sv-op-card .build-log-details pre::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}

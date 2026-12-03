@@ -46,5 +46,42 @@ describe('Compose execution boundary',()=>{
     expect(next[`traefik.http.middlewares.${base}-redirect.redirectscheme.scheme`]).toBe('https');
     expect(next['panel.compose-acme-retry-0']).toBe('2026-11-17T12:00:00Z');
   });
+  it('supports scoped inline configs with literal dollar escaping and safe modes',()=>{
+    const id=randomUUID(),projectId=randomUUID();
+    const yaml=[
+      'services:',
+      '  web:',
+      '    image: nginx:1.27.4-alpine',
+      '    configs:',
+      '      - source: nginx_conf',
+      '        target: /etc/nginx/conf.d/default.conf',
+      '        mode: "0444"',
+      'configs:',
+      '  nginx_conf:',
+      '    content: |',
+      '      server {',
+      '        listen 80;',
+      '        server_name $host;',
+      '      }',
+    ].join('\n');
+    const parsed=parseComposeDefinition(yaml);
+    expect(parsed.services.web?.configs).toEqual([{source:'nginx_conf',target:'/etc/nginx/conf.d/default.conf',mode:0o444}]);
+    const compiled=compileComposeDefinition(parsed,{source:{type:'inline',yaml},domains:[]},id,projectId);
+    expect(compiled.definition.configs.nginx_conf).toEqual({
+      name:`${compiled.prefix}_nginx_conf`,
+      content:'server {\n  listen 80;\n  server_name $$host;\n}\n',
+    });
+  });
+  it.each([
+    'services: {web: {image: nginx, configs: [{source: bad, target: /etc/test.conf}]}}\nconfigs: {bad: {file: /etc/passwd}}',
+    'services: {web: {image: nginx, configs: [{source: bad, target: /etc/test.conf}]}}\nconfigs: {bad: {external: true}}',
+    'services: {web: {image: nginx, configs: [{source: bad, target: /etc/test.conf}]}}\nconfigs: {bad: {environment: SECRET}}',
+    'services: {web: {image: nginx, configs: [{source: missing, target: /etc/test.conf}]}}',
+    'services: {web: {image: nginx, configs: [{source: ok, target: /proc/test.conf}]}}\nconfigs: {ok: {content: hi}}',
+    'services: {web: {image: nginx, configs: [{source: ok, target: /etc/../passwd}]}}\nconfigs: {ok: {content: hi}}',
+    'services: {web: {image: nginx, configs: [{source: ok, target: /var/run/docker.sock}]}}\nconfigs: {ok: {content: hi}}',
+    'services: {web: {image: nginx, configs: [{source: a, target: /etc/app.conf}, {source: b, target: /etc/app.conf}]}}\nconfigs: {a: {content: a}, b: {content: b}}',
+    'services: {web: {image: nginx, volumes: ["data:/etc/app.conf"], configs: [{source: a, target: /etc/app.conf}]}}\nvolumes: {data: {}}\nconfigs: {a: {content: a}}',
+  ])('rejects unsafe or duplicate inline configs: %s',yaml=>expect(()=>parseComposeDefinition(yaml)).toThrow());
 
 });

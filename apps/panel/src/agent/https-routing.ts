@@ -13,23 +13,38 @@ export const HOST_FILE_PROVIDER_ARGS = [
 ] as const;
 
 /** Add a distinct HTTPS router without changing the existing HTTP router. */
-export function httpsRouteLabels(serviceId:string, index:number, hostname:string, port:number,centralCertificate=false, pathPrefix?:string):Record<string,string> {
+export function httpsRouteLabels(
+  serviceId: string,
+  index: number,
+  hostname: string,
+  port: number,
+  centralCertificate = false,
+  pathPrefix?: string,
+  tlsOptions?: { certResolver?: string; wildcard?: boolean },
+): Record<string, string> {
   if (!isEntityId(serviceId) || !Number.isSafeInteger(index) || index < 0 || index > 19 || !Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('Invalid HTTPS route identity.');
-  const canonical=escapeTraefikRuleValue(canonicalDnsName(hostname), 'host');
-  if(canonical!==hostname || canonical.endsWith('.localhost'))throw new Error('HTTPS hostname must be public and canonical.');
-  const route=`${serviceId.replaceAll('-','')}-${index}`;
-  const secure=`${route}-https`;
-  const hasPath=Boolean(pathPrefix && pathPrefix !== '/');
-  const safePath=hasPath ? escapeTraefikRuleValue(pathPrefix!, 'path') : undefined;
-  const rule=safePath ? `Host(\`${canonical}\`) && PathPrefix(\`${safePath}\`)` : `Host(\`${canonical}\`)`;
+  const canonical = escapeTraefikRuleValue(canonicalDnsName(hostname), 'host');
+  if (canonical !== hostname || canonical.endsWith('.localhost')) throw new Error('HTTPS hostname must be public and canonical.');
+  const route = `${serviceId.replaceAll('-', '')}-${index}`;
+  const secure = `${route}-https`;
+  const hasPath = Boolean(pathPrefix && pathPrefix !== '/');
+  const safePath = hasPath ? escapeTraefikRuleValue(pathPrefix!, 'path') : undefined;
+  const rule = safePath ? `Host(\`${canonical}\`) && PathPrefix(\`${safePath}\`)` : `Host(\`${canonical}\`)`;
+  const resolver = tlsOptions?.certResolver || 'servus';
   return {
-    [`traefik.http.routers.${secure}.rule`]:rule,
-    [`traefik.http.routers.${secure}.entrypoints`]:'websecure',
-    [`traefik.http.routers.${secure}.service`]:route,
-    [`traefik.http.routers.${secure}.tls`]:'true',
-    ...(hasPath ? {[`traefik.http.routers.${secure}.priority`]:String(1000 + pathPrefix!.length)} : {}),
-    ...(!centralCertificate?{[`traefik.http.routers.${secure}.tls.certresolver`]:'servus'}:{}),
-    [`traefik.http.services.${route}.loadbalancer.server.port`]:String(port),
+    [`traefik.http.routers.${secure}.rule`]: rule,
+    [`traefik.http.routers.${secure}.entrypoints`]: 'websecure',
+    [`traefik.http.routers.${secure}.service`]: route,
+    [`traefik.http.routers.${secure}.tls`]: 'true',
+    ...(hasPath ? { [`traefik.http.routers.${secure}.priority`]: String(1000 + pathPrefix!.length) } : {}),
+    ...(!centralCertificate ? { [`traefik.http.routers.${secure}.tls.certresolver`]: resolver } : {}),
+    ...(tlsOptions?.wildcard
+      ? {
+          [`traefik.http.routers.${secure}.tls.domains[0].main`]: canonical,
+          [`traefik.http.routers.${secure}.tls.domains[0].sans`]: `*.${canonical}`,
+        }
+      : {}),
+    [`traefik.http.services.${route}.loadbalancer.server.port`]: String(port),
   };
 }
 

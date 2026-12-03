@@ -321,8 +321,8 @@ export function WorkspaceShowcase() {
                   >
                     <defs>
                       <linearGradient id="cpuFill" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#5eead4" stopOpacity="0.28" />
-                        <stop offset="100%" stopColor="#5eead4" stopOpacity="0" />
+                        <stop offset="0%" stopColor="#6eb6b2" stopOpacity="0.28" />
+                        <stop offset="100%" stopColor="#6eb6b2" stopOpacity="0" />
                       </linearGradient>
                     </defs>
                     <g stroke="rgba(255,255,255,0.08)" strokeWidth="1">
@@ -336,11 +336,11 @@ export function WorkspaceShowcase() {
                       y1="14"
                       x2="444"
                       y2="138"
-                      stroke="#5eead4"
+                      stroke="#6eb6b2"
                       strokeDasharray="4 4"
                       strokeWidth="1.2"
                     />
-                    <text x="451" y="26" fill="#99f6e4" fontSize="11" fontFamily="monospace">
+                    <text x="451" y="26" fill="#c8d5c7" fontSize="11" fontFamily="monospace">
                       deploy #14
                     </text>
                     <text x="322" y="150" fill="#94a3b8" fontSize="10" fontFamily="monospace">
@@ -357,13 +357,13 @@ export function WorkspaceShowcase() {
                     <path
                       d="M0 106 L54 98 L108 104 L162 84 L216 90 L270 78 L324 88 L336 88"
                       fill="none"
-                      stroke="#5eead4"
+                      stroke="#6eb6b2"
                       strokeWidth="2.2"
                     />
                     <path
                       d="M358 92 L412 86 L444 68 L498 80 L552 74 L606 79 L640 72"
                       fill="none"
-                      stroke="#5eead4"
+                      stroke="#6eb6b2"
                       strokeWidth="2.2"
                     />
                     <path

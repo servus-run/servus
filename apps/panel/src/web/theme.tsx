@@ -1,5 +1,8 @@
-import { createContext, useContext, useEffect, useId, useState, type ReactNode } from "react";
-import { Check, Monitor, Moon, Palette, RotateCcw, Sun } from "lucide-react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { Globe, Monitor, Moon, Palette, Sun } from "lucide-react";
+import { LEGACY_DEFAULT_ACCENT_COLORS } from "../shared/platform-settings.js";
+import { LocaleSwitcher } from "./i18n.js";
+import { SegmentedControl, SettingsSection } from "./ui/index.js";
 
 type ColorSchemeOverride = "light" | "dark" | null;
 type ResolvedScheme = "light" | "dark";
@@ -16,7 +19,7 @@ export interface AccentPreset {
 }
 
 export const ACCENT_PRESETS: readonly AccentPreset[] = [
-  { id: "teal", label: "Servus Teal", light: "#0e7490", dark: "#22b8cf", inkLight: "#ffffff", inkDark: "#041c24" },
+  { id: "teal", label: "Low Tide", light: "#235d67", dark: "#6eb6b2", inkLight: "#ffffff", inkDark: "#041c24" },
   { id: "cobalt", label: "Cobalt", light: "#2563eb", dark: "#60a5fa", inkLight: "#ffffff", inkDark: "#061529" },
   { id: "emerald", label: "Emerald", light: "#0f7a55", dark: "#2ecda7", inkLight: "#ffffff", inkDark: "#04201a" },
   { id: "ember", label: "Ember", light: "#c24825", dark: "#f07449", inkLight: "#ffffff", inkDark: "#1a0a04" },
@@ -37,6 +40,25 @@ export function isHexColor(value: string | null | undefined): value is string {
   return Boolean(value && HEX_COLOR_RE.test(value));
 }
 
+export function findAccentPresetByHex(hex: string | null | undefined): AccentPreset | undefined {
+  if (!hex) return undefined;
+  const normalized = hex.trim().toLowerCase();
+  if (LEGACY_DEFAULT_ACCENT_COLORS.includes(normalized)) {
+    return ACCENT_PRESETS[0];
+  }
+  return ACCENT_PRESETS.find(
+    (preset) => preset.light.toLowerCase() === normalized || preset.dark.toLowerCase() === normalized,
+  );
+}
+
+export function resolveAccentToken(hex: string | null | undefined): AccentPresetId | string | null {
+  if (!hex) return null;
+  const preset = findAccentPresetByHex(hex);
+  if (preset) return preset.id;
+  const normalized = hex.trim().toLowerCase();
+  return isHexColor(normalized) ? normalized : null;
+}
+
 export function computeContrastInk(hex: string): "#06141a" | "#ffffff" {
   const clean = hex.replace("#", "");
   if (clean.length !== 6) return "#ffffff";
@@ -50,7 +72,7 @@ export function computeContrastInk(hex: string): "#06141a" | "#ffffff" {
 
 export function applyAccentToRoot(value: string | null) {
   const root = document.documentElement;
-  if (!value) {
+  if (!value || value === "teal") {
     delete root.dataset.accent;
     root.style.removeProperty("--sv-primary");
     root.style.removeProperty("--sv-primary-ink");
@@ -69,13 +91,15 @@ export function applyAccentToRoot(value: string | null) {
   }
 }
 
-export function readStoredAccent(): string | null {
+export function cacheSystemAccent(token: string | null) {
   try {
-    const value = window.localStorage.getItem(ACCENT_STORAGE_KEY);
-    if (isAccentPresetId(value) || isHexColor(value)) return value;
-    return null;
+    if (!token || token === "teal") {
+      window.localStorage.removeItem(ACCENT_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(ACCENT_STORAGE_KEY, token);
+    }
   } catch {
-    return null;
+    /* ignore storage access errors */
   }
 }
 
@@ -84,11 +108,6 @@ interface ThemeContextValue {
   resolved: ResolvedScheme;
   toggleTheme: () => void;
   setTheme: (scheme: "system" | "light" | "dark") => void;
-  accent: string | null;
-  activePreset: AccentPresetId | "custom";
-  setAccentPreset: (preset: AccentPresetId) => void;
-  setCustomAccent: (hex: string) => void;
-  resetAccent: () => void;
 }
 
 function getSystemScheme(): ResolvedScheme {
@@ -130,34 +149,17 @@ const ThemeContext = createContext<ThemeContextValue>({
   resolved: "light",
   toggleTheme: () => {},
   setTheme: () => {},
-  accent: null,
-  activePreset: "teal",
-  setAccentPreset: () => {},
-  setCustomAccent: () => {},
-  resetAccent: () => {},
 });
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [override, setOverride] = useState<ColorSchemeOverride>(readStoredOverride);
   const [systemScheme, setSystemScheme] = useState<ResolvedScheme>(getSystemScheme);
-  const [accent, setAccent] = useState<string | null>(readStoredAccent);
 
   const resolved: ResolvedScheme = override ?? systemScheme;
-  const activePreset: AccentPresetId | "custom" = isAccentPresetId(accent)
-    ? accent
-    : isHexColor(accent)
-      ? "custom"
-      : "teal";
 
   useEffect(() => {
     applyMetaColorScheme(override, resolved);
   }, [override, resolved]);
-
-  useEffect(() => {
-    if (accent !== null) {
-      applyAccentToRoot(accent);
-    }
-  }, [accent]);
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -169,7 +171,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         setOverride(event.newValue === "light" || event.newValue === "dark" ? event.newValue : null);
       } else if (event.key === ACCENT_STORAGE_KEY) {
         const next = isAccentPresetId(event.newValue) || isHexColor(event.newValue) ? event.newValue : null;
-        setAccent(next);
         applyAccentToRoot(next);
       }
     };
@@ -188,38 +189,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     try {
       if (next === null) window.localStorage.removeItem(STORAGE_KEY);
       else window.localStorage.setItem(STORAGE_KEY, next);
-    } catch {
-      /* ignore storage access errors */
-    }
-  };
-
-  const setAccentPreset = (preset: AccentPresetId) => {
-    setAccent(preset);
-    applyAccentToRoot(preset);
-    try {
-      window.localStorage.setItem(ACCENT_STORAGE_KEY, preset);
-    } catch {
-      /* ignore storage access errors */
-    }
-  };
-
-  const setCustomAccent = (hex: string) => {
-    const normalized = hex.trim().toLowerCase();
-    if (!isHexColor(normalized)) return;
-    setAccent(normalized);
-    applyAccentToRoot(normalized);
-    try {
-      window.localStorage.setItem(ACCENT_STORAGE_KEY, normalized);
-    } catch {
-      /* ignore storage access errors */
-    }
-  };
-
-  const resetAccent = () => {
-    setAccent(null);
-    applyAccentToRoot(null);
-    try {
-      window.localStorage.removeItem(ACCENT_STORAGE_KEY);
     } catch {
       /* ignore storage access errors */
     }
@@ -244,11 +213,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         resolved,
         toggleTheme,
         setTheme,
-        accent,
-        activePreset,
-        setAccentPreset,
-        setCustomAccent,
-        resetAccent,
       }}
     >
       {children}
@@ -261,140 +225,52 @@ export function useTheme() {
 }
 
 export function AppearanceSettings() {
-  const id = useId();
-  const { override, resolved, setTheme, accent, activePreset, setAccentPreset, setCustomAccent, resetAccent } = useTheme();
-  const currentPresetObj = ACCENT_PRESETS.find((p) => p.id === activePreset) ?? ACCENT_PRESETS[0];
-  const activeHex = isHexColor(accent) ? accent : resolved === "dark" ? currentPresetObj.dark : currentPresetObj.light;
-  const [hexDraft, setHexDraft] = useState(activeHex);
-
-  useEffect(() => {
-    setHexDraft(activeHex);
-  }, [activeHex]);
-
+  const { override, resolved, setTheme } = useTheme();
   const currentMode: "system" | "light" | "dark" = override ?? "system";
 
   return (
-    <section className="settings-group" id="appearance" aria-labelledby="settings-appearance-heading">
-      <h2 id="settings-appearance-heading">Appearance</h2>
-
-      <section className="surface details-card" aria-label="Workspace theme and accent color">
-        <div className="settings-card-header">
-          <div className="settings-card-intro">
-            <div className="card-heading">
-              <Palette size={19} aria-hidden="true" />
-              <h3>Theme &amp; accent color</h3>
-            </div>
-            <p>Choose your color mode and workspace accent. Saved locally per browser without affecting other users.</p>
+    <>
+      <SettingsSection
+        ariaLabel="Color mode"
+        title="Color mode"
+        description="Choose light, dark, or match your operating system. Saved locally per browser without affecting other users."
+        icon={<Palette size={16} aria-hidden="true" />}
+        compactHeader
+      >
+        <div className="sv-appearance-row">
+          <div className="sv-appearance-row-copy">
+            <strong>Theme preference</strong>
+            <span>{currentMode === "system" ? `Following OS (${resolved})` : `Locked to ${currentMode}`}</span>
           </div>
-          {accent !== null && accent !== "teal" ? (
-            <button type="button" className="button button-small" onClick={resetAccent}>
-              <RotateCcw size={13} aria-hidden="true" />
-              Reset default
-            </button>
-          ) : null}
+          <SegmentedControl
+            ariaLabel="Color mode"
+            value={currentMode}
+            onChange={(next) => setTheme(next)}
+            options={[
+              { value: "system", label: "System", icon: <Monitor size={14} /> },
+              { value: "light", label: "Light", icon: <Sun size={14} /> },
+              { value: "dark", label: "Dark", icon: <Moon size={14} /> },
+            ]}
+          />
         </div>
+      </SettingsSection>
 
-        <div className="sv-appearance-stack">
-          <div className="sv-appearance-block">
-            <div className="sv-appearance-head">
-              <span className="sv-appearance-label">Color mode</span>
-              <span className="sv-appearance-hint">
-                {currentMode === "system" ? `Following OS (${resolved})` : `Locked to ${currentMode}`}
-              </span>
-            </div>
-            <div className="sv-appearance-modes" role="group" aria-label="Color mode">
-              <button
-                type="button"
-                className={`sv-appearance-mode-btn ${currentMode === "system" ? "is-active" : ""}`}
-                aria-pressed={currentMode === "system"}
-                onClick={() => setTheme("system")}
-              >
-                <Monitor size={14} aria-hidden="true" />
-                System
-              </button>
-              <button
-                type="button"
-                className={`sv-appearance-mode-btn ${currentMode === "light" ? "is-active" : ""}`}
-                aria-pressed={currentMode === "light"}
-                onClick={() => setTheme("light")}
-              >
-                <Sun size={14} aria-hidden="true" />
-                Light
-              </button>
-              <button
-                type="button"
-                className={`sv-appearance-mode-btn ${currentMode === "dark" ? "is-active" : ""}`}
-                aria-pressed={currentMode === "dark"}
-                onClick={() => setTheme("dark")}
-              >
-                <Moon size={14} aria-hidden="true" />
-                Dark
-              </button>
-            </div>
+      <SettingsSection
+        ariaLabel="Interface language"
+        title="Interface language"
+        description="Overrides the instance default for this browser without affecting other workspace members."
+        icon={<Globe size={16} aria-hidden="true" />}
+        compactHeader
+      >
+        <div className="sv-appearance-row">
+          <div className="sv-appearance-row-copy">
+            <strong>Display locale</strong>
+            <span>Applies immediately to navigation, tabs, and localized labels.</span>
           </div>
-
-          <div className="sv-appearance-block">
-            <div className="sv-appearance-head">
-              <span className="sv-appearance-label">Accent color</span>
-              <span className="sv-appearance-hint">Applies across navigation, buttons, switches and charts</span>
-            </div>
-            <div className="sv-accent-grid" role="radiogroup" aria-label="Accent color presets">
-              {ACCENT_PRESETS.map((preset) => {
-                const selected = activePreset === preset.id;
-                const swatch = resolved === "dark" ? preset.dark : preset.light;
-                const checkInk = resolved === "dark" ? preset.inkDark : preset.inkLight;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    className={`sv-accent-option ${selected ? "is-active" : ""}`}
-                    onClick={() => setAccentPreset(preset.id)}
-                  >
-                    <span className="sv-accent-swatch" style={{ background: swatch, color: checkInk }} aria-hidden="true">
-                      {selected ? <Check size={12} strokeWidth={2.75} /> : null}
-                    </span>
-                    <span>{preset.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="sv-accent-custom-row">
-              <label htmlFor={`${id}-custom-accent`} className="sv-appearance-hint">
-                Custom color
-              </label>
-              <input
-                type="color"
-                className="servus-color-swatch"
-                aria-label="Custom accent color picker"
-                value={isHexColor(hexDraft) ? hexDraft : activeHex}
-                onChange={(e) => {
-                  setHexDraft(e.target.value);
-                  setCustomAccent(e.target.value);
-                }}
-              />
-              <input
-                id={`${id}-custom-accent`}
-                className="servus-input mono"
-                value={hexDraft}
-                maxLength={7}
-                aria-label="Custom accent hex value"
-                placeholder="#0e7490"
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setHexDraft(val);
-                  if (isHexColor(val)) {
-                    setCustomAccent(val);
-                  }
-                }}
-              />
-            </div>
-          </div>
+          <LocaleSwitcher />
         </div>
-      </section>
-    </section>
+      </SettingsSection>
+    </>
   );
 }
 

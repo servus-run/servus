@@ -64,7 +64,7 @@
 .backup-field-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
 .backup-field-pair > div { display:grid; align-content:start; gap:6px; }
 .backup-gfs { grid-template-columns:repeat(3,minmax(0,1fr)); margin-top:8px; }
-.backup-notice { border-left:3px solid #b7bf8e; padding:8px 12px; background:#f8f9ed; color:#657046; font-size:12px; }
+.backup-notice { border: 1px solid var(--sv-warn-border); border-inline-start: 3px solid var(--sv-warn-bar); border-radius: 10px; padding: 10px 13px; background: var(--sv-warn-surface); color: var(--sv-ink); font-size: 12.5px; line-height: 1.45; }
 .backup-empty { display:grid; justify-items:center; text-align:center; padding:28px 18px; gap:10px; color:#718171; border:1px dashed #d2ddcf; border-radius:10px; background:#fafcf8; }
 .backup-empty h3 { color:#435347; }
 .backup-empty p { color:var(--muted); max-width:430px; font-size:13px; }

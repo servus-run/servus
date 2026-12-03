@@ -1,24 +1,29 @@
-import { randomBytes } from 'node:crypto';
-import { connect } from 'node:net';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { WebSocket } from 'ws';
 import { z } from 'zod';
-import { agentConfig } from '../agent/config.js';
-import type { agentRequest } from '../agent/client.js';
-import type { DockerDiskUsage, DockerPruneResult, HostAuditEvent, HostExecResult } from '../shared/host-admin.js';
+import { AgentRequestError, agentStream as defaultAgentStream, type agentRequest } from '../agent/client.js';
+import type {
+  AgentHostStorageResponse,
+  DockerDiskUsage,
+  DockerPruneResult,
+  DockerRuntimeEvent,
+  HostAuditEvent,
+  MonitorServiceStorageItem,
+  MonitorStoragePath,
+  MonitorStorageResponse,
+} from '../shared/host-admin.js';
 import type { User } from '../shared/types.js';
 import { AppError } from './errors.js';
 import type { MaintenanceGate } from './maintenance.js';
-import { hashToken, type Store } from './store.js';
+import type { Store } from './store.js';
 
 interface HostAdminOptions {
   store: Store;
   administrator: (req: FastifyRequest, mutation?: boolean) => User;
-  allowedOrigins: Set<string>;
   agentConnection?: { socketPath: string; token: string };
   runtimeRequest: typeof agentRequest;
+  runtimeStream?: typeof defaultAgentStream;
   maintenance?: MaintenanceGate;
-  onUpgrade?: (req: FastifyRequest) => void;
+  onReadOnlyStream?: (req: FastifyRequest) => void;
 }
 
 const pruneBodySchema = z.object({
@@ -31,46 +36,471 @@ const pruneBodySchema = z.object({
   'Select at least one Docker resource category to prune',
 );
 
-const hostExecBodySchema = z.object({
-  command: z.string().trim().min(1).max(2000).refine((v) => !v.includes('\0'), 'Invalid command'),
-  timeoutSeconds: z.number().int().min(1).max(30).default(15),
-}).strict();
+const sinceSchema = z.string().regex(/^\d{9,12}$/);
 
-const consoleTicketBodySchema = z.object({
-  shell: z.enum(['/bin/sh', '/bin/bash']).default('/bin/sh'),
-}).strict();
+interface ComposeSummaryRow {
+  id: string;
+  project_id: string;
+  name: string;
+  state: string;
+}
 
-const consoleAuthSchema = z.object({
-  type: z.literal('authenticate'),
-  ticket: z.string().regex(/^[a-f0-9]{64}$/),
-}).strict();
+interface StorageBucket {
+  item: MonitorServiceStorageItem;
+  seenBindSources: Set<string>;
+  containerNames: string[];
+}
 
-const terminalInputSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('input'), data: z.string().max(32768) }).strict(),
-  z.object({ type: z.literal('resize'), cols: z.number().int().min(1).max(500), rows: z.number().int().min(1).max(300) }).strict(),
-]);
-
-interface HostConsoleTicket {
-  shell: string;
-  sessionToken: string;
-  expiresAt: number;
+function loadComposeRows(store: Store): ComposeSummaryRow[] {
+  try {
+    return store.db
+      .prepare('SELECT id, project_id, name, state FROM compose_workloads WHERE deleted_at IS NULL ORDER BY name ASC')
+      .all() as ComposeSummaryRow[];
+  } catch {
+    return [];
+  }
 }
 
 export function registerHostAdmin(app: FastifyInstance, options: HostAdminOptions) {
   const { store, administrator, runtimeRequest } = options;
-  const tickets = new Map<string, HostConsoleTicket>();
-  const closers = new Set<() => void>();
-  let pendingConnections = 0;
-  const stopAll = () => {
-    for (const close of [...closers]) close();
-    tickets.clear();
-  };
-  options.maintenance?.registerCloser(stopAll);
-  app.addHook('onClose', async () => stopAll());
+  const runtimeStream = options.runtimeStream ?? defaultAgentStream;
+  const activeEventStreams = new Set<() => void>();
+  app.addHook('preClose', async () => {
+    for (const close of [...activeEventStreams]) close();
+  });
 
   app.get('/api/v1/host/docker/usage', async (req) => {
     administrator(req);
     return runtimeRequest<DockerDiskUsage>('/host/docker/usage', undefined, { ...options.agentConnection, timeoutMs: 20_000 });
+  });
+
+  app.get('/api/v1/monitor/storage', async (req): Promise<MonitorStorageResponse> => {
+    const actor = administrator(req);
+    let storage: AgentHostStorageResponse;
+    try {
+      storage = await runtimeRequest<AgentHostStorageResponse>('/host/docker/storage', undefined, {
+        ...options.agentConnection,
+        timeoutMs: 25_000,
+      });
+    } catch (error) {
+      if (error instanceof AgentRequestError && (error.statusCode === 404 || error.statusCode === 405 || error.statusCode === 501)) {
+        const usage = await runtimeRequest<DockerDiskUsage>('/host/docker/usage', undefined, {
+          ...options.agentConnection,
+          timeoutMs: 20_000,
+        });
+        storage = { usage, volumes: [], containers: [] };
+      } else {
+        throw error;
+      }
+    }
+
+    const projects = store.listProjects(actor);
+    const projectMap = new Map(projects.map((p) => [p.id, p]));
+    const visibleServices = store.listServices().filter((s) => projectMap.has(s.projectId));
+    const visibleCompose = loadComposeRows(store).filter((c) => projectMap.has(c.project_id));
+
+    const buckets = new Map<string, StorageBucket>();
+    const createUnmanagedBucket = (
+      id: string,
+      serviceKind: 'volume' | 'container',
+      serviceName: string,
+      state: string,
+    ): StorageBucket => {
+      const bucket: StorageBucket = {
+        item: {
+          id,
+          kind: 'unmanaged',
+          serviceKind,
+          projectId: null,
+          projectName: 'Host / external',
+          serviceName,
+          state,
+          totalBytes: 0,
+          volumesBytes: 0,
+          containersBytes: 0,
+          bindBytes: 0,
+          volumeCount: 0,
+          containerCount: 0,
+          primaryPath: '—',
+          paths: [],
+        },
+        seenBindSources: new Set(),
+        containerNames: [],
+      };
+      buckets.set(id, bucket);
+      return bucket;
+    };
+
+    for (const svc of visibleServices) {
+      const project = projectMap.get(svc.projectId)!;
+      buckets.set(`service:${svc.id}`, {
+        item: {
+          id: svc.id,
+          kind: 'service',
+          serviceKind: svc.kind ?? 'app',
+          image: svc.image,
+          projectId: svc.projectId,
+          projectName: project.name,
+          serviceName: svc.name,
+          state: svc.state,
+          totalBytes: 0,
+          volumesBytes: 0,
+          containersBytes: 0,
+          bindBytes: 0,
+          volumeCount: 0,
+          containerCount: 0,
+          primaryPath: '—',
+          paths: [],
+        },
+        seenBindSources: new Set(),
+        containerNames: [],
+      });
+    }
+
+    for (const comp of visibleCompose) {
+      const project = projectMap.get(comp.project_id)!;
+      buckets.set(`compose:${comp.id}`, {
+        item: {
+          id: comp.id,
+          kind: 'compose',
+          serviceKind: 'compose',
+          projectId: comp.project_id,
+          projectName: project.name,
+          serviceName: comp.name,
+          state: comp.state,
+          totalBytes: 0,
+          volumesBytes: 0,
+          containersBytes: 0,
+          bindBytes: 0,
+          volumeCount: 0,
+          containerCount: 0,
+          primaryPath: '—',
+          paths: [],
+        },
+        seenBindSources: new Set(),
+        containerNames: [],
+      });
+    }
+
+    const resolveBucket = (serviceId?: string, workloadId?: string): StorageBucket | undefined => {
+      if (serviceId) {
+        const b = buckets.get(`service:${serviceId}`);
+        if (b) return b;
+      }
+      if (workloadId) {
+        const b = buckets.get(`compose:${workloadId}`);
+        if (b) return b;
+      }
+      return undefined;
+    };
+
+    const attributedVolumeNames = new Set<string>();
+    for (const vol of storage.volumes) {
+      if (!vol.name || attributedVolumeNames.has(vol.name)) continue;
+      let bucket = resolveBucket(vol.serviceId, vol.workloadId);
+      if (!bucket && vol.sizeBytes > 0) {
+        bucket = createUnmanagedBucket(
+          `unmanaged:vol:${vol.name}`,
+          'volume',
+          vol.name,
+          vol.refCount > 0 ? 'running' : 'stopped',
+        );
+      }
+      if (!bucket) continue;
+
+      attributedVolumeNames.add(vol.name);
+      const sizeBytes = Math.max(0, vol.sizeBytes);
+      bucket.item.volumeCount++;
+      bucket.item.volumesBytes += sizeBytes;
+      bucket.item.paths.push({
+        kind: 'volume',
+        path: vol.mountpoint || vol.name,
+        ...(vol.mountTarget ? { target: vol.mountTarget } : {}),
+        volumeName: vol.name,
+        sizeBytes,
+      });
+    }
+
+    for (const cont of storage.containers) {
+      let bucket = resolveBucket(cont.serviceId, cont.workloadId);
+      if (!bucket && cont.sizeRwBytes > 0) {
+        bucket = createUnmanagedBucket(
+          `unmanaged:container:${cont.id}`,
+          'container',
+          cont.name,
+          cont.state || 'unknown',
+        );
+      }
+      if (!bucket) continue;
+
+      bucket.item.containerCount++;
+      bucket.containerNames.push(cont.name);
+      const rwSize = Math.max(0, cont.sizeRwBytes);
+      bucket.item.containersBytes += rwSize;
+      if (rwSize > 0) {
+        bucket.item.paths.push({
+          kind: 'container',
+          path: cont.name,
+          sizeBytes: rwSize,
+        });
+      }
+
+      for (const bind of cont.bindMounts) {
+        if (!bind.source || bucket.seenBindSources.has(bind.source)) continue;
+        bucket.seenBindSources.add(bind.source);
+        const bindSize = Math.max(0, bind.sizeBytes ?? 0);
+        bucket.item.bindBytes += bindSize;
+        bucket.item.paths.push({
+          kind: 'bind',
+          path: bind.source,
+          target: bind.destination,
+          sizeBytes: bindSize,
+        });
+      }
+    }
+
+    const kindOrder: Record<MonitorStoragePath['kind'], number> = { volume: 0, bind: 1, container: 2 };
+    const services: MonitorServiceStorageItem[] = [];
+    let attributedBytes = 0;
+    let unattributedBytes = 0;
+
+    for (const bucket of buckets.values()) {
+      const item = bucket.item;
+      item.totalBytes = item.volumesBytes + item.containersBytes + item.bindBytes;
+      item.paths.sort((a, b) => b.sizeBytes - a.sizeBytes || kindOrder[a.kind] - kindOrder[b.kind] || a.path.localeCompare(b.path));
+      const primaryFs = item.paths.find((p) => p.kind !== 'container');
+      item.primaryPath = primaryFs?.path ?? item.paths[0]?.path ?? bucket.containerNames[0] ?? '—';
+
+      if (item.kind === 'unmanaged') {
+        unattributedBytes += item.totalBytes;
+      } else {
+        attributedBytes += item.totalBytes;
+      }
+      services.push(item);
+    }
+
+    services.sort(
+      (a, b) =>
+        b.totalBytes - a.totalBytes ||
+        a.projectName.localeCompare(b.projectName) ||
+        a.serviceName.localeCompare(b.serviceName),
+    );
+
+    return {
+      sampledAt: storage.usage.sampledAt,
+      usage: storage.usage,
+      services,
+      attributedBytes,
+      unattributedBytes,
+    };
+  });
+
+  app.get<{ Querystring: { since?: string } }>('/api/v1/host/docker/events/stream', async (req, reply) => {
+    if (options.maintenance?.isDraining) {
+      throw new AppError('MAINTENANCE', 'Service is temporarily unavailable', 503);
+    }
+    const actor = administrator(req);
+    const rawSince =
+      typeof req.query.since === 'string'
+        ? req.query.since
+        : typeof req.headers['last-event-id'] === 'string'
+          ? req.headers['last-event-id']
+          : undefined;
+    const since = rawSince ? sinceSchema.parse(rawSince) : undefined;
+
+    options.onReadOnlyStream?.(req);
+    reply.hijack();
+    reply.raw.setHeader('Content-Type', 'text/event-stream');
+    reply.raw.setHeader('Cache-Control', 'no-cache');
+    reply.raw.setHeader('Connection', 'keep-alive');
+    reply.raw.setHeader('X-Accel-Buffering', 'no');
+    reply.raw.flushHeaders();
+    reply.raw.write(': connected\n\n');
+
+    let closed = false;
+    let upstreamAbort: (() => void) | undefined;
+    const controller = new AbortController();
+
+    let projectMap = new Map(store.listProjects(actor).map((p) => [p.id, p]));
+    let serviceMap = new Map(store.listServices().map((s) => [s.id, s]));
+    let composeMap = new Map(loadComposeRows(store).map((c) => [c.id, c]));
+    let lastLookupRefresh = Date.now();
+
+    const refreshLookupsIfNeeded = (ev: DockerRuntimeEvent) => {
+      const missingService = Boolean(ev.serviceId && !serviceMap.has(ev.serviceId));
+      const missingCompose = Boolean(ev.workloadId && !composeMap.has(ev.workloadId));
+      const missingProject = Boolean(ev.projectId && !projectMap.has(ev.projectId));
+      if (!missingService && !missingCompose && !missingProject) return;
+      if (Date.now() - lastLookupRefresh < 2_000) return;
+      lastLookupRefresh = Date.now();
+      projectMap = new Map(store.listProjects(actor).map((p) => [p.id, p]));
+      serviceMap = new Map(store.listServices().map((s) => [s.id, s]));
+      composeMap = new Map(loadComposeRows(store).map((c) => [c.id, c]));
+    };
+
+    const enrichAndRedactEvent = (ev: DockerRuntimeEvent): DockerRuntimeEvent => {
+      refreshLookupsIfNeeded(ev);
+      const svc = ev.serviceId ? serviceMap.get(ev.serviceId) : undefined;
+      const comp = !svc && ev.workloadId ? composeMap.get(ev.workloadId) : undefined;
+      const projectId = svc?.projectId ?? comp?.project_id ?? ev.projectId;
+      const project = projectId ? projectMap.get(projectId) : undefined;
+
+      const redactStr = (value: string | undefined) => (value !== undefined ? store.vault.redact(value) : undefined);
+      const redactedAttrs: Record<string, string> = {};
+      for (const [k, v] of Object.entries(ev.attributes ?? {})) {
+        redactedAttrs[k] = store.vault.redact(v);
+      }
+
+      return {
+        ...ev,
+        action: store.vault.redact(ev.action),
+        actionName: store.vault.redact(ev.actionName),
+        ...(ev.actionDetail !== undefined ? { actionDetail: redactStr(ev.actionDetail) } : {}),
+        ...(ev.actorName !== undefined ? { actorName: redactStr(ev.actorName) } : {}),
+        ...(projectId ? { projectId } : {}),
+        ...(project ? { projectName: project.name } : {}),
+        ...(svc
+          ? { serviceName: svc.name, serviceKind: svc.kind ?? 'app', workloadKind: 'service' as const }
+          : comp
+            ? { serviceName: comp.name, serviceKind: 'compose', workloadKind: 'compose' as const }
+            : {}),
+        attributes: redactedAttrs,
+      };
+    };
+
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(heartbeat);
+      clearInterval(sessionCheck);
+      unregisterDrain?.();
+      activeEventStreams.delete(close);
+      controller.abort();
+      upstreamAbort?.();
+      if (!reply.raw.destroyed && !reply.raw.writableEnded) {
+        try { reply.raw.end(); } catch { /* ignore */ }
+      }
+    };
+
+    const unregisterDrain = options.maintenance?.registerCloser(close);
+    activeEventStreams.add(close);
+
+    const heartbeat = setInterval(() => {
+      if (closed || reply.raw.destroyed || reply.raw.writableEnded) {
+        close();
+        return;
+      }
+      try {
+        reply.raw.write(': heartbeat\n\n');
+      } catch {
+        close();
+      }
+    }, 15_000);
+    heartbeat.unref();
+
+    const sessionCheck = setInterval(() => {
+      if (closed) return;
+      try {
+        administrator(req);
+      } catch {
+        close();
+      }
+    }, 5_000);
+    sessionCheck.unref();
+
+    req.raw.on('close', close);
+    reply.raw.on('close', close);
+
+    const streamPath = `/host/docker/events/stream${since ? `?since=${encodeURIComponent(since)}` : ''}`;
+    try {
+      const upstream = await runtimeStream(streamPath, {
+        ...options.agentConnection,
+        timeoutMs: 10_000,
+        signal: controller.signal,
+      });
+      if (closed) {
+        upstream.abort();
+        return;
+      }
+      upstreamAbort = upstream.abort;
+
+      let buffer = '';
+      const sendUnavailable = (message: string) => {
+        if (closed || reply.raw.destroyed || reply.raw.writableEnded) return;
+        try {
+          reply.raw.write(`event: unavailable\ndata: ${JSON.stringify({ message })}\n\n`);
+        } catch {
+          /* ignore */
+        }
+      };
+
+      upstream.response.on('data', (chunk: Buffer | string) => {
+        if (closed) return;
+        buffer += (Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)).replaceAll('\r\n', '\n');
+        if (buffer.length > 131_072) {
+          const splitAt = buffer.lastIndexOf('\n\n');
+          buffer = splitAt >= 0 ? buffer.slice(splitAt + 2) : '';
+        }
+
+        let boundary: number;
+        while ((boundary = buffer.indexOf('\n\n')) !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          if (!frame.trim()) continue;
+
+          let eventName = '';
+          let eventId: string | undefined;
+          const dataLines: string[] = [];
+          for (const line of frame.split('\n')) {
+            if (!line || line.startsWith(':')) continue;
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            else if (line.startsWith('id:')) eventId = line.slice(3).trim();
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+          }
+          if (!dataLines.length) continue;
+          const rawData = dataLines.join('\n');
+
+          if (eventName === 'unavailable') {
+            sendUnavailable('Docker event stream is unavailable');
+            close();
+            return;
+          }
+
+          try {
+            const parsed = JSON.parse(rawData) as DockerRuntimeEvent;
+            const enriched = enrichAndRedactEvent(parsed);
+            if (!closed && !reply.raw.destroyed && !reply.raw.writableEnded) {
+              const outId = eventId || String(Math.floor(enriched.timeMs / 1000));
+              reply.raw.write(`id: ${outId}\ndata: ${JSON.stringify(enriched)}\n\n`);
+            }
+          } catch {
+            /* skip invalid upstream frame */
+          }
+        }
+      });
+
+      upstream.response.on('end', () => {
+        if (!closed) {
+          sendUnavailable('Docker event stream ended');
+          close();
+        }
+      });
+      upstream.response.on('error', () => {
+        if (!closed) {
+          sendUnavailable('Docker event stream is unavailable');
+          close();
+        }
+      });
+    } catch {
+      if (!closed && !reply.raw.destroyed && !reply.raw.writableEnded) {
+        try {
+          reply.raw.write(`event: unavailable\ndata: ${JSON.stringify({ message: 'Docker event stream is unavailable' })}\n\n`);
+        } catch {
+          /* ignore */
+        }
+      }
+      close();
+    }
   });
 
   app.post('/api/v1/host/docker/prune', async (req) => {
@@ -100,153 +530,5 @@ export function registerHostAdmin(app: FastifyInstance, options: HostAdminOption
         ).slice(0, limit)
       : rows;
     return { events: filtered };
-  });
-
-  app.post('/api/v1/host/console/exec', async (req) => {
-    const actor = administrator(req, true);
-    const input = hostExecBodySchema.parse(req.body ?? {});
-    store.recordAudit(actor.id, 'host.console.exec', 'host');
-    const result = await runtimeRequest<HostExecResult>('/host/console/exec', input, { ...options.agentConnection, timeoutMs: (input.timeoutSeconds + 10) * 1000 });
-    return { ...result, output: store.vault.redact(result.output) };
-  });
-
-  app.post('/api/v1/host/console-ticket', async (req) => {
-    const actor = administrator(req, true);
-    const input = consoleTicketBodySchema.parse(req.body ?? {});
-    for (const [key, item] of tickets) if (item.expiresAt < Date.now()) tickets.delete(key);
-    if (tickets.size >= 100) throw new AppError('CONSOLE_LIMIT', 'Too many pending host console grants', 429);
-    const ticket = randomBytes(32).toString('hex');
-    tickets.set(hashToken(ticket), {
-      shell: input.shell,
-      sessionToken: req.cookies.panel_session!,
-      expiresAt: Date.now() + 30_000,
-    });
-    store.recordAudit(actor.id, 'host.console.grant', 'host');
-    return { ticket };
-  });
-
-  app.get('/api/v1/host/console', {
-    websocket: true,
-    preValidation: async (req) => {
-      if (!req.headers.origin || !options.allowedOrigins.has(req.headers.origin)) throw new AppError('ORIGIN_DENIED', 'This console origin is not allowed', 403);
-      if (req.raw.url?.includes('?')) throw new AppError('INVALID_CONSOLE', 'Console URL must not contain query parameters', 400);
-      const session = req.cookies.panel_session ? store.getSession(req.cookies.panel_session) : null;
-      if (!session) throw new AppError('UNAUTHORIZED', 'Sign in to continue', 401);
-      if (session.user.role !== 'admin') throw new AppError('FORBIDDEN', 'Administrator role required', 403);
-    },
-  }, (socket, req) => {
-    options.onUpgrade?.(req);
-    if (options.maintenance?.isDraining) {
-      socket.close(1012, 'Service is temporarily unavailable');
-      return;
-    }
-    if (pendingConnections >= 100) {
-      socket.close(1013, 'Too many pending console connections');
-      return;
-    }
-    pendingConnections++;
-    let phase: 'authentication' | 'connecting' | 'ready' = 'authentication';
-    let pendingSlot = true;
-    let closed = false;
-    let ticket: HostConsoleTicket | undefined;
-    let upstream: WebSocket | undefined;
-    let checkSession: ReturnType<typeof setInterval> | undefined;
-    const releasePending = () => {
-      if (pendingSlot) {
-        pendingSlot = false;
-        pendingConnections--;
-      }
-    };
-    const timeout = setTimeout(() => {
-      socket.close(1008, 'Console connection timed out');
-      close();
-    }, 5000);
-    timeout.unref();
-
-    const close = () => {
-      if (closed) return;
-      closed = true;
-      clearTimeout(timeout);
-      releasePending();
-      if (checkSession) clearInterval(checkSession);
-      closers.delete(close);
-      if (socket.readyState === WebSocket.OPEN) socket.close(1000, 'Host console ended');
-      if (upstream?.readyState === WebSocket.OPEN) upstream.close();
-      else if (upstream?.readyState === WebSocket.CONNECTING) upstream.terminate();
-    };
-    const isAdminActive = () => {
-      if (!ticket) return false;
-      const current = store.getSession(ticket.sessionToken);
-      return Boolean(current && current.user.role === 'admin');
-    };
-    closers.add(close);
-    socket.on('error', close);
-    socket.on('close', close);
-    socket.on('message', (data, isBinary) => {
-      try {
-        if (closed || isBinary) {
-          socket.close(1008, 'Send terminal commands as JSON');
-          return;
-        }
-        const payload = Array.isArray(data) ? Buffer.concat(data) : data instanceof ArrayBuffer ? Buffer.from(data) : data;
-        if (phase !== 'ready' && payload.length > 256) { socket.close(1008, 'Invalid console authentication'); return; }
-        let parsed: unknown;
-        try { parsed = JSON.parse(payload.toString('utf8')); } catch { socket.close(1008, 'Invalid terminal command'); return; }
-        if (phase === 'connecting') { socket.close(1008, 'Console is not ready'); return; }
-        if (phase === 'authentication') {
-          const auth = consoleAuthSchema.safeParse(parsed);
-          if (!auth.success) { socket.close(1008, 'Console authentication required'); return; }
-          const key = hashToken(auth.data.ticket);
-          ticket = tickets.get(key);
-          tickets.delete(key);
-          if (!ticket || ticket.expiresAt <= Date.now() || !req.cookies.panel_session || hashToken(ticket.sessionToken) !== hashToken(req.cookies.panel_session) || !isAdminActive()) {
-            socket.close(1008, 'Console grant is missing or expired');
-            return;
-          }
-          phase = 'connecting';
-          const config = options.agentConnection ?? agentConfig();
-          const query = new URLSearchParams({ shell: ticket.shell });
-          upstream = new WebSocket(`ws://localhost/host/console?${query}`, {
-            createConnection: () => connect(config.socketPath),
-            headers: { authorization: `Bearer ${config.token}` },
-            handshakeTimeout: 5000,
-            maxPayload: 65536,
-          });
-          checkSession = setInterval(() => {
-            if (!closed && !isAdminActive()) close();
-          }, 1000);
-          checkSession.unref();
-          const upstreamFailed = () => {
-            if (socket.readyState === WebSocket.OPEN) socket.close(1011, 'Host console is unavailable');
-            close();
-          };
-          upstream.on('error', upstreamFailed);
-          upstream.on('close', (code) => {
-            if (phase === 'ready' && code === 1000) close();
-            else upstreamFailed();
-          });
-          upstream.on('open', () => {
-            if (closed || !isAdminActive() || socket.readyState !== WebSocket.OPEN) { close(); return; }
-            phase = 'ready';
-            releasePending();
-            clearTimeout(timeout);
-            socket.send(JSON.stringify({ type: 'ready' }), (err) => { if (err) close(); });
-          });
-          upstream.on('message', (chunk, binary) => {
-            if (closed || !isAdminActive()) { close(); return; }
-            if (socket.readyState === WebSocket.OPEN) socket.send(chunk, { binary });
-          });
-          return;
-        }
-        const valid = terminalInputSchema.safeParse(parsed);
-        if (!valid.success) { socket.close(1008, 'Invalid terminal command'); return; }
-        if (!isAdminActive()) { close(); return; }
-        if (upstream?.readyState === WebSocket.OPEN) upstream.send(JSON.stringify(valid.data));
-        else socket.close(1008, 'Console is not ready');
-      } catch {
-        if (socket.readyState === WebSocket.OPEN) socket.close(1011, 'Host console is unavailable');
-        close();
-      }
-    });
   });
 }

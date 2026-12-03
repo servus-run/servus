@@ -21,6 +21,7 @@ try {
   await expect(page.locator('.dashboard-service-card')).toHaveCount(9);
   await expect(page.locator('.dashboard-project-heading h3').first()).toHaveText('Production');
   await expect(page.locator('.dashboard-service-identity strong').first()).toHaveText('api');
+  await expect(page.locator('.dashboard-services-grid .dashboard-service-endpoint')).toHaveCount(0);
 
   await expect(page.locator('#dashboard-filters')).toHaveCount(0);
   await expect(page.getByRole('combobox', { name: 'Sort projects', exact: true })).toHaveCount(0);

@@ -5,8 +5,8 @@ import type { SourceBuilder, SourceConfig } from "../shared/types.js";
 export type SourceChoice = "image" | "github" | "git" | "dockerfile" | "upload";
 
 export const SOURCE_BUILDERS: Array<{ value: SourceBuilder; label: string; description: string }> = [
-  { value: "dockerfile", label: "Dockerfile", description: "Use a Dockerfile in the build context" },
   { value: "auto", label: "Auto-detect", description: "Use Dockerfile if present, else detect runtime automatically" },
+  { value: "dockerfile", label: "Dockerfile", description: "Use a Dockerfile in the build context" },
   { value: "railpack", label: "Railpack", description: "Zero-config build plan (Node, Python, Go, Rust, PHP, Static)" },
   { value: "nixpacks", label: "Nixpacks", description: "Deterministic multi-stage build plan without a Dockerfile" },
   { value: "buildpacks", label: "Buildpacks", description: "Cloud-native buildpack style auto-detected build" },
@@ -44,17 +44,34 @@ export function SourceChoiceFields({ value, onChange, disabled = false, detailed
     { value: "dockerfile" as const, label: "Inline Dockerfile", description: "Write a Dockerfile directly in the panel", icon: FileCode2 },
     { value: "upload" as const, label: "Code upload", description: "Upload a .tar.gz archive and build", icon: Upload },
   ];
-  return <fieldset className={`source-choice-group${detailed ? " source-choice-detailed" : ""}`} disabled={disabled}>
-    <legend>{detailed ? "Source type" : "Source"}</legend>
-    <div className="source-choice-options">
-      {choices.map(choice => <label key={choice.value} className="source-choice-option">
-        <input type="radio" name={name} value={choice.value} checked={value === choice.value} onChange={() => onChange(choice.value)} aria-labelledby={detailed ? `${name}-${choice.value}-label` : undefined} aria-describedby={detailed ? `${name}-${choice.value}-help` : undefined} />
-        <span className="source-choice-content">
-          {detailed ? <choice.icon size={21} aria-hidden="true" /> : null}
-          {detailed ? <span className="source-choice-copy"><strong id={`${name}-${choice.value}-label`}>{choice.label}</strong><small id={`${name}-${choice.value}-help`}>{choice.description}</small></span> : choice.label}
-          {detailed ? <Check className="source-choice-check" size={16} aria-hidden="true" /> : null}
-        </span>
-      </label>)}
-    </div>
-  </fieldset>;
+  return (
+    <fieldset className={`source-choice-group${detailed ? " source-choice-detailed" : ""}`} disabled={disabled}>
+      <legend>{detailed ? "Source type" : "Source"}</legend>
+      <div className="source-choice-options">
+        {choices.map((choice) => (
+          <label key={choice.value} className="source-choice-option" title={detailed ? choice.description : undefined}>
+            <input
+              type="radio"
+              name={name}
+              value={choice.value}
+              checked={value === choice.value}
+              onChange={() => onChange(choice.value)}
+              aria-labelledby={detailed ? `${name}-${choice.value}-label` : undefined}
+            />
+            <span className="source-choice-content">
+              {detailed ? <choice.icon size={15} aria-hidden="true" /> : null}
+              {detailed ? (
+                <span id={`${name}-${choice.value}-label`}>{choice.label}</span>
+              ) : (
+                <>
+                  {choice.label}
+                </>
+              )}
+              {!detailed ? null : <Check className="sr-only" size={14} aria-hidden="true" />}
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
 }

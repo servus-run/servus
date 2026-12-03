@@ -7,13 +7,17 @@ import { canonicalDnsName } from '../agent/acme/dns01.js';
 import { validEnvFilePath } from '../shared/build-options.js';
 import { databaseAccessSchema, databasePortAllowed } from '../shared/database-access.js';
 import {
+  certResolverSchema,
+  customHeadersSchema,
   digestAuthEntrySchema,
   digestRealmSchema,
   hostnameSchema,
   htpasswdEntrySchema,
   ipAllowEntrySchema,
   pathPrefixSchema,
+  rateLimitSchema,
   redirectTargetSchema,
+  serviceRedirectRuleSchema,
   trustedProxiesSchema,
 } from '../shared/route-validation.js';
 import { entityIdSchema } from '../shared/snowflake.js';
@@ -45,12 +49,20 @@ const domainSchema = z.object({
   redirectHttps: z.boolean().optional(),
   pathPrefix: pathPrefixSchema.optional(),
   stripPrefix: z.boolean().optional(),
+  targetProtocol: z.enum(['http', 'https']).optional(),
+  targetPath: pathPrefixSchema.optional(),
   ipAllowList: z.array(ipAllowEntrySchema).min(1).max(32).optional(),
   trustedProxies: trustedProxiesSchema.optional(),
   basicAuth: z.object({ users: z.array(htpasswdEntrySchema).min(1).max(20) }).strict().optional(),
   digestAuth: z.object({ users: z.array(digestAuthEntrySchema).min(1).max(20), realm: digestRealmSchema.optional() }).strict().optional(),
   redirectTarget: redirectTargetSchema.optional(),
   redirectPermanent: z.boolean().optional(),
+  customHeaders: customHeadersSchema.optional(),
+  rateLimit: rateLimitSchema.optional(),
+  compress: z.boolean().optional(),
+  maxBodyMb: z.number().int().min(1).max(1024).optional(),
+  certResolver: certResolverSchema.optional(),
+  wildcard: z.boolean().optional(),
 }).strict();
 const mountSchema = z.object({type:z.enum(['volume','file','bind']),name:nameSchema,target:targetSchema,readOnly:z.boolean().optional(),content:z.string().max(32000).optional(),source:z.string().max(1000).optional()}).strict();
 const resourcesSchema = z.object({cpu:z.number().min(0.1).max(64).optional(),memoryMb:z.number().int().min(32).max(131072).optional()}).strict().refine(value=>value.cpu!==undefined||value.memoryMb!==undefined,'Specify a CPU limit, a memory limit, or both');
@@ -76,9 +88,9 @@ const deploymentStrategySchema = z.object({
   failureAction: z.enum(['rollback', 'pause', 'continue']).default('rollback'),
   monitorSeconds: z.number().int().min(5).max(300).default(15),
 }).strict();
-const fields={kind:kindSchema.optional(),source:sourceSchema.optional(),environment:z.array(envSchema).max(100).optional(),domains:z.array(domainSchema).max(20).optional(),mounts:z.array(mountSchema).max(20).optional(),resources:resourcesSchema.optional(),database:databaseSchema.optional(),databaseAccess:databaseAccessSchema.optional(),registry:registryCredentialSchema.nullable().optional(),ports:z.array(servicePortSchema).max(10).optional(),endpointMode:endpointModeSchema.optional(),healthcheck:healthcheckSchema.optional(),deploymentStrategy:deploymentStrategySchema.optional(),restartPolicy:restartPolicySchema.optional(),notes:notesSchema.optional()};
+const fields={kind:kindSchema.optional(),source:sourceSchema.optional(),environment:z.array(envSchema).max(100).optional(),domains:z.array(domainSchema).max(20).optional(),redirects:z.array(serviceRedirectRuleSchema).max(20).optional(),mounts:z.array(mountSchema).max(20).optional(),resources:resourcesSchema.optional(),database:databaseSchema.optional(),databaseAccess:databaseAccessSchema.optional(),registry:registryCredentialSchema.nullable().optional(),ports:z.array(servicePortSchema).max(10).optional(),endpointMode:endpointModeSchema.optional(),healthcheck:healthcheckSchema.optional(),deploymentStrategy:deploymentStrategySchema.optional(),restartPolicy:restartPolicySchema.optional(),notes:notesSchema.optional()};
 export const newServiceSchema=z.object({name:nameSchema,image:imageSchema.optional(),port:z.number().int().min(1).max(65535).optional(),hostname:hostnameSchema.optional(),replicas:z.number().int().min(1).max(5).default(1),...fields}).strict();
-export const servicePatchSchema=z.object({expectedRevision:z.number().int().positive(),image:imageSchema.optional(),port:z.number().int().min(1).max(65535).optional(),hostname:hostnameSchema.optional(),replicas:z.number().int().min(1).max(5).optional(),...fields}).strict();
+export const servicePatchSchema=z.object({expectedRevision:z.number().int().positive(),image:imageSchema.optional(),port:z.number().int().min(1).max(65535).optional(),hostname:hostnameSchema.optional(),replicas:z.number().int().min(1).max(5).optional(),...fields,resources:resourcesSchema.nullable().optional()}).strict();
 
 export function normalizeServiceInput(value: unknown): ServiceInput {
   const parsed=newServiceSchema.parse(value),kind=parsed.kind??'app';
@@ -114,11 +126,16 @@ export function validateConfiguration(config: ServiceConfiguration & {replicas?:
     if(domain.redirectTarget && domain.stripPrefix) throw new AppError('INVALID_REDIRECT_RULE','Redirect target cannot be combined with strip prefix',400);
     if(domain.redirectPermanent !== undefined && !domain.redirectTarget) throw new AppError('INVALID_REDIRECT_RULE','Redirect status requires a redirect target URL',400);
     if(domain.trustedProxies && !domain.ipAllowList?.length) throw new AppError('TRUSTED_PROXIES_REQUIRES_ALLOWLIST','Trusted proxy IP strategy requires an IP allow-list on the same domain',400);
+    if(domain.wildcard && !domain.https) throw new AppError('WILDCARD_REQUIRES_HTTPS','Wildcard TLS requires automatic HTTPS to be enabled',400);
+    if(domain.certResolver && !domain.https) throw new AppError('CERT_RESOLVER_REQUIRES_HTTPS','Custom certificate resolver requires automatic HTTPS to be enabled',400);
+  }
+  if(config.redirects?.length) {
+    unique(config.redirects.map(rule=>rule.id),'Redirect rule IDs');
   }
   for(const domain of config.domains??[]) if(domain.https) { try { if(canonicalDnsName(domain.hostname)!==domain.hostname || domain.hostname.endsWith('.localhost'))throw new Error(); } catch { throw new AppError('INVALID_HTTPS_DOMAIN','Automatic HTTPS requires a valid public hostname',400); } }
   if(kind!=='app'&&(config.replicas??1)!==1)throw new AppError('STATEFUL_REPLICAS','Database services require exactly one replica');
   if((config.replicas??1)>1&&(config.mounts??[]).some(mount=>!(mount.readOnly??(mount.type==='file'))))throw new AppError('STATEFUL_REPLICAS','Writable mounts require exactly one replica');
-  if(kind!=='app'&&config.domains?.length)throw new AppError('DATABASE_ROUTING','Database services do not expose HTTP domains');
+  if(kind!=='app'&&(config.domains?.length||config.redirects?.length))throw new AppError('DATABASE_ROUTING','Database services do not expose HTTP domains');
   if(kind!=='app'&&config.ports?.length)throw new AppError('DATABASE_PORTS','Use external database access settings for managed database ports',400);
   if(kind!=='app'&&config.endpointMode==='dnsrr')throw new AppError('INVALID_ENDPOINT_MODE','DNSRR endpoint mode is only supported for application services',400);
   if(config.ports?.length) {
@@ -173,7 +190,7 @@ export function validateConfiguration(config: ServiceConfiguration & {replicas?:
 }
 
 export function configurationOf(input: ServiceConfiguration): ServiceConfiguration {
-  return {kind:input.kind??'app',source:input.source??{type:'image'},environment:input.environment??[],domains:input.domains,mounts:(input.mounts??[]).map(mount=>({...mount,readOnly:mount.readOnly??mount.type==='file'})),resources:input.resources,database:input.database,databaseAccess:input.databaseAccess,registry:input.registry,ports:input.ports,endpointMode:input.endpointMode,healthcheck:input.healthcheck,deploymentStrategy:input.deploymentStrategy,restartPolicy:input.restartPolicy,notes:input.notes};
+  return {kind:input.kind??'app',source:input.source??{type:'image'},environment:input.environment??[],domains:input.domains,redirects:input.redirects,mounts:(input.mounts??[]).map(mount=>({...mount,readOnly:mount.readOnly??mount.type==='file'})),resources:input.resources,database:input.database,databaseAccess:input.databaseAccess,registry:input.registry,ports:input.ports,endpointMode:input.endpointMode,healthcheck:input.healthcheck,deploymentStrategy:input.deploymentStrategy,restartPolicy:input.restartPolicy,notes:input.notes};
 }
 
 export function parseServicePatch(value:unknown): ServicePatch { return servicePatchSchema.parse(value); }

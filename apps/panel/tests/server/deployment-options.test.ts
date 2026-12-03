@@ -70,8 +70,15 @@ describe('Force Rebuild action contract', () => {
     expect(f.snapshot(history.json().id)).not.toHaveProperty('deploymentOptions');
   });
 
-  it('rejects forced builds of image applications and managed databases without queuing work', async () => {
+  it('accepts forced builds for inline Dockerfile deployments while rejecting image apps and managed databases', async () => {
     const f = await fixture();
+    const inlineService = await f.create({
+      source: { type: 'dockerfile', dockerfileContent: 'FROM node:22-alpine\nCMD ["node", "-v"]\n' },
+    });
+    const ok = await f.deploy(inlineService.id, { forceRebuild: true });
+    expect(ok.statusCode).toBe(202);
+    expect(f.snapshot(ok.json().id)).toMatchObject({ deploymentOptions: { forceRebuild: true } });
+
     for (const configuration of [{ source: { type: 'image' }, image: 'nginx:alpine' }, { kind: 'postgres', source: { type: 'image' } }]) {
       const service = await f.create(configuration), before = f.store.listActions(undefined, service.id).length;
       const response = await f.deploy(service.id, { forceRebuild: true });

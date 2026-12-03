@@ -45,10 +45,12 @@ import {
 } from "@tanstack/react-router";
 import {
   Activity,
+  ArrowDownToLine,
   ArrowLeft,
   ArrowRight,
   ArrowUpCircle,
   ArrowUpRight,
+  Ban,
   BarChart3,
   Box,
   Check,
@@ -57,29 +59,33 @@ import {
   Circle,
   CircleAlert,
   Code2,
+  Copy,
   Cpu,
   Database,
   ExternalLink,
   FileText,
   Folder,
+  FolderPlus,
   GitBranch,
   Globe2,
-  GripVertical,
+  Hammer,
   HardDrive,
   Home,
   KeyRound,
-  Layers3,
   LayoutGrid,
   List,
   LoaderCircle,
   Zap,
   Menu,
+  Network,
   LogOut,
   Palette,
+  Pause,
   Play,
   Plus,
   RefreshCw,
   Rocket,
+  RotateCcw,
   Search,
   Server,
   Settings,
@@ -104,37 +110,23 @@ import type {
 } from "../shared/types.js";
 import { api, errorMessage, RequestError, setCsrfToken } from "./api.js";
 import { CreateService } from "./ServiceCreate.js";
+import { SideDrawer } from "./SideDrawer.js";
 import { FeatureModal } from "./feature-ui.js";
-import { LocalPasswordSettings } from "./LocalPassword.js";
-import { ApiTokenSettings } from "./ApiTokenSettings.js";
-import { TwoFactorSettings } from "./TwoFactorSettings.js";
+import { SettingsPage } from "./SettingsPage.js";
 import { ComposeProjects } from "./ComposeProjects.js";
 import { DeployWebhookSettings } from "./DeployWebhookSettings.js";
 import { TemplateProjects } from "./TemplateProjects.js";
-import { GithubSettings } from "./GithubSettings.js";
-import { HttpsSettings } from "./HttpsSettings.js";
-import { HostDomainSettings } from "./HostDomainSettings.js";
-import { UpdateSettings, useUpdateDiscovery } from "./UpdateSettings.js";
-import { InstallationBackupSettings } from "./InstallationBackupSettings.js";
-import { BackupStorageSettings } from "./BackupStorageSettings.js";
-import { HostMetricsCard } from "./HostMetricsCard.js";
-import { HostAdminPanel } from "./HostAdminPanel.js";
-import { DatabaseAdminTools } from "./DatabaseAdminTools.js";
+import { useUpdateDiscovery } from "./UpdateSettings.js";
 import { I18nProvider, LocaleSwitcher, useI18n } from "./i18n.js";
 import { applySavedOrder, useReorderableList } from "./useReorderableList.js";
 import type { WorkspaceOrdering, WorkspaceOrderScope } from "../shared/workspace-extras.js";
-import { ThemeProvider, SidebarThemeToggle, AppearanceSettings } from "./theme.js";
+import { ThemeProvider, SidebarThemeToggle } from "./theme.js";
 import { CommandPalette } from "./CommandPalette.js";
 import { MonitorPage } from "./MonitorPage.js";
-import { PlatformSettings } from "./PlatformSettings.js";
 import { DedicatedModulesSection, ProjectMigrationSection } from "./ProjectTransferAndModules.js";
-import { AlertsSettings } from "./AlertsSettings.js";
-import { BuildConcurrencySettings } from "./BuildConcurrencySettings.js";
-import { ProjectAccess } from "./ProjectAccess.js";
 import { ProjectExtras } from "./ProjectExtras.js";
 import { PanelNotifications, notifyProjectCreated } from "./notifications.js";
 import {
-  DatabaseConnection,
   DestroyService,
   ProjectSettings,
   ServiceConfigurationPanel,
@@ -142,12 +134,15 @@ import {
   serviceTabs,
 } from "./ServiceFeatures.js";
 import type { ServiceTab } from "./ServiceFeatures.js";
+import { ServiceOverviewPanel } from "./ServiceOverviewPanel.js";
 import "./styles.css";
-import "./Settings.css";
 import "./ServiceOperations.css";
 import "./workspace-polish.css";
 import "./servus-theme.css";
+import "./Settings.css";
 import "./phase2-ux.css";
+import "./ui/ui.css";
+import "./DeploymentsWorkspace.css";
 
 const createQueryClient = () => new QueryClient({
   defaultOptions: {
@@ -200,15 +195,34 @@ function ServusMark({ size = 22 }: { size?: number }) {
   );
 }
 
+function BrandLogo({ size = 22 }: { size?: number }) {
+  const { branding } = useI18n();
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const logoUrl = branding.logoUrl;
+
+  if (logoUrl && failedUrl !== logoUrl) {
+    return (
+      <img
+        src={logoUrl}
+        alt=""
+        width={size}
+        height={size}
+        style={{ width: size, height: size, objectFit: "contain", borderRadius: 4, display: "block" }}
+        onError={() => setFailedUrl(logoUrl)}
+      />
+    );
+  }
+  return <ServusMark size={size} />;
+}
+
 function Brand({ compact = false }: { compact?: boolean }) {
+  const { branding } = useI18n();
   return (
     <div className={`brand ${compact ? "brand-compact" : ""}`}>
       <span className="brand-symbol" aria-hidden="true">
-        <ServusMark size={22} />
+        <BrandLogo size={22} />
       </span>
-      <span>
-        Servus
-      </span>
+      <span>{branding.brandName || "Servus"}</span>
     </div>
   );
 }
@@ -643,7 +657,7 @@ function serviceTabIcon(id: ServiceTab) {
 
 function Shell() {
   const { user } = useAuth();
-  const { t } = useI18n();
+  const { t, branding } = useI18n();
   const client = useQueryClient();
   const sessionClient = useContext(SessionClientContext)!;
   const path = useRouterState({ select: (state) => state.location.pathname });
@@ -727,8 +741,8 @@ function Shell() {
   const {
     orderedItems: sidebarProjects,
     announcement: projectOrderAnnouncement,
+    getListProps: getProjectListProps,
     getItemProps: getProjectDragItemProps,
-    getHandleProps: getProjectDragHandleProps,
   } = useReorderableList({
     items: sortedSidebarProjects,
     enabled: user.role === "admin" && !overviewSidebarFilter.trim(),
@@ -802,10 +816,10 @@ function Shell() {
         setNavigationOpen(false);
       }}>
         <div className="sv-brand-header">
-          <Link to="/" className="brand-link" aria-label="Servus overview" data-tooltip={compactRail ? "Servus · v0.1.0" : undefined}>
+          <Link to="/" className="brand-link" aria-label="Servus overview" data-tooltip={compactRail ? `${branding.brandName || "Servus"} · v0.1.0` : undefined}>
             {compactRail ? (
               <span className="brand-symbol" aria-hidden="true">
-                <ServusMark size={24} />
+                <BrandLogo size={24} />
               </span>
             ) : (
               <Brand />
@@ -926,7 +940,7 @@ function Shell() {
               <SidebarThemeToggle />
               <div className="sv-sidebar-lang-row">
                 <span>Language</span>
-                <LocaleSwitcher />
+                <LocaleSwitcher size="sm" align="end" />
               </div>
               <div className="sv-sidebar-host-row" title={window.location.host}>
                 <Server size={13} aria-hidden="true" />
@@ -1001,7 +1015,11 @@ function Shell() {
               {projectOrderAnnouncement}
             </div>
 
-            <nav className="sv-context-project-list sv-drag-list" aria-label="Quick project navigation">
+            <nav
+              className="sv-context-project-list sv-drag-list"
+              aria-label="Quick project navigation"
+              {...getProjectListProps()}
+            >
               {sidebarProjects
                 .filter((project) => {
                   const q = overviewSidebarFilter.trim().toLowerCase();
@@ -1011,19 +1029,13 @@ function Shell() {
                   <div
                     key={project.id}
                     className="sv-drag-item"
-                    style={{ display: "flex", alignItems: "center", gap: 2 }}
-                    {...getProjectDragItemProps(project.id)}
+                    {...getProjectDragItemProps(project, idx)}
                   >
-                    {user.role === "admin" && !overviewSidebarFilter.trim() && sidebarProjects.length > 1 ? (
-                      <button {...getProjectDragHandleProps(project, idx)}>
-                        <GripVertical size={13} aria-hidden="true" />
-                      </button>
-                    ) : null}
                     <Link
                       to="/projects/$projectId"
                       params={{ projectId: project.id }}
+                      draggable={false}
                       className="sv-context-service-item"
-                      style={{ flex: 1, minWidth: 0 }}
                     >
                       <Folder size={14} aria-hidden="true" />
                       <span className="truncate">{project.name}</span>
@@ -1118,15 +1130,18 @@ function Modal({
   );
 }
 
+const PROJECT_NAME_PRESETS = ["production", "staging", "internal", "sandbox"] as const;
+
 function CreateProject({ onClose }: { onClose: () => void }) {
   const client = useQueryClient();
   const navigate = useNavigate();
   const [name, setName] = useState("");
+  const trimmedName = name.trim();
   const mutation = useMutation({
     mutationFn: () =>
       api<Project>("/projects", {
         method: "POST",
-        body: { name },
+        body: { name: trimmedName },
       }),
     onSuccess: (project) => {
       notifyProjectCreated();
@@ -1139,53 +1154,102 @@ function CreateProject({ onClose }: { onClose: () => void }) {
     },
   });
   return (
-    <Modal
+    <SideDrawer
+      size="sm"
+      icon={<FolderPlus size={17} />}
       title="Create a project"
       description="Give related applications a place to work together."
+      dismissible={!mutation.isPending}
       onClose={onClose}
     >
       <form
+        className="sv-side-drawer-form"
         onSubmit={(event) => {
           event.preventDefault();
           mutation.mutate();
         }}
       >
-        <label>
-          Project name
-          <input
-            autoFocus
-            name="name"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            placeholder="e.g. production"
-            pattern="[a-z0-9][a-z0-9-]*"
-            required
-            maxLength={63}
-          />
-          <small>Use lowercase letters, numbers, and hyphens.</small>
-        </label>
-        <ErrorNotice error={mutation.error} />
-        <div className="modal-footer">
-          <button className="button" type="button" onClick={onClose}>
-            Cancel
-          </button>
-          <button
-            className="button button-primary"
-            type="submit"
-            disabled={mutation.isPending}
-          >
-            {mutation.isPending ? (
-              <Spinner label="Creating" />
-            ) : (
-              <>
-                <Plus size={16} />
-                Create project
-              </>
-            )}
-          </button>
+        <div className="sv-side-drawer-body">
+          <div className="sv-side-drawer-block">
+            <div className="sv-side-drawer-block-head">
+              <span className="sv-side-drawer-block-label">Project identity</span>
+              <span
+                className={`sv-side-drawer-block-pill${trimmedName ? " is-accent" : ""}`}
+                title="Project identifier"
+              >
+                {trimmedName || "project-slug"}
+              </span>
+            </div>
+            <label>
+              Project name
+              <input
+                autoFocus
+                name="name"
+                className="mono"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="e.g. production"
+                pattern="[a-z0-9][a-z0-9-]*"
+                required
+                maxLength={63}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+              <small>Use lowercase letters, numbers, and hyphens.</small>
+            </label>
+            <div className="sv-side-drawer-chips" role="group" aria-label="Suggested project names">
+              <span className="sv-side-drawer-chips-label">Quick pick:</span>
+              {PROJECT_NAME_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className="sv-side-drawer-chip"
+                  aria-pressed={trimmedName === preset}
+                  onClick={() => setName(preset)}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="sv-side-drawer-note">
+            <Network size={16} aria-hidden="true" />
+            <span>
+              Each project receives an isolated Docker network where its applications and private
+              databases reach each other by service name.
+            </span>
+          </div>
+          <ErrorNotice error={mutation.error} />
+        </div>
+        <div className="sv-side-drawer-footer">
+          <div className="sv-side-drawer-footer-actions">
+            <button
+              className="button"
+              type="button"
+              disabled={mutation.isPending}
+              onClick={onClose}
+            >
+              Cancel
+            </button>
+            <button
+              className="button button-primary"
+              type="submit"
+              disabled={mutation.isPending}
+            >
+              {mutation.isPending ? (
+                <Spinner label="Creating" />
+              ) : (
+                <>
+                  <Plus size={16} />
+                  Create project
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </form>
-    </Modal>
+    </SideDrawer>
   );
 }
 
@@ -1269,8 +1333,8 @@ function ProjectContextSidebar({
   const {
     orderedItems: orderedServices,
     announcement: serviceOrderAnnouncement,
+    getListProps: getServiceListProps,
     getItemProps: getServiceDragItemProps,
-    getHandleProps: getServiceDragHandleProps,
   } = useReorderableList({
     items: safeServices,
     enabled: canWrite && Boolean(projectId) && !normalizedFilter,
@@ -1332,26 +1396,20 @@ function ProjectContextSidebar({
         {serviceOrderAnnouncement}
       </div>
 
-      <div className="sv-context-service-list sv-drag-list">
+      <div className="sv-context-service-list sv-drag-list" {...getServiceListProps()}>
         {filteredServices.length ? (
           filteredServices.map((svc, idx) => (
             <div
               key={svc.id}
               className="sv-drag-item"
-              style={{ display: "flex", alignItems: "center", gap: 2 }}
-              {...getServiceDragItemProps(svc.id)}
+              {...getServiceDragItemProps(svc, idx)}
             >
-              {canWrite && projectId && !normalizedFilter && filteredServices.length > 1 ? (
-                <button {...getServiceDragHandleProps(svc, idx)}>
-                  <GripVertical size={13} aria-hidden="true" />
-                </button>
-              ) : null}
               <Link
                 to="/services/$serviceId"
                 params={{ serviceId: svc.id }}
                 viewTransition={false}
+                draggable={false}
                 className={`sv-context-service-item ${activeServiceId === svc.id ? "is-active" : ""}`}
-                style={{ flex: 1, minWidth: 0 }}
               >
                 <span className={`sv-dot status-dot-${svc.state}`} aria-hidden="true" />
                 <span className="truncate">{svc.name}</span>
@@ -1718,30 +1776,6 @@ function ProjectPage() {
                   ) : viewMode === "grid" ? (
                     <div className="dashboard-services-grid sv-project-cards-grid">
                       {filteredServices.map((service) => {
-                        const kind = service.kind ?? "app";
-                        const tone = kind === "postgres" ? "postgres" : kind === "redis" ? "redis" : kind !== "app" ? "db" : "app";
-                        const kindLabel =
-                          kind === "app"
-                            ? "Application"
-                            : kind === "postgres"
-                              ? "PostgreSQL"
-                              : kind === "mariadb"
-                                ? "MariaDB"
-                                : kind === "mysql"
-                                  ? "MySQL"
-                                  : kind === "mongodb"
-                                    ? "MongoDB"
-                                    : "Redis";
-                        const primaryDomain =
-                          service.domains?.find((d) => d.primary)?.hostname ??
-                          service.domains?.[0]?.hostname ??
-                          (service.hostname && !service.hostname.endsWith(".internal") ? service.hostname : null);
-                        const subtitleKind =
-                          kind !== "app" ? "database" : primaryDomain ? "domain" : "image";
-                        const subtitle =
-                          kind !== "app"
-                            ? `${service.image} · :${service.port}`
-                            : primaryDomain ?? service.image;
                         const pendingDeploy =
                           service.deployedRevision !== null && service.revision !== service.deployedRevision;
                         const showErrorLine = service.state === "failed" && Boolean(service.lastError);
@@ -1779,18 +1813,7 @@ function ProjectPage() {
                                       <CircleAlert size={11} aria-hidden="true" />
                                       <span>{service.lastError}</span>
                                     </span>
-                                  ) : (
-                                    <span className="dashboard-service-endpoint" title={subtitle}>
-                                      {subtitleKind === "domain" ? (
-                                        <Globe2 size={11} aria-hidden="true" />
-                                      ) : subtitleKind === "database" ? (
-                                        <Database size={11} aria-hidden="true" />
-                                      ) : (
-                                        <Box size={11} aria-hidden="true" />
-                                      )}
-                                      <span>{subtitle}</span>
-                                    </span>
-                                  )}
+                                  ) : null}
                                 </span>
                               </span>
                             </Link>
@@ -1958,7 +1981,12 @@ function ProjectPage() {
                 </button>
               </div>
               {catalogSubTab === "templates" ? (
-                <TemplateProjects projectId={projectId} canWrite={project?.canWrite === true} />
+                <TemplateProjects
+                  projectId={projectId}
+                  projectName={project?.name}
+                  canWrite={project?.canWrite === true}
+                  isAdmin={user.role === "admin"}
+                />
               ) : catalogSubTab === "modules" ? (
                 <DedicatedModulesSection projectId={projectId} canWrite={project?.canWrite === true} />
               ) : (
@@ -2057,16 +2085,26 @@ function ActionsTable({
         >
           <div className="action-name">
             <span
-              className={`action-glyph ${pendingAction(action) ? "in-progress" : ""}`}
+              className={`action-glyph ${
+                pendingAction(action)
+                  ? "in-progress"
+                  : action.status === "succeeded"
+                    ? "is-succeeded"
+                    : action.status === "failed"
+                      ? "is-failed"
+                      : "is-cancelled"
+              }`}
             >
               {pendingAction(action) ? (
-                <LoaderCircle size={17} className="spin" />
+                <LoaderCircle size={14} className="spin" />
               ) : action.status === "succeeded" ? (
-                <Check size={17} />
+                <Check size={14} />
               ) : action.status === "failed" ? (
-                <CircleAlert size={17} />
+                <CircleAlert size={14} />
+              ) : action.status === "cancelled" ? (
+                <Ban size={14} />
               ) : (
-                <Terminal size={17} />
+                <Terminal size={14} />
               )}
             </span>
             <span>
@@ -2096,8 +2134,8 @@ function ActionsTable({
 
 const compactServiceLayout = "(max-width: 980px)";
 const serviceTabGroups: { title: string; sections: ServiceTab[] }[] = [
-  { title: "Observe", sections: ["overview", "deployments", "security", "logs", "console"] },
-  { title: "Configure", sections: ["source", "environment", "domains", "scripts", "resources"] },
+  { title: "Observe", sections: ["overview", "logs", "security", "deployments", "console"] },
+  { title: "Configure", sections: ["source", "domains", "environment", "scripts", "resources"] },
   { title: "Data", sections: ["storage", "backups"] },
 ];
 
@@ -2336,6 +2374,11 @@ function ServicePage() {
         : service.source?.type === "upload"
           ? `Uploaded archive · ${service.source.filename ?? service.source.uploadId}`
           : service.image;
+  const canForceRebuild =
+    !database &&
+    (service.source?.type === "git" ||
+      service.source?.type === "dockerfile" ||
+      service.source?.type === "upload");
   const secondaryActions = canWrite ? (
     <>
       {service.deployedRevision !== null && <>
@@ -2355,7 +2398,21 @@ function ServicePage() {
           {service.state === "stopped" ? "Start" : "Stop"}
         </button>
       </>}
-      {service.source?.type === "git" ? <button className="button" type="button" disabled={busy} onClick={() => setConfirmOp("force-rebuild")}>Force rebuild</button> : null}
+      {!database ? (
+        <button
+          className="button"
+          type="button"
+          disabled={busy || !canForceRebuild}
+          title={
+            canForceRebuild
+              ? "Rebuild image from scratch without Docker layer cache"
+              : "Force rebuild is available for Git, Dockerfile, and archive builds"
+          }
+          onClick={() => setConfirmOp("force-rebuild")}
+        >
+          <Hammer size={14} aria-hidden="true" /> Force rebuild
+        </button>
+      ) : null}
       <DestroyService
         service={service}
         busy={busy}
@@ -2512,6 +2569,15 @@ function ServicePage() {
                     Open app
                   </a>
                 ) : null}
+                <Link
+                  to="/services/$serviceId"
+                  params={{ serviceId: service.id }}
+                  search={{ tab: "logs" }}
+                  className={`button ${tab === "logs" ? "is-active" : ""}`}
+                >
+                  <FileText size={14} aria-hidden="true" />
+                  Logs
+                </Link>
                 {canWrite ? (
                   <details
                     ref={secondaryDisclosure}
@@ -2532,14 +2598,33 @@ function ServicePage() {
                 ) : null}
               </div>
               <div className="sv-action-toolbar-metrics" aria-label="Live service resource summary">
-                <span>CPU <strong>{liveMetrics ? `${liveMetrics.cpuPercent.toFixed(1)}%` : "0.0%"}</strong></span>
-                <span>Memory <strong>{liveMetrics ? formatCompactBytes(liveMetrics.memoryBytes) : "0 B"}</strong></span>
+                <span>
+                  CPU{" "}
+                  <strong>
+                    {service.state === "running" && liveMetrics
+                      ? `${liveMetrics.cpuPercent.toFixed(1)}%`
+                      : "—"}
+                  </strong>
+                </span>
+                <span>
+                  Memory{" "}
+                  <strong>
+                    {service.state === "running" && liveMetrics
+                      ? formatCompactBytes(liveMetrics.memoryBytes)
+                      : "—"}
+                  </strong>
+                  {service.state === "running" && liveMetrics && liveMetrics.memoryLimitBytes > 0 ? (
+                    <span className="sv-metric-limit">
+                      / {formatCompactBytes(liveMetrics.memoryLimitBytes)}
+                    </span>
+                  ) : null}
+                </span>
                 <span>
                   Network I/O{" "}
                   <strong>
-                    {liveMetrics
+                    {service.state === "running" && liveMetrics
                       ? `${formatCompactBytes(liveMetrics.networkRxBytes)} / ${formatCompactBytes(liveMetrics.networkTxBytes)}`
-                      : "0 B / 0 B"}
+                      : "—"}
                   </strong>
                 </span>
               </div>
@@ -2586,35 +2671,40 @@ function ServicePage() {
           ) : null}
 
           {tab === "deployments" ? (
-            <div className="operations-grid deployment-workspace">
-              <div className="deployment-history">
-                <div className="section-heading deployment-history-heading">
-                  <h2>Deployments and operations</h2>
-                  <label>
-                    <span className="sr-only">Filter deployment history by status</span>
-                    <select value={deploymentStatus} onChange={event => setDeploymentStatus(event.target.value)}>
-                      <option value="">All statuses</option>
-                      <option value="failed">Failed</option>
-                      <option value="succeeded">Succeeded</option>
-                      <option value="queued">Queued</option>
-                      <option value="running">Running</option>
-                      <option value="cancelled">Cancelled</option>
-                    </select>
-                  </label>
+            <div className="sv-deploy-shell">
+              <div className="operations-grid deployment-workspace">
+                <div className="deployment-history">
+                  <div className="section-heading deployment-history-heading">
+                    <div className="sv-dep-history-title">
+                      <h2>Deployments</h2>
+                      <span className="sv-dep-count">{filteredActions.length}</span>
+                    </div>
+                    <label>
+                      <span className="sr-only">Filter deployment history by status</span>
+                      <select value={deploymentStatus} onChange={event => setDeploymentStatus(event.target.value)}>
+                        <option value="">All statuses</option>
+                        <option value="failed">Failed</option>
+                        <option value="succeeded">Succeeded</option>
+                        <option value="queued">Queued</option>
+                        <option value="running">Running</option>
+                        <option value="cancelled">Cancelled</option>
+                      </select>
+                    </label>
+                  </div>
+                  <ErrorNotice error={actionsQuery.error} />
+                  {!actionsQuery.isError ? <ActionsTable
+                    actions={filteredActions}
+                    loading={actionsQuery.isPending}
+                    onSelect={(action) => selectAction(action.id)}
+                    selectedId={actionId}
+                    emptyMessage={deploymentStatus ? "No operations match this status." : undefined}
+                  /> : null}
                 </div>
-                <ErrorNotice error={actionsQuery.error} />
-                {!actionsQuery.isError ? <ActionsTable
-                  actions={filteredActions}
-                  loading={actionsQuery.isPending}
-                  onSelect={(action) => selectAction(action.id)}
-                  selectedId={actionId}
-                  emptyMessage={deploymentStatus ? "No operations match this status." : undefined}
-                /> : null}
+                <ActionLog key={`${service.id}:${actionId ?? ""}`} actionId={actionId} service={service} busy={busy} onRedeployed={canWrite ? action => {selectAction(action.id);void client.invalidateQueries({queryKey:["service-actions",serviceId]});void client.invalidateQueries({queryKey:["service",serviceId]});} : undefined} />
+                {canWrite && service.source?.type === "git" ? <div className="deployment-webhook">
+                  <DeployWebhookSettings service={service} canWrite={canWrite}/>
+                </div> : null}
               </div>
-              <ActionLog key={`${service.id}:${actionId ?? ""}`} actionId={actionId} service={service} busy={busy} onRedeployed={canWrite ? action => {selectAction(action.id);void client.invalidateQueries({queryKey:["service-actions",serviceId]});void client.invalidateQueries({queryKey:["service",serviceId]});} : undefined} />
-              {canWrite && service.source?.type === "git" ? <div className="deployment-webhook">
-                <DeployWebhookSettings service={service} canWrite={canWrite}/>
-              </div> : null}
             </div>
           ) : tab !== "overview" ? (
             <ServiceConfigurationPanel
@@ -2625,100 +2715,24 @@ function ServicePage() {
               canWrite={canWrite}
             />
           ) : (
-            <>
+            <div className="sv-service-overview">
+              <ServiceOverviewPanel
+                service={service}
+                runtime={runtime.data}
+                liveMetrics={liveMetrics}
+                actions={actions}
+                security={serviceSecurityQuery.data}
+                deployedDomains={
+                  changesQuery.data?.status === "available"
+                    ? changesQuery.data.deployedDomains
+                    : undefined
+                }
+                changed={changed}
+                admin={user.role === "admin"}
+                canWrite={canWrite}
+              />
               <ServiceMetricsPanel service={service} />
-              <div className="service-overview-grid">
-                {database ? (
-                  <>
-                    <DatabaseConnection service={service} admin={user.role === "admin"} canWrite={canWrite} />
-                    <DatabaseAdminTools service={service} canWrite={canWrite} />
-                  </>
-                ) : (
-                  <section className="surface details-card">
-                    <div className="card-heading">
-                      <Globe2 size={18} />
-                      <h2>Networking</h2>
-                    </div>
-                    <div className="detail-row">
-                      <span>Primary hostname</span>
-                      {appUrl && primaryDomain ? (
-                        <a
-                          className="mono"
-                          href={appUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          {primaryDomain.hostname}
-                          <ArrowUpRight size={13} />
-                        </a>
-                      ) : (
-                        <strong>Private service</strong>
-                      )}
-                    </div>
-                    <div className="detail-row">
-                      <span>Configured domains</span>
-                      <strong>{domains.length}</strong>
-                    </div>
-                    <div className="detail-row">
-                      <span>Container port</span>
-                      <strong className="mono">{service.port}</strong>
-                    </div>
-                    <div className="detail-row">
-                      <span>Ingress</span>
-                      <strong>
-                        HTTP{" "}
-                        <span className="muted mono">
-                          :{runtime.data?.ingressPort ?? 18080}
-                        </span>
-                      </strong>
-                    </div>
-                  </section>
-                )}
-                <section className="surface details-card">
-                  <div className="card-heading">
-                    <Layers3 size={18} />
-                    <h2>Deployment</h2>
-                  </div>
-                  <div className="detail-row">
-                    <span>Type</span>
-                    <strong>{service.kind ?? "app"}</strong>
-                  </div>
-                  <div className="detail-row">
-                    <span>Replicas</span>
-                    <strong>{service.replicas}</strong>
-                  </div>
-                  <div className="detail-row">
-                    <span>Saved revision</span>
-                    <strong className="mono">{service.revision}</strong>
-                  </div>
-                  <div className="detail-row">
-                    <span>Deployed revision</span>
-                    <strong className="mono">
-                      {service.deployedRevision ?? "Not deployed"}
-                    </strong>
-                  </div>
-                  {service.sourceCommit ? (
-                    <div className="detail-row">
-                      <span>Built commit</span>
-                      <strong className="mono" title={service.sourceCommit}>
-                        {service.sourceCommit.slice(0, 12)}
-                      </strong>
-                    </div>
-                  ) : null}
-                  {service.imageDigest ? (
-                    <div className="detail-row">
-                      <span>Image digest</span>
-                      <strong
-                        className="mono digest-value"
-                        title={service.imageDigest}
-                      >
-                        {service.imageDigest}
-                      </strong>
-                    </div>
-                  ) : null}
-                </section>
-              </div>
-            </>
+            </div>
           )}
         </div>
       </div>
@@ -2735,6 +2749,39 @@ function ServicePage() {
   );
 }
 
+function highlightOpMessage(text: string, query: string): React.ReactNode {
+  const needle = query.trim();
+  if (!needle) return text;
+  const lowerText = text.toLowerCase();
+  const lowerNeedle = needle.toLowerCase();
+  const parts: React.ReactNode[] = [];
+  let start = 0;
+  let idx = lowerText.indexOf(lowerNeedle, start);
+  let key = 0;
+  while (idx !== -1) {
+    if (idx > start) parts.push(text.slice(start, idx));
+    parts.push(
+      <mark key={key++} className="sv-op-mark">
+        {text.slice(idx, idx + needle.length)}
+      </mark>,
+    );
+    start = idx + needle.length;
+    idx = lowerText.indexOf(lowerNeedle, start);
+  }
+  if (start < text.length) parts.push(text.slice(start));
+  return parts;
+}
+
+const formatOpTimestamp = (iso: string) =>
+  new Intl.DateTimeFormat("en", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(new Date(iso));
+
 function ActionLog({ actionId, service, busy = false, onRedeployed }: {
   actionId?: string;
   service?: Service;
@@ -2747,6 +2794,10 @@ function ActionLog({ actionId, service, busy = false, onRedeployed }: {
   const [followOutput, setFollowOutput] = useState(true);
   const operationOutputRef = useRef<HTMLDivElement>(null);
   const buildOutputRef = useRef<HTMLPreElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
   const detail = useQuery({
     queryKey: ["action", actionId],
     queryFn: () => api<ActionDetail>(`/actions/${actionId}`),
@@ -2782,7 +2833,10 @@ function ActionLog({ actionId, service, busy = false, onRedeployed }: {
   const startTime = started ? Date.parse(started) : NaN;
   const endTime = detail.data?.action.finishedAt ? Date.parse(detail.data.action.finishedAt) : Date.now();
   const duration = Number.isFinite(startTime) && Number.isFinite(endTime) && endTime >= startTime ? Math.floor((endTime-startTime)/1000) : undefined;
-  const buildLines = buildLog.data?.text.split('\n').filter(line => line.toLowerCase().includes(logSearch.toLowerCase())).join('\n') ?? '';
+  const searchNeedle = logSearch.toLowerCase();
+  const filteredEvents = detail.data?.events.filter(event => event.message.toLowerCase().includes(searchNeedle)) ?? [];
+  const rawBuildLines = buildLog.data?.text ? buildLog.data.text.split('\n') : [];
+  const buildLines = rawBuildLines.filter(line => line.toLowerCase().includes(searchNeedle)).join('\n');
   const failure = detail.data ? deploymentFailure(detail.data.action, buildLog.data) : undefined;
   useEffect(()=>{
     if(!followOutput)return;
@@ -2791,72 +2845,195 @@ function ActionLog({ actionId, service, busy = false, onRedeployed }: {
   const pauseIfScrolledUp = (node:HTMLElement) => {if(node.scrollHeight-node.scrollTop-node.clientHeight>32)setFollowOutput(false);};
   const canRedeploy = !!onRedeployed && !!project.data?.canWrite && detail.data?.action.type === "deploy" && detail.data.action.status === "succeeded" && !!deployedImage && /^(?:sha256:[a-f0-9]{64}|[a-zA-Z0-9][a-zA-Z0-9._/:@-]*@sha256:[a-f0-9]{64})$/.test(deployedImage);
   if (wrongService) {
-    return <section className="log-card"><ErrorNotice error={new Error("This operation belongs to another service.")} /></section>;
+    return <section className="log-card sv-op-card"><ErrorNotice error={new Error("This operation belongs to another service.")} /></section>;
   }
   return (
-    <section className="log-card">
+    <section className="log-card sv-op-card">
       <div className="log-heading">
-        <span>
-          <Terminal size={16} />
-          {detail.data
-            ? `${detail.data.action.type[0]?.toUpperCase()}${detail.data.action.type.slice(1)} output`
-            : "Operation output"}
-        </span>
-        <span>
+        <div className="sv-op-head-left">
+          <span className="sv-op-head-icon" aria-hidden="true">
+            <Terminal size={14} />
+          </span>
+          <span className="sv-op-head-title">
+            {detail.data
+              ? `${detail.data.action.type[0]?.toUpperCase()}${detail.data.action.type.slice(1)} output`
+              : "Operation output"}
+          </span>
           {detail.data ? (
             <Badge status={detail.data.action.status} />
           ) : (
             <span className="log-id">Waiting for an operation</span>
           )}
-        </span>
-      </div>
-      {failure || (service && detail.data?.action.type === "deploy") ? (
-        <div className="deploy-diagnosis">
-          {failure ? (
-            <>
-              <div className="deploy-failure">
-                <h3>{failure.title}</h3>
-                <p>{failure.cause}</p>
-                {failure.nextStep ? <p>{failure.nextStep}</p> : null}
-              </div>
-              {failure.stage ? (
-                <ol className="deploy-phases" aria-label="Deployment stages">
-                  <li>Queued</li>
-                  <li className="failed">{failure.stage === "source" ? "Source preparation failed" : "Build failed"}</li>
-                  <li>Apply {failure.laterStagesUnreached ? "skipped" : "unconfirmed"}</li>
-                  <li>Health check {failure.laterStagesUnreached ? "skipped" : "unconfirmed"}</li>
-                </ol>
-              ) : null}
-            </>
+          {actionId ? (
+            <span className="sv-op-run-id" title={actionId}>
+              {shortId(actionId)}
+            </span>
           ) : null}
-          {service ? (
-            <div className="deploy-revision">
-              <div>
-                <strong>Last deployed revision {service.deployedRevision ?? "—"}</strong>
-                <small>{service.deployedRevision === null ? "No revision deployed yet" : "Live service health is unverified in this view"}</small>
-              </div>
-              <Link className="button button-small" to="/services/$serviceId" params={{ serviceId: service.id }} search={{ tab: "logs" }} viewTransition={false}>
-                Open service logs <ChevronRight size={14} aria-hidden="true" />
-              </Link>
+        </div>
+        <div className="sv-op-head-right">
+          {canRedeploy ? (
+            <button
+              type="button"
+              className="sv-op-head-btn"
+              disabled={busy || redeploy.isPending}
+              onClick={() => {
+                redeploy.reset();
+                setConfirmRedeploy(true);
+              }}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              Redeploy this version
+            </button>
+          ) : null}
+          {service && detail.data?.action.type === "deploy" ? (
+            <Link
+              className="sv-op-head-btn"
+              to="/services/$serviceId"
+              params={{ serviceId: service.id }}
+              search={{ tab: "logs" }}
+              viewTransition={false}
+            >
+              Open service logs <ExternalLink size={12} aria-hidden="true" />
+            </Link>
+          ) : null}
+        </div>
+      </div>
+
+      {failure ? (
+        <div className="deploy-diagnosis">
+          <div className="deploy-failure">
+            <h3>{failure.title}</h3>
+            <p>{failure.cause}</p>
+            {failure.nextStep ? <p>{failure.nextStep}</p> : null}
+          </div>
+          {failure.stage ? (
+            <ol className="deploy-phases" aria-label="Deployment stages">
+              <li>Queued</li>
+              <li className="failed">{failure.stage === "source" ? "Source preparation failed" : "Build failed"}</li>
+              <li>Apply {failure.laterStagesUnreached ? "skipped" : "unconfirmed"}</li>
+              <li>Health check {failure.laterStagesUnreached ? "skipped" : "unconfirmed"}</li>
+            </ol>
+          ) : null}
+        </div>
+      ) : null}
+
+      {detail.data ? (
+        <div className="sv-op-summary-strip">
+          <div className="operation-meta">
+            <span className="sv-op-stat">
+              Progress: <strong className="sv-op-stat-val">{deploymentProgress(detail.data.action, buildLog.data)}</strong>
+            </span>
+            {duration !== undefined ? (
+              <span className="sv-op-stat">
+                Duration: <strong className="sv-op-stat-val">{Math.floor(duration / 60)}m {duration % 60}s</strong>
+              </span>
+            ) : null}
+            <span className="sv-op-stat" title={new Date(detail.data.action.createdAt).toLocaleString()}>
+              Queued: <strong className="sv-op-stat-val">{formatOpTimestamp(detail.data.action.createdAt)}</strong>
+            </span>
+            {started ? (
+              <span className="sv-op-stat" title={new Date(started).toLocaleString()}>
+                Started: <strong className="sv-op-stat-val">{formatOpTimestamp(started)}</strong>
+              </span>
+            ) : null}
+            {detail.data.action.finishedAt ? (
+              <span className="sv-op-stat" title={new Date(detail.data.action.finishedAt).toLocaleString()}>
+                Finished: <strong className="sv-op-stat-val">{formatOpTimestamp(detail.data.action.finishedAt)}</strong>
+              </span>
+            ) : null}
+            {sourceCommit ? (
+              <span className="sv-op-stat">
+                Commit: <code title={sourceCommit}>{sourceCommit.slice(0, 12)}</code>
+              </span>
+            ) : null}
+            {deployedImage ? (
+              <span className="sv-op-stat">
+                Image: <code title={deployedImage}>{deployedImage}</code>
+              </span>
+            ) : null}
+          </div>
+          {service && detail.data.action.type === "deploy" ? (
+            <div className="deploy-revision" title={service.deployedRevision === null ? "No revision deployed yet" : "Live service health is checked in Service Overview / Logs"}>
+              <strong>Last deployed revision {service.deployedRevision ?? "—"}</strong>
             </div>
           ) : null}
         </div>
       ) : null}
-      {detail.data ? <div className="operation-tools">
-        <div className="operation-meta"><span>Progress: {deploymentProgress(detail.data.action,buildLog.data)}</span><span>Queued: {new Date(detail.data.action.createdAt).toLocaleString()}</span>{started ? <span>Started: {new Date(started).toLocaleString()}</span> : null}{duration!==undefined ? <span>Duration: {Math.floor(duration/60)}m {duration%60}s</span> : null}{detail.data.action.finishedAt ? <span>Finished: {new Date(detail.data.action.finishedAt).toLocaleString()}</span> : null}{sourceCommit ? <span>Commit: <code>{sourceCommit}</code></span> : null}{deployedImage ? <span>Image: <code>{deployedImage}</code></span> : null}</div>
-        <label>Search output <input type="search" value={logSearch} onChange={event => setLogSearch(event.target.value)} /></label>
-        <button type="button" className="button button-small" aria-pressed={followOutput} onClick={()=>setFollowOutput(value=>!value)}>{followOutput ? 'Pause auto-scroll' : 'Resume auto-scroll'}</button>
-        <button type="button" className="button button-small" onClick={() => {
-          const events = detail.data!.events.map(event => `${event.createdAt} ${event.level.toUpperCase()} ${event.message}`).join("\n");
-          const text = buildLog.data?.available && buildLog.data.text ? `${events}\n\nBuild output${buildLog.data.truncated?' (recent output)':''}:\n${buildLog.data.text}` : events;
-          if(!navigator.clipboard){setCopyState("Unable to copy output");return;}
-          void navigator.clipboard.writeText(text).then(() => setCopyState("Copied"), () => setCopyState("Unable to copy output"));
-        }}>Copy all output</button><span role="status">{copyState}</span>
-      </div> : null}
+
+      {detail.data ? (
+        <div className="operation-tools">
+          <label className="sv-op-search">
+            <span className="sr-only">Search output</span>
+            <Search size={13} className="sv-op-search-icon" aria-hidden="true" />
+            <input
+              type="search"
+              placeholder="Filter operation & build output..."
+              value={logSearch}
+              onChange={(event) => setLogSearch(event.target.value)}
+            />
+            {logSearch ? (
+              <button
+                type="button"
+                className="sv-op-search-clear"
+                aria-label="Clear search"
+                onClick={() => setLogSearch("")}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            ) : null}
+          </label>
+          {logSearch.trim() ? (
+            <span className="sv-op-match-pill">
+              {filteredEvents.length} / {detail.data.events.length} events
+            </span>
+          ) : null}
+          <div className="sv-op-tool-actions">
+            <button
+              type="button"
+              className="sv-op-tool-btn"
+              aria-pressed={followOutput}
+              onClick={() => setFollowOutput((value) => !value)}
+            >
+              {followOutput ? <Pause size={12} aria-hidden="true" /> : <ArrowDownToLine size={12} aria-hidden="true" />}
+              {followOutput ? "Pause auto-scroll" : "Resume auto-scroll"}
+            </button>
+            <button
+              type="button"
+              className="sv-op-tool-btn"
+              onClick={() => {
+                const events = detail.data!.events
+                  .map((event) => `${event.createdAt} ${event.level.toUpperCase()} ${event.message}`)
+                  .join("\n");
+                const text =
+                  buildLog.data?.available && buildLog.data.text
+                    ? `${events}\n\nBuild output${buildLog.data.truncated ? " (recent output)" : ""}:\n${buildLog.data.text}`
+                    : events;
+                if (!navigator.clipboard) {
+                  setCopyState("Unable to copy output");
+                  return;
+                }
+                void navigator.clipboard.writeText(text).then(
+                  () => {
+                    setCopyState("Copied");
+                    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+                    copyTimerRef.current = window.setTimeout(() => setCopyState(""), 2500);
+                  },
+                  () => setCopyState("Unable to copy output"),
+                );
+              }}
+            >
+              {copyState === "Copied" ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+              Copy all output
+            </button>
+            <span className="sv-op-copy-status" role="status">{copyState}</span>
+          </div>
+        </div>
+      ) : null}
+
       <div
         className="log-body"
         ref={operationOutputRef}
-        onScroll={event=>pauseIfScrolledUp(event.currentTarget)}
+        onScroll={(event) => pauseIfScrolledUp(event.currentTarget)}
         role="log"
         aria-label="Operation output"
         aria-live="polite"
@@ -2874,17 +3051,19 @@ function ActionLog({ actionId, service, busy = false, onRedeployed }: {
                 Connection interrupted while refreshing live status. Retrying automatically...
               </div>
             ) : null}
-            {detail.data?.events.filter(event => event.message.toLowerCase().includes(logSearch.toLowerCase())).map((event) => (
+            {filteredEvents.map((event) => (
               <div key={event.id} className={`log-line log-${event.level}`}>
                 <time>
                   {new Date(event.createdAt).toLocaleTimeString("en", {
                     hour12: false,
                   })}
                 </time>
-                <span>{event.message}</span>
+                <span>{highlightOpMessage(event.message, logSearch)}</span>
               </div>
             ))}
-            {detail.data && detail.data.events.length > 0 && logSearch && !detail.data.events.some(event => event.message.toLowerCase().includes(logSearch.toLowerCase())) ? <p className="log-placeholder">No output matches your search.</p> : null}
+            {detail.data && detail.data.events.length > 0 && logSearch && !filteredEvents.length ? (
+              <p className="log-placeholder">No output matches your search.</p>
+            ) : null}
             {detail.data && !detail.data.events.length ? (
               <p className="log-placeholder">
                 {pendingAction(detail.data.action) ? "Waiting for operation events…" : "No operation events were recorded."}
@@ -2892,6 +3071,7 @@ function ActionLog({ actionId, service, busy = false, onRedeployed }: {
             ) : null}
             {detail.data?.action.error ? (
               <div className="log-line log-error">
+                <time>ERROR</time>
                 <span>{detail.data.action.error}</span>
               </div>
             ) : null}
@@ -2901,20 +3081,59 @@ function ActionLog({ actionId, service, busy = false, onRedeployed }: {
           </>
         )}
       </div>
-      {detail.data?.action.type === "deploy" ? <details className="build-log-details" onToggle={()=>{if(followOutput && buildOutputRef.current)buildOutputRef.current.scrollTop=buildOutputRef.current.scrollHeight;}}>
-        <summary>Build output {buildLog.data?.truncated ? "(recent output)" : ""}</summary>
-        {buildLog.isPending ? <Spinner label="Loading build output" /> : buildLog.error ? <ErrorNotice error={buildLog.error} /> : buildLog.data?.available ? <pre ref={buildOutputRef} onScroll={event=>pauseIfScrolledUp(event.currentTarget)}>{buildLog.data.text ? buildLines || "No build output matches your search." : "Waiting for build output..."}</pre> : <p>Build output is not available for this operation.</p>}
-      </details> : null}
-      {canRedeploy ? <div className="historical-deploy-action"><button type="button" className="button button-small" disabled={busy || redeploy.isPending} onClick={()=>{redeploy.reset();setConfirmRedeploy(true);}}>Redeploy this version</button></div> : null}
-      {confirmRedeploy ? <FeatureModal title="Redeploy this version?" description="The selected image and its saved application configuration will be deployed." onClose={()=>setConfirmRedeploy(false)} dismissible={!redeploy.isPending}>
-        <p>This does not restore database contents, reverse migrations, or undo external changes. The image must still be available.</p>
-        <ErrorNotice error={redeploy.error} />
-        <div className="historical-deploy-actions"><button type="button" className="button" disabled={redeploy.isPending} onClick={()=>setConfirmRedeploy(false)}>Cancel</button><button type="button" className="button button-primary" disabled={redeploy.isPending} onClick={()=>redeploy.mutate()}>{redeploy.isPending ? "Queuing..." : "Redeploy version"}</button></div>
-      </FeatureModal> : null}
-      <div className="log-footer">
-        <span>Persisted operation history</span>
-        {actionId ? <span className="mono">{shortId(actionId)}</span> : null}
-      </div>
+
+      {detail.data?.action.type === "deploy" ? (
+        <details
+          className="build-log-details"
+          onToggle={() => {
+            if (followOutput && buildOutputRef.current) {
+              buildOutputRef.current.scrollTop = buildOutputRef.current.scrollHeight;
+            }
+          }}
+        >
+          <summary>
+            <span>Build output</span>
+            {buildLog.data?.truncated ? (
+              <span className="sv-build-log-meta">(recent output)</span>
+            ) : buildLog.data?.available && rawBuildLines.length > 0 ? (
+              <span className="sv-build-log-meta">{rawBuildLines.length} lines</span>
+            ) : !buildLog.isPending && !buildLog.error && buildLog.data && !buildLog.data.available ? (
+              <span className="sv-build-log-meta">unavailable</span>
+            ) : null}
+          </summary>
+          {buildLog.isPending ? (
+            <Spinner label="Loading build output" />
+          ) : buildLog.error ? (
+            <ErrorNotice error={buildLog.error} />
+          ) : buildLog.data?.available ? (
+            <pre ref={buildOutputRef} onScroll={(event) => pauseIfScrolledUp(event.currentTarget)}>
+              {buildLog.data.text ? buildLines || "No build output matches your search." : "Waiting for build output..."}
+            </pre>
+          ) : (
+            <p>Build output is not available for this operation.</p>
+          )}
+        </details>
+      ) : null}
+
+      {confirmRedeploy ? (
+        <FeatureModal
+          title="Redeploy this version?"
+          description="The selected image and its saved application configuration will be deployed."
+          onClose={() => setConfirmRedeploy(false)}
+          dismissible={!redeploy.isPending}
+        >
+          <p>This does not restore database contents, reverse migrations, or undo external changes. The image must still be available.</p>
+          <ErrorNotice error={redeploy.error} />
+          <div className="historical-deploy-actions">
+            <button type="button" className="button" disabled={redeploy.isPending} onClick={() => setConfirmRedeploy(false)}>
+              Cancel
+            </button>
+            <button type="button" className="button button-primary" disabled={redeploy.isPending} onClick={() => redeploy.mutate()}>
+              {redeploy.isPending ? "Queuing..." : "Redeploy version"}
+            </button>
+          </div>
+        </FeatureModal>
+      ) : null}
     </section>
   );
 }
@@ -3016,179 +3235,10 @@ function SecurityRoutePage() {
   );
 }
 
-function SettingsPage() {
+function SettingsRoutePage() {
   const runtime = useRuntime();
   const { user } = useAuth();
-  const admin = user.role === "admin";
-  return (
-    <div className="sv-dual-layout">
-      <aside className="sv-context-sidebar" aria-label="Settings menu">
-        <div className="sv-context-section-head"><span>User</span></div>
-        <nav className="sv-context-nav" aria-label="Settings sections">
-          <a href="#appearance">
-            <span className="sv-context-nav-label">
-              <Palette size={15} aria-hidden="true" />
-              <span>Appearance</span>
-            </span>
-          </a>
-          <a href="#account-access">
-            <span className="sv-context-nav-label">
-              <ShieldCheck size={15} aria-hidden="true" />
-              <span>Account &amp; access</span>
-            </span>
-          </a>
-          <div className="sv-context-section-head" style={{ marginTop: 10 }}><span>Server</span></div>
-          <a href="#instance">
-            <span className="sv-context-nav-label">
-              <Server size={15} aria-hidden="true" />
-              <span>Instance</span>
-            </span>
-          </a>
-          {admin ? (
-            <>
-              <a href="#connectivity">
-                <span className="sv-context-nav-label">
-                  <Globe2 size={15} aria-hidden="true" />
-                  <span>Connectivity</span>
-                </span>
-              </a>
-              <a href="#settings-backups">
-                <span className="sv-context-nav-label">
-                  <Database size={15} aria-hidden="true" />
-                  <span>Backups</span>
-                </span>
-              </a>
-              <a href="#host-administration">
-                <span className="sv-context-nav-label">
-                  <HardDrive size={15} aria-hidden="true" />
-                  <span>Host</span>
-                </span>
-              </a>
-              <a href="#platform-branding">
-                <span className="sv-context-nav-label">
-                  <Palette size={15} aria-hidden="true" />
-                  <span>Branding</span>
-                </span>
-              </a>
-            </>
-          ) : null}
-        </nav>
-      </aside>
-
-      <div className="sv-context-sheet">
-        <div className="sv-context-sheet-inner settings-page">
-          <header className="sv-page-header settings-heading">
-            <h1>Settings</h1>
-          </header>
-
-          <AppearanceSettings />
-
-          <section className="settings-group" id="instance" aria-labelledby="settings-instance-heading">
-            <h2 id="settings-instance-heading">Instance</h2>
-            <ErrorNotice error={runtime.error} />
-            <div className="instance-grid">
-              <section className="surface details-card">
-                <div className="card-heading">
-                  <Server size={19} />
-                  <h3>Docker runtime</h3>
-                </div>
-                <div className="detail-row">
-                  <span>Connection</span>
-                  <strong>
-                    {runtime.isPending
-                      ? "Checking"
-                      : runtime.data?.online
-                        ? "Connected"
-                        : "Offline"}
-                  </strong>
-                </div>
-                <div className="detail-row">
-                  <span>Engine version</span>
-                  <strong className="mono">
-                    {runtime.data?.engineVersion ?? "Unavailable"}
-                  </strong>
-                </div>
-                <div className="detail-row">
-                  <span>CPUs</span>
-                  <strong>{runtime.data?.cpus ?? "Unavailable"}</strong>
-                </div>
-                <div className="detail-row">
-                  <span>Memory capacity</span>
-                  <strong>
-                    {runtime.data?.memoryBytes
-                      ? `${(runtime.data.memoryBytes / 1024 ** 3).toFixed(1)} GiB`
-                      : "Unavailable"}
-                  </strong>
-                </div>
-                <div className="detail-row">
-                  <span>Swarm state</span>
-                  <strong>{runtime.data?.swarmState ?? "Unavailable"}</strong>
-                </div>
-                <div className="detail-row">
-                  <span>HTTP ingress port</span>
-                  <strong className="mono">
-                    {runtime.data?.ingressPort ?? 18080}
-                  </strong>
-                </div>
-                {runtime.data?.error ? (
-                  <div className="error-notice">
-                    <CircleAlert size={16} />
-                    {runtime.data.error}
-                  </div>
-                ) : null}
-              </section>
-              <div className="settings-instance-side">
-                <section className="surface details-card">
-                  <div className="card-heading">
-                    <ShieldCheck size={19} />
-                    <h3>Workspace access</h3>
-                  </div>
-                  <div className="detail-row">
-                    <span>Signed in as</span>
-                    <strong>{user.email}</strong>
-                  </div>
-                  <div className="detail-row">
-                    <span>Role</span>
-                    <strong className="capitalize">{user.role}</strong>
-                  </div>
-                </section>
-                {admin ? <HostMetricsCard /> : null}
-                {admin ? <UpdateSettings /> : null}
-              </div>
-            </div>
-          </section>
-
-          {admin ? <>
-            <section className="settings-group" id="connectivity" aria-labelledby="settings-connectivity-heading">
-              <h2 id="settings-connectivity-heading">Connectivity</h2>
-              <HostDomainSettings />
-              <HttpsSettings configured={runtime.data?.httpsConfigured === true} access={runtime.data?.httpsAccess} recoveryRequired={runtime.data?.ingressRecoveryRequired === true} busy={runtime.data?.ingressBusy === true} />
-              <GithubSettings />
-              <AlertsSettings />
-              <BuildConcurrencySettings />
-            </section>
-
-            <section className="settings-group" id="settings-backups" aria-labelledby="settings-backups-heading">
-              <h2 id="settings-backups-heading">Backups</h2>
-              <BackupStorageSettings />
-              <InstallationBackupSettings userId={user.id} />
-            </section>
-
-            <HostAdminPanel />
-            <PlatformSettings />
-          </> : null}
-
-          <section className="settings-group" id="account-access" aria-labelledby="settings-account-heading">
-            <h2 id="settings-account-heading">Account &amp; access</h2>
-            <LocalPasswordSettings />
-            <TwoFactorSettings />
-            <ApiTokenSettings canCreateProject={admin} />
-            {admin ? <ProjectAccess /> : null}
-          </section>
-        </div>
-      </div>
-    </div>
-  );
+  return <SettingsPage user={user} runtime={runtime} />;
 }
 
 const rootRoute = createRootRoute({
@@ -3283,7 +3333,7 @@ const securityRoute = createRoute({
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
-  component: SettingsPage,
+  component: SettingsRoutePage,
 });
 const router = createRouter({
   routeTree: rootRoute.addChildren([

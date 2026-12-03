@@ -145,7 +145,7 @@ try {
       assert.equal(fstatSync(descriptor).mode&0o777,0o600,'Proof file must have mode 0600');
     }finally{closeSync(descriptor);}
   }
-  await page.goto(origin + '/settings');
+  await page.goto(origin + '/settings#updates');
   await page.getByRole('heading', {name:'Updates'}).waitFor();
   console.log(`READY: v${baseVersion} installed, waiting for ${target} release`);
   const deadline=Date.now()+20*60*1000;

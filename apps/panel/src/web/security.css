@@ -426,10 +426,18 @@
   }
 }
 
+.sv-security-search-field:hover:not(:focus-within),
+.sv-findings-search-field:hover:not(:focus-within) {
+  border-color: var(--sv-input-border-hover);
+  box-shadow: var(--sv-input-shadow-hover);
+}
+
 .sv-security-search-field:focus-within,
 .sv-findings-search-field:focus-within {
+  outline: 2px solid transparent;
+  outline-offset: 0;
   border-color: var(--sv-primary);
-  box-shadow: 0 0 0 3px var(--sv-primary-ring);
+  box-shadow: var(--sv-input-focus-shadow), var(--sv-input-focus-glow);
 }
 
 .sv-security-search-field input,

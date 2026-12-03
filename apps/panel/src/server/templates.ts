@@ -1,77 +1,248 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { stringify } from 'yaml';
 import { z } from 'zod';
-import { APPLICATION_TEMPLATES, type ApplicationTemplateId } from '../shared/templates.js';
+import {
+  BUNDLED_BLUEPRINTS,
+  type ApplicationTemplateId,
+  type ServusBlueprintV1,
+} from '../shared/templates.js';
+import {
+  toPublicTemplateSummary,
+} from '../shared/template-blueprint.js';
+import {
+  BlueprintCompilationError,
+  compileBlueprintToCompose,
+  computeBlueprintDigest,
+  parseBlueprintText,
+  type BlueprintCompileContext,
+} from './blueprint-compiler.js';
 import { composeDomainSchema, composeName, type ComposeConfiguration } from '../shared/compose.js';
 import type { User } from '../shared/types.js';
 import type { registerCompose } from './compose.js';
 import { AppError } from './errors.js';
 import { parseComposeDefinition } from '../agent/compose-configuration.js';
+import type { Store } from './store.js';
+import {
+  assertHostDomainOwnership,
+  generatedApplicationHostname,
+  type HostDomainManager,
+} from './host-domain.js';
+import { TemplateCatalogManager, type TemplateCatalogOptions } from './templates-catalog.js';
 
-export const templateInputSchema=z.object({name:composeName,hostname:composeDomainSchema.shape.hostname.optional(),apiHostname:composeDomainSchema.shape.hostname.optional()}).strict();
-type TemplateInput=z.infer<typeof templateInputSchema>;
-const secret=()=>randomBytes(32).toString('base64url');
+export const templateInputSchema = z
+  .object({
+    name: composeName,
+    hostname: composeDomainSchema.shape.hostname.optional(),
+    apiHostname: composeDomainSchema.shape.hostname.optional(),
+    domains: z
+      .record(z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/), composeDomainSchema.shape.hostname)
+      .optional(),
+    autoDomain: z.boolean().optional(),
+    profile: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/).optional(),
+    inputs: z
+      .record(
+        z.string().regex(/^[a-z][a-zA-Z0-9_]{0,63}$/),
+        z.union([z.string().max(4096), z.number().finite(), z.boolean()]),
+      )
+      .optional(),
+  })
+  .strict();
 
-/** Build independently maintained Compose configuration; never return generated secrets. */
-export function templateConfiguration(id:ApplicationTemplateId,input:TemplateInput):ComposeConfiguration {
-  const template=APPLICATION_TEMPLATES.find(template=>template.id===id);
-  if(!template)throw new AppError('TEMPLATE_NOT_FOUND','Application template not found.',404);
-  if(input.apiHostname&&id!=='minio')throw new AppError('TEMPLATE_FIELD','Only MinIO has a separate API domain.',400);
-  if(input.hostname&&input.hostname===input.apiHostname)throw new AppError('TEMPLATE_DOMAIN','The application and API need different hostnames.',400);
-  let definition:Record<string,unknown>,port=80;
-  const runtime={restart:'unless-stopped',cpus:1,mem_limit:'512m'};
-  switch(id) {
-    case 'wordpress': {
-      const password=secret();
-      definition={services:{app:{...runtime,image:template.images[0],environment:{WORDPRESS_DB_HOST:'database:3306',WORDPRESS_DB_USER:'wordpress',WORDPRESS_DB_NAME:'wordpress',WORDPRESS_DB_PASSWORD:password},volumes:['site:/var/www/html'],networks:['private'],depends_on:['database'],expose:[80]},database:{...runtime,image:template.images[1],environment:{MARIADB_DATABASE:'wordpress',MARIADB_USER:'wordpress',MARIADB_PASSWORD:password,MARIADB_ROOT_PASSWORD:secret()},volumes:['database:/var/lib/mysql'],networks:['private']}},volumes:{site:{},database:{}},networks:{private:{internal:true}}};
-      break;
+export type TemplateInput = z.infer<typeof templateInputSchema>;
+
+const blueprintParseSchema = z
+  .object({
+    content: z.string().min(1).max(131072),
+  })
+  .strict();
+
+const customTemplateInputSchema = templateInputSchema
+  .extend({
+    content: z.string().min(1).max(131072),
+  })
+  .strict();
+
+function parseBlueprintOrThrow(rawContent: string): ServusBlueprintV1 {
+  try {
+    return parseBlueprintText(rawContent);
+  } catch (error) {
+    if (error instanceof BlueprintCompilationError) {
+      throw new AppError(error.code, error.message, error.status);
     }
-    case 'n8n': {
-      port=5678;
-      const environment:Record<string,string>={N8N_ENCRYPTION_KEY:secret(),N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS:'true',N8N_RUNNERS_ENABLED:'true',TZ:'UTC'};
-      if(input.hostname)Object.assign(environment,{N8N_HOST:input.hostname,N8N_PROTOCOL:'http',N8N_SECURE_COOKIE:'false',WEBHOOK_URL:`http://${input.hostname}/`});
-      definition={services:{app:{...runtime,mem_limit:'1g',image:template.images[0],environment,volumes:['data:/home/node/.n8n'],expose:[port]}},volumes:{data:{}}};break;
-    }
-    case 'uptime-kuma':
-      port=3001;definition={services:{app:{...runtime,image:template.images[0],volumes:['data:/app/data'],expose:[port]}},volumes:{data:{}}};break;
-    case 'grafana':
-      port=3000;definition={services:{app:{...runtime,image:template.images[0],environment:{GF_SECURITY_ADMIN_USER:'admin',GF_SECURITY_ADMIN_PASSWORD:secret(),GF_USERS_ALLOW_SIGN_UP:'false'},volumes:['data:/var/lib/grafana'],expose:[port]}},volumes:{data:{}}};break;
-    case 'minio':
-      port=9001;definition={services:{app:{...runtime,image:template.images[0],environment:{MINIO_ROOT_USER:`servus${randomBytes(8).toString('hex')}`,MINIO_ROOT_PASSWORD:secret()},command:['server','/data','--console-address',':9001'],volumes:['data:/data'],expose:[9000,9001]}},volumes:{data:{}}};break;
-    case 'umami': {
-      port=3000;
-      const dbPass=secret(),appSecret=secret();
-      definition={services:{app:{...runtime,image:template.images[0],environment:{DATABASE_URL:`postgresql://umami:${dbPass}@database:5432/umami`,DATABASE_TYPE:'postgresql',APP_SECRET:appSecret},networks:['private'],depends_on:['database'],expose:[3000]},database:{...runtime,image:template.images[1],environment:{POSTGRES_DB:'umami',POSTGRES_USER:'umami',POSTGRES_PASSWORD:dbPass},volumes:['database:/var/lib/postgresql/data'],networks:['private']}},volumes:{database:{}},networks:{private:{internal:true}}};
-      break;
-    }
-    case 'pocketbase':
-      port=8090;definition={services:{app:{...runtime,image:template.images[0],volumes:['data:/pb_data'],expose:[8090]}},volumes:{data:{}}};break;
-    case 'vaultwarden':
-      port=80;definition={services:{app:{...runtime,image:template.images[0],environment:{SIGNUPS_ALLOWED:'true',WEBSOCKET_ENABLED:'true',...(input.hostname?{DOMAIN:`https://${input.hostname}`}:{})},volumes:['data:/data'],expose:[80]}},volumes:{data:{}}};break;
-    case 'gitea':
-      port=3000;definition={services:{app:{...runtime,image:template.images[0],environment:{USER_UID:'1000',USER_GID:'1000'},volumes:['data:/var/lib/gitea'],expose:[3000]}},volumes:{data:{}}};break;
-    case 'metabase':
-      port=3000;definition={services:{app:{...runtime,mem_limit:'1g',image:template.images[0],environment:{MB_DB_FILE:'/metabase-data/metabase.db'},volumes:['data:/metabase-data'],expose:[3000]}},volumes:{data:{}}};break;
+    throw error;
   }
-  const yaml=stringify(definition);parseComposeDefinition(yaml);
-  return {source:{type:'inline',yaml},domains:[...(input.hostname?[{hostname:input.hostname,service:'app',port,https:false}]:[]),...(input.apiHostname?[{hostname:input.apiHostname,service:'app',port:9000,https:false}]:[])]};
+}
+
+function resolveBlueprintRef(idOrBlueprint: ApplicationTemplateId | string | ServusBlueprintV1): ServusBlueprintV1 {
+  if (typeof idOrBlueprint !== 'string') return idOrBlueprint;
+  const blueprint = BUNDLED_BLUEPRINTS.find(item => item.id === idOrBlueprint);
+  if (!blueprint) throw new AppError('TEMPLATE_NOT_FOUND', 'Application template not found.', 404);
+  return blueprint;
+}
+
+/** Build independently maintained Compose configuration from a blueprint; never return generated secrets. */
+export function templateConfiguration(
+  idOrBlueprint: ApplicationTemplateId | string | ServusBlueprintV1,
+  input: TemplateInput,
+  context: BlueprintCompileContext = {},
+): ComposeConfiguration {
+  const blueprint = resolveBlueprintRef(idOrBlueprint);
+  let compiled;
+  try {
+    compiled = compileBlueprintToCompose(blueprint, input, context);
+  } catch (error) {
+    if (error instanceof BlueprintCompilationError) {
+      throw new AppError(error.code, error.message, error.status);
+    }
+    throw error;
+  }
+
+  const yaml = stringify(compiled.definition);
+  parseComposeDefinition(yaml);
+
+  return {
+    source: { type: 'inline', yaml },
+    domains: compiled.domains.map(domain => ({
+      hostname: domain.hostname,
+      service: domain.service,
+      port: domain.port,
+      https: domain.https,
+    })),
+  };
 }
 
 interface TemplateOptions {
-  session:(request:FastifyRequest,mutation?:boolean)=>{user:User};
-  projectAccess:(user:User,projectId:string,write?:boolean)=>unknown;
-  createWorkload:ReturnType<typeof registerCompose>['createWorkload'];
+  session: (request: FastifyRequest, mutation?: boolean) => { user: User };
+  administrator?: (request: FastifyRequest, mutation?: boolean) => User;
+  projectAccess: (user: User, projectId: string, write?: boolean) => unknown;
+  createWorkload: ReturnType<typeof registerCompose>['createWorkload'];
+  store?: Store;
+  hostDomains?: HostDomainManager;
+  templatesCatalog?: TemplateCatalogOptions;
 }
-export function registerTemplates(app:FastifyInstance,options:TemplateOptions) {
-  app.get('/api/v1/templates',async request=>{options.session(request);return {templates:APPLICATION_TEMPLATES};});
-  app.post<{Params:{id:string;templateId:string}}>('/api/v1/projects/:id/templates/:templateId',async(request,reply)=>{
-    const {user}=options.session(request,true);options.projectAccess(user,request.params.id,true);
-    const template=APPLICATION_TEMPLATES.find(template=>template.id===request.params.templateId);
-    if(!template)throw new AppError('TEMPLATE_NOT_FOUND','Application template not found.',404);
-    const input=templateInputSchema.parse(request.body),key=z.string().min(1).max(128).parse(request.headers['idempotency-key']);
-    const requestHash=createHash('sha256').update(JSON.stringify({operation:'template.create',projectId:request.params.id,templateId:template.id,templateVersion:template.version,input})).digest('hex');
-    const result=options.createWorkload({projectId:request.params.id,user,name:input.name,configuration:templateConfiguration(template.id,input),key,requestHash});
-    return reply.code(202).send(result);
+
+export function registerTemplates(app: FastifyInstance, options: TemplateOptions) {
+  const catalogManager = new TemplateCatalogManager(options.templatesCatalog);
+
+  app.get('/api/v1/templates', async request => {
+    options.session(request);
+    const resolved = await catalogManager.getCatalog(false);
+    return {
+      templates: resolved.blueprints.map(blueprint =>
+        toPublicTemplateSummary(blueprint, resolved.sources.get(blueprint.id) ?? 'bundled'),
+      ),
+      catalog: resolved.status,
+    };
   });
+
+  app.post('/api/v1/templates/sync', async request => {
+    if (options.administrator) {
+      options.administrator(request, true);
+    } else {
+      const { user } = options.session(request, true);
+      if (user.role !== 'admin') throw new AppError('FORBIDDEN', 'Administrator access required', 403);
+    }
+    z.object({}).strict().parse(request.body ?? {});
+    if (!catalogManager.remoteConfigured) {
+      throw new AppError('TEMPLATE_CATALOG_UNCONFIGURED', 'Remote templates catalog API is not configured.', 400);
+    }
+    try {
+      const resolved = await catalogManager.getCatalog(true);
+      return {
+        templates: resolved.blueprints.map(blueprint =>
+          toPublicTemplateSummary(blueprint, resolved.sources.get(blueprint.id) ?? 'bundled'),
+        ),
+        catalog: resolved.status,
+      };
+    } catch (error) {
+      throw new AppError(
+        'TEMPLATE_CATALOG_SYNC_FAILED',
+        error instanceof Error ? error.message : 'Unable to sync remote templates catalog.',
+        502,
+      );
+    }
+  });
+
+  function deployBlueprintWorkload(
+    projectId: string,
+    user: User,
+    blueprint: ServusBlueprintV1,
+    input: TemplateInput,
+    key: string,
+    operation: 'template.create' | 'template.custom_create',
+  ) {
+    const project = options.store?.getProject(projectId);
+    const hostStatus = options.hostDomains?.status();
+    const configuration = templateConfiguration(blueprint, input, {
+      projectName: project?.name,
+      hostDomain: hostStatus ? { ready: hostStatus.ready, hostname: hostStatus.hostname } : undefined,
+      generateHostname: generatedApplicationHostname,
+    });
+
+    if (options.store && configuration.domains.length > 0) {
+      assertHostDomainOwnership(options.store, {
+        hostname: configuration.domains[0]!.hostname,
+        domains: configuration.domains.map(domain => ({ hostname: domain.hostname, port: domain.port })),
+      });
+    }
+
+    const requestHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          operation,
+          projectId,
+          templateId: blueprint.id,
+          templateVersion: blueprint.version,
+          templateDigest: computeBlueprintDigest(blueprint),
+          input,
+        }),
+      )
+      .digest('hex');
+
+    return options.createWorkload({
+      projectId,
+      user,
+      name: input.name,
+      configuration,
+      key,
+      requestHash,
+    });
+  }
+
+  app.post('/api/v1/templates/parse', async request => {
+    options.session(request, true);
+    const { content } = blueprintParseSchema.parse(request.body);
+    const blueprint = parseBlueprintOrThrow(content);
+    return {
+      template: toPublicTemplateSummary(blueprint, 'custom', computeBlueprintDigest(blueprint)),
+    };
+  });
+
+  app.post<{ Params: { id: string } }>(
+    '/api/v1/projects/:id/templates/custom',
+    async (request, reply) => {
+      const { user } = options.session(request, true);
+      options.projectAccess(user, request.params.id, true);
+      const { content, ...input } = customTemplateInputSchema.parse(request.body);
+      const key = z.string().min(1).max(128).parse(request.headers['idempotency-key']);
+      const blueprint = parseBlueprintOrThrow(content);
+      const result = deployBlueprintWorkload(request.params.id, user, blueprint, input, key, 'template.custom_create');
+      return reply.code(202).send(result);
+    },
+  );
+
+  app.post<{ Params: { id: string; templateId: string } }>(
+    '/api/v1/projects/:id/templates/:templateId',
+    async (request, reply) => {
+      const { user } = options.session(request, true);
+      options.projectAccess(user, request.params.id, true);
+      const blueprint = await catalogManager.getBlueprint(request.params.templateId);
+      if (!blueprint) throw new AppError('TEMPLATE_NOT_FOUND', 'Application template not found.', 404);
+      const input = templateInputSchema.parse(request.body);
+      const key = z.string().min(1).max(128).parse(request.headers['idempotency-key']);
+      const result = deployBlueprintWorkload(request.params.id, user, blueprint, input, key, 'template.create');
+      return reply.code(202).send(result);
+    },
+  );
 }

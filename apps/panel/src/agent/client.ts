@@ -76,6 +76,119 @@ export function agentRequest<T>(path: string, body?: unknown, options: AgentRequ
   });
 }
 
+/** Open a long-lived SSE GET stream to the local host agent over its Unix socket. */
+export function agentStream(
+  path: string,
+  options: AgentRequestOptions = {},
+): Promise<{ response: IncomingMessage; abort: () => void }> {
+  const config = options.socketPath && options.token ? undefined : agentConfig();
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const uncertain = (message: string, cause?: unknown) =>
+      new AgentRequestError(message, 'uncertain', undefined, undefined, { cause });
+    const cleanup = () => {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+    };
+    const finishError = (error: AgentRequestError) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+    const onAbort = () => {
+      const error = new AgentRequestError('Agent stream was aborted.', 'uncertain', undefined, 'ABORTED');
+      req.destroy(error);
+      finishError(error);
+    };
+    if (options.signal?.aborted) {
+      finishError(new AgentRequestError('Agent stream was aborted.', 'uncertain', undefined, 'ABORTED'));
+      return;
+    }
+    const req = request(
+      {
+        socketPath: options.socketPath ?? config!.socketPath,
+        path,
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${options.token ?? config!.token}`,
+          accept: 'text/event-stream',
+        },
+      },
+      (res) => {
+        clearTimeout(timer);
+        const status = res.statusCode ?? 500;
+        if (status !== 200) {
+          let text = '';
+          res.setEncoding('utf8');
+          res.on('data', (part) => {
+            if (text.length < 8192) text += part.slice(0, 8192 - text.length);
+          });
+          res.once('aborted', () => finishError(uncertain('The agent closed the stream response.')));
+          res.once('error', (error) => finishError(uncertain('The agent stream response failed.', error)));
+          res.once('end', () => {
+            try {
+              const parsed = failure.safeParse(JSON.parse(text));
+              if (parsed.success) {
+                const transient = status >= 500 || [408, 425, 429].includes(status);
+                finishError(
+                  new AgentRequestError(
+                    parsed.data.error.message.slice(0, 2000),
+                    transient ? 'uncertain' : 'definitive',
+                    status,
+                    parsed.data.error.code,
+                  ),
+                );
+                return;
+              }
+            } catch {
+              /* ignore invalid JSON */
+            }
+            finishError(
+              new AgentRequestError(
+                'Agent stream request failed.',
+                status >= 500 ? 'uncertain' : 'definitive',
+                status,
+              ),
+            );
+          });
+          return;
+        }
+        if (settled) {
+          res.destroy();
+          return;
+        }
+        settled = true;
+        options.signal?.removeEventListener('abort', onAbort);
+        const abort = () => {
+          res.destroy();
+          req.destroy();
+        };
+        if (options.signal) {
+          options.signal.addEventListener('abort', abort, { once: true });
+          res.once('close', () => options.signal?.removeEventListener('abort', abort));
+        }
+        resolve({ response: res, abort });
+      },
+    );
+    req.once('error', (error) =>
+      finishError(
+        error instanceof AgentRequestError ? error : uncertain('The local agent stream connection failed.', error),
+      ),
+    );
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    timer = setTimeout(() => {
+      const error = uncertain('Agent stream connection timed out.');
+      req.destroy(error);
+      finishError(error);
+    }, timeoutMs);
+    timer.unref();
+    req.end();
+  });
+}
+
 export async function runtimeStatus(): Promise<RuntimeStatus> {
   try { return await agentRequest<RuntimeStatus>('/runtime'); }
   catch { return { online: false, error: 'The local Docker agent is unavailable.', ingressPort: Number(process.env.PANEL_INGRESS_PORT || 18080) }; }

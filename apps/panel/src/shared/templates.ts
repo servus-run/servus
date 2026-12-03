@@ -1,3 +1,25 @@
+import {
+  servusBlueprintSchema,
+  toPublicTemplateSummary,
+  validateBlueprintIntegrity,
+  type ApplicationTemplate,
+  type ApplicationTemplateCategory,
+  type ServusBlueprintV1,
+  type TemplateCatalogStatus,
+} from './template-blueprint.js';
+
+export type {
+  ApplicationTemplate,
+  ApplicationTemplateCategory,
+  BlueprintDomainSlot,
+  BlueprintInputField,
+  ServusBlueprintV1,
+  ServusTemplateCatalogV1,
+  TemplateCatalogStatus,
+  TemplateFileSummary,
+  TemplateProfileSummary,
+} from './template-blueprint.js';
+
 export type ApplicationTemplateId =
   | 'wordpress'
   | 'n8n'
@@ -10,128 +32,647 @@ export type ApplicationTemplateId =
   | 'gitea'
   | 'metabase';
 
-export type ApplicationTemplateCategory =
-  | 'cms'
-  | 'automation'
-  | 'monitoring'
-  | 'storage'
-  | 'analytics'
-  | 'backend'
-  | 'security'
-  | 'developer';
-
-export interface ApplicationTemplate {
-  id: ApplicationTemplateId;
-  name: string;
-  category: ApplicationTemplateCategory;
-  description: string;
-  version: string;
-  images: string[];
-  setup: string;
-  publisher: string;
-  supportsApiDomain?: boolean;
-}
-
-export const APPLICATION_TEMPLATES: ApplicationTemplate[] = [
+const rawBundledBlueprints: ServusBlueprintV1[] = [
   {
+    schemaVersion: 'servus-blueprint/v1',
     id: 'wordpress',
     name: 'WordPress',
-    category: 'cms',
+    tagline: 'CMS and publishing platform with dedicated MariaDB',
     description: 'WordPress with its own MariaDB database and persistent site files.',
+    category: 'cms',
+    tags: ['cms', 'php', 'blog', 'mariadb'],
     version: '2026-11-17.1',
-    images: ['wordpress:7.1.4-php8.4-apache', 'mariadb:11.4.13'],
-    setup: 'Open the site to finish WordPress setup. The database password is generated for this installation.',
     publisher: 'Docker Official Images',
+    icon: 'wordpress',
+    homepage: 'https://wordpress.org',
+    license: 'GPL-2.0-or-later',
+    setup: 'Open the site to finish WordPress setup. The database password is generated for this installation.',
+    inputs: [
+      {
+        key: 'uploadMaxMb',
+        label: 'Max upload size (MB)',
+        description: 'Maximum PHP upload and POST request size written to custom PHP configuration.',
+        type: 'number',
+        default: 64,
+        min: 8,
+        max: 1024,
+        group: 'advanced',
+      },
+    ],
+    secrets: [
+      { key: 'dbPassword', format: 'base64url', bytes: 32 },
+      { key: 'dbRootPassword', format: 'base64url', bytes: 32 },
+    ],
+    domains: [
+      {
+        key: 'primary',
+        label: 'Application domain',
+        service: 'app',
+        port: 80,
+        primary: true,
+      },
+    ],
+    profiles: [
+      {
+        id: 'compact',
+        label: 'Compact',
+        description: 'Small personal site or low-traffic blog',
+        services: {
+          app: { cpus: 0.5, memoryMb: 256 },
+          database: { cpus: 0.5, memoryMb: 256 },
+        },
+      },
+      {
+        id: 'standard',
+        label: 'Standard',
+        description: 'Balanced WordPress + MariaDB allocation',
+        services: {
+          app: { cpus: 1, memoryMb: 512 },
+          database: { cpus: 1, memoryMb: 512 },
+        },
+      },
+      {
+        id: 'performance',
+        label: 'Performance',
+        description: 'Higher memory headroom for WooCommerce or heavy plugins',
+        services: {
+          app: { cpus: 2, memoryMb: 1024 },
+          database: { cpus: 2, memoryMb: 1024 },
+        },
+      },
+    ],
+    defaultProfile: 'standard',
+    files: [
+      {
+        key: 'php_uploads',
+        service: 'app',
+        target: '/usr/local/etc/php/conf.d/servus-uploads.ini',
+        mode: 0o444,
+        content: [
+          'upload_max_filesize = {{inputs.uploadMaxMb|64}}M',
+          'post_max_size = {{inputs.uploadMaxMb|64}}M',
+          '',
+        ].join('\n'),
+      },
+    ],
+    volumes: [{ name: 'site' }, { name: 'database' }],
+    networks: [{ name: 'private', internal: true }],
+    services: [
+      {
+        name: 'app',
+        image: 'wordpress:7.1.4-php8.4-apache',
+        restart: 'unless-stopped',
+        resources: { cpus: 1, memoryMb: 512 },
+        environment: {
+          WORDPRESS_DB_HOST: 'database:3306',
+          WORDPRESS_DB_USER: 'wordpress',
+          WORDPRESS_DB_NAME: 'wordpress',
+          WORDPRESS_DB_PASSWORD: '{{secrets.dbPassword}}',
+        },
+        volumes: [{ volume: 'site', target: '/var/www/html' }],
+        networks: ['private'],
+        dependsOn: ['database'],
+        expose: [80],
+      },
+      {
+        name: 'database',
+        image: 'mariadb:11.4.13',
+        restart: 'unless-stopped',
+        resources: { cpus: 1, memoryMb: 512 },
+        environment: {
+          MARIADB_DATABASE: 'wordpress',
+          MARIADB_USER: 'wordpress',
+          MARIADB_PASSWORD: '{{secrets.dbPassword}}',
+          MARIADB_ROOT_PASSWORD: '{{secrets.dbRootPassword}}',
+        },
+        volumes: [{ volume: 'database', target: '/var/lib/mysql' }],
+        networks: ['private'],
+      },
+    ],
   },
   {
+    schemaVersion: 'servus-blueprint/v1',
     id: 'n8n',
     name: 'n8n',
-    category: 'automation',
+    tagline: 'Visual workflow automation engine',
     description: 'Workflow automation with persistent data and an installation-specific encryption key.',
+    category: 'automation',
+    tags: ['automation', 'workflows', 'webhooks'],
     version: '2026-11-17.2',
-    images: ['docker.n8n.io/n8nio/n8n:2.48.4'],
-    setup: 'Open the application to create the first owner account.',
     publisher: 'n8n',
+    icon: 'n8n',
+    homepage: 'https://n8n.io',
+    setup: 'Open the application to create the first owner account.',
+    inputs: [
+      {
+        key: 'timezone',
+        label: 'Timezone',
+        type: 'text',
+        default: 'UTC',
+        placeholder: 'UTC',
+        group: 'advanced',
+      },
+    ],
+    secrets: [{ key: 'encryptionKey', format: 'base64url', bytes: 32 }],
+    domains: [
+      {
+        key: 'primary',
+        label: 'Application domain',
+        service: 'app',
+        port: 5678,
+        primary: true,
+      },
+    ],
+    profiles: [
+      {
+        id: 'compact',
+        label: 'Compact',
+        services: { app: { cpus: 0.5, memoryMb: 512 } },
+      },
+      {
+        id: 'standard',
+        label: 'Standard',
+        services: { app: { cpus: 1, memoryMb: 1024 } },
+      },
+      {
+        id: 'performance',
+        label: 'Performance',
+        services: { app: { cpus: 2, memoryMb: 2048 } },
+      },
+    ],
+    defaultProfile: 'standard',
+    files: [],
+    volumes: [{ name: 'data' }],
+    networks: [],
+    services: [
+      {
+        name: 'app',
+        image: 'docker.n8n.io/n8nio/n8n:2.48.4',
+        restart: 'unless-stopped',
+        resources: { cpus: 1, memoryMb: 1024 },
+        environment: {
+          N8N_ENCRYPTION_KEY: '{{secrets.encryptionKey}}',
+          N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: 'true',
+          N8N_RUNNERS_ENABLED: 'true',
+          TZ: '{{inputs.timezone|UTC}}',
+          N8N_HOST: { value: '{{domains.primary.host}}', when: { domainPresent: 'primary' } },
+          N8N_PROTOCOL: { value: '{{domains.primary.scheme}}', when: { domainPresent: 'primary' } },
+          N8N_SECURE_COOKIE: { value: 'false', when: { domainPresent: 'primary' } },
+          WEBHOOK_URL: { value: '{{domains.primary.url}}/', when: { domainPresent: 'primary' } },
+        },
+        volumes: [{ volume: 'data', target: '/home/node/.n8n' }],
+        expose: [5678],
+      },
+    ],
   },
   {
+    schemaVersion: 'servus-blueprint/v1',
     id: 'uptime-kuma',
     name: 'Uptime Kuma',
-    category: 'monitoring',
+    tagline: 'Self-hosted status pages and endpoint checks',
     description: 'Availability monitoring with a persistent local database.',
+    category: 'monitoring',
+    tags: ['monitoring', 'uptime', 'status-page'],
     version: '2026-11-17.1',
-    images: ['louislam/uptime-kuma:2.5.11'],
-    setup: 'Open the application to create the administrator account.',
     publisher: 'Uptime Kuma',
+    icon: 'uptime-kuma',
+    homepage: 'https://uptime.kuma.pet',
+    license: 'MIT',
+    setup: 'Open the application to create the administrator account.',
+    inputs: [],
+    secrets: [],
+    domains: [
+      {
+        key: 'primary',
+        label: 'Application domain',
+        service: 'app',
+        port: 3001,
+        primary: true,
+      },
+    ],
+    profiles: [
+      { id: 'compact', label: 'Compact', services: { app: { cpus: 0.5, memoryMb: 256 } } },
+      { id: 'standard', label: 'Standard', services: { app: { cpus: 1, memoryMb: 512 } } },
+      { id: 'performance', label: 'Performance', services: { app: { cpus: 2, memoryMb: 1024 } } },
+    ],
+    defaultProfile: 'standard',
+    files: [],
+    volumes: [{ name: 'data' }],
+    networks: [],
+    services: [
+      {
+        name: 'app',
+        image: 'louislam/uptime-kuma:2.5.11',
+        restart: 'unless-stopped',
+        resources: { cpus: 1, memoryMb: 512 },
+        volumes: [{ volume: 'data', target: '/app/data' }],
+        expose: [3001],
+      },
+    ],
   },
   {
+    schemaVersion: 'servus-blueprint/v1',
     id: 'grafana',
     name: 'Grafana',
-    category: 'monitoring',
+    tagline: 'Metrics dashboards and alerting',
     description: 'Dashboards and data-source management with persistent configuration.',
+    category: 'monitoring',
+    tags: ['dashboards', 'metrics', 'observability'],
     version: '2026-11-17.1',
-    images: ['grafana/grafana:13.3.1'],
-    setup: 'The administrator username is admin. View the generated password through the authorized workload configuration view.',
     publisher: 'Grafana Labs',
+    icon: 'grafana',
+    homepage: 'https://grafana.com',
+    license: 'AGPL-3.0',
+    setup: 'The administrator username is admin. View the generated password through the authorized workload configuration view.',
+    inputs: [
+      {
+        key: 'allowSignUp',
+        label: 'Allow user sign-up',
+        type: 'boolean',
+        default: false,
+        group: 'advanced',
+      },
+    ],
+    secrets: [{ key: 'adminPassword', format: 'base64url', bytes: 32 }],
+    domains: [
+      {
+        key: 'primary',
+        label: 'Application domain',
+        service: 'app',
+        port: 3000,
+        primary: true,
+      },
+    ],
+    profiles: [
+      { id: 'compact', label: 'Compact', services: { app: { cpus: 0.5, memoryMb: 256 } } },
+      { id: 'standard', label: 'Standard', services: { app: { cpus: 1, memoryMb: 512 } } },
+      { id: 'performance', label: 'Performance', services: { app: { cpus: 2, memoryMb: 1024 } } },
+    ],
+    defaultProfile: 'standard',
+    files: [],
+    volumes: [{ name: 'data' }],
+    networks: [],
+    services: [
+      {
+        name: 'app',
+        image: 'grafana/grafana:13.3.1',
+        restart: 'unless-stopped',
+        resources: { cpus: 1, memoryMb: 512 },
+        environment: {
+          GF_SECURITY_ADMIN_USER: 'admin',
+          GF_SECURITY_ADMIN_PASSWORD: '{{secrets.adminPassword}}',
+          GF_USERS_ALLOW_SIGN_UP: '{{inputs.allowSignUp|false}}',
+        },
+        volumes: [{ volume: 'data', target: '/var/lib/grafana' }],
+        expose: [3000],
+      },
+    ],
   },
   {
+    schemaVersion: 'servus-blueprint/v1',
     id: 'minio',
     name: 'MinIO',
-    category: 'storage',
+    tagline: 'S3-compatible object storage and console',
     description: 'S3-compatible object storage with persistent data and a separate console.',
+    category: 'storage',
+    tags: ['s3', 'object-storage', 'buckets'],
     version: '2026-11-17.1',
-    images: ['ghcr.io/coollabsio/minio:RELEASE.2025-10-15T17-29-55Z'],
-    setup: 'View the generated root credentials through the authorized workload configuration view. This template uses a community-built MinIO image.',
     publisher: 'coollabsio community image',
-    supportsApiDomain: true,
+    icon: 'minio',
+    homepage: 'https://min.io',
+    setup: 'View the generated root credentials through the authorized workload configuration view. This template uses a community-built MinIO image.',
+    inputs: [],
+    secrets: [
+      { key: 'rootUser', format: 'hex', bytes: 16, prefix: 'servus' },
+      { key: 'rootPassword', format: 'base64url', bytes: 32 },
+    ],
+    domains: [
+      {
+        key: 'primary',
+        label: 'Console domain',
+        service: 'app',
+        port: 9001,
+        primary: true,
+      },
+      {
+        key: 'api',
+        label: 'S3 API domain',
+        service: 'app',
+        port: 9000,
+        subdomainPrefix: 's3',
+      },
+    ],
+    profiles: [
+      { id: 'compact', label: 'Compact', services: { app: { cpus: 0.5, memoryMb: 256 } } },
+      { id: 'standard', label: 'Standard', services: { app: { cpus: 1, memoryMb: 512 } } },
+      { id: 'performance', label: 'Performance', services: { app: { cpus: 2, memoryMb: 2048 } } },
+    ],
+    defaultProfile: 'standard',
+    files: [],
+    volumes: [{ name: 'data' }],
+    networks: [],
+    services: [
+      {
+        name: 'app',
+        image: 'ghcr.io/coollabsio/minio:RELEASE.2025-10-15T17-29-55Z',
+        restart: 'unless-stopped',
+        resources: { cpus: 1, memoryMb: 512 },
+        environment: {
+          MINIO_ROOT_USER: '{{secrets.rootUser}}',
+          MINIO_ROOT_PASSWORD: '{{secrets.rootPassword}}',
+        },
+        command: ['server', '/data', '--console-address', ':9001'],
+        volumes: [{ volume: 'data', target: '/data' }],
+        expose: [9000, 9001],
+      },
+    ],
   },
   {
+    schemaVersion: 'servus-blueprint/v1',
     id: 'umami',
     name: 'Umami Analytics',
-    category: 'analytics',
+    tagline: 'Cookie-free web analytics on PostgreSQL',
     description: 'Privacy-focused web analytics backed by a private PostgreSQL 17 database.',
+    category: 'analytics',
+    tags: ['analytics', 'privacy', 'postgres'],
     version: '2026-11-26.1',
-    images: ['ghcr.io/umami-software/umami:postgresql-v2.15.1', 'postgres:17-alpine'],
-    setup: 'Sign in with admin / umami and immediately change the default password.',
     publisher: 'Umami Software',
+    icon: 'umami',
+    homepage: 'https://umami.is',
+    license: 'MIT',
+    setup: 'Sign in with admin / umami and immediately change the default password.',
+    inputs: [],
+    secrets: [
+      { key: 'dbPass', format: 'base64url', bytes: 32 },
+      { key: 'appSecret', format: 'base64url', bytes: 32 },
+    ],
+    domains: [
+      {
+        key: 'primary',
+        label: 'Application domain',
+        service: 'app',
+        port: 3000,
+        primary: true,
+      },
+    ],
+    profiles: [
+      {
+        id: 'compact',
+        label: 'Compact',
+        services: { app: { cpus: 0.5, memoryMb: 256 }, database: { cpus: 0.5, memoryMb: 256 } },
+      },
+      {
+        id: 'standard',
+        label: 'Standard',
+        services: { app: { cpus: 1, memoryMb: 512 }, database: { cpus: 1, memoryMb: 512 } },
+      },
+      {
+        id: 'performance',
+        label: 'Performance',
+        services: { app: { cpus: 2, memoryMb: 1024 }, database: { cpus: 2, memoryMb: 1024 } },
+      },
+    ],
+    defaultProfile: 'standard',
+    files: [],
+    volumes: [{ name: 'database' }],
+    networks: [{ name: 'private', internal: true }],
+    services: [
+      {
+        name: 'app',
+        image: 'ghcr.io/umami-software/umami:postgresql-v2.15.1',
+        restart: 'unless-stopped',
+        resources: { cpus: 1, memoryMb: 512 },
+        environment: {
+          DATABASE_URL: 'postgresql://umami:{{secrets.dbPass}}@database:5432/umami',
+          DATABASE_TYPE: 'postgresql',
+          APP_SECRET: '{{secrets.appSecret}}',
+        },
+        networks: ['private'],
+        dependsOn: ['database'],
+        expose: [3000],
+      },
+      {
+        name: 'database',
+        image: 'postgres:17-alpine',
+        restart: 'unless-stopped',
+        resources: { cpus: 1, memoryMb: 512 },
+        environment: {
+          POSTGRES_DB: 'umami',
+          POSTGRES_USER: 'umami',
+          POSTGRES_PASSWORD: '{{secrets.dbPass}}',
+        },
+        volumes: [{ volume: 'database', target: '/var/lib/postgresql/data' }],
+        networks: ['private'],
+      },
+    ],
   },
   {
+    schemaVersion: 'servus-blueprint/v1',
     id: 'pocketbase',
     name: 'PocketBase',
-    category: 'backend',
+    tagline: 'Single-binary Go backend with SQLite & realtime',
     description: 'Lightweight Go backend with embedded SQLite, real-time subscriptions and admin dashboard.',
+    category: 'backend',
+    tags: ['baas', 'sqlite', 'api', 'realtime'],
     version: '2026-11-26.1',
-    images: ['ghcr.io/muchobien/pocketbase:0.25.8'],
-    setup: 'Open /_/ to create the first superuser account. All database files persist in the data volume.',
     publisher: 'PocketBase Community',
+    icon: 'pocketbase',
+    homepage: 'https://pocketbase.io',
+    license: 'MIT',
+    setup: 'Open /_/ to create the first superuser account. All database files persist in the data volume.',
+    inputs: [],
+    secrets: [],
+    domains: [
+      {
+        key: 'primary',
+        label: 'Application domain',
+        service: 'app',
+        port: 8090,
+        primary: true,
+      },
+    ],
+    profiles: [
+      { id: 'compact', label: 'Compact', services: { app: { cpus: 0.5, memoryMb: 256 } } },
+      { id: 'standard', label: 'Standard', services: { app: { cpus: 1, memoryMb: 512 } } },
+      { id: 'performance', label: 'Performance', services: { app: { cpus: 2, memoryMb: 1024 } } },
+    ],
+    defaultProfile: 'standard',
+    files: [],
+    volumes: [{ name: 'data' }],
+    networks: [],
+    services: [
+      {
+        name: 'app',
+        image: 'ghcr.io/muchobien/pocketbase:0.25.8',
+        restart: 'unless-stopped',
+        resources: { cpus: 1, memoryMb: 512 },
+        volumes: [{ volume: 'data', target: '/pb_data' }],
+        expose: [8090],
+      },
+    ],
   },
   {
+    schemaVersion: 'servus-blueprint/v1',
     id: 'vaultwarden',
     name: 'Vaultwarden',
-    category: 'security',
+    tagline: 'Bitwarden-compatible encrypted password vault',
     description: 'Bitwarden-compatible self-hosted password manager with persistent encrypted vault storage.',
+    category: 'security',
+    tags: ['passwords', 'bitwarden', 'vault'],
     version: '2026-11-26.1',
-    images: ['vaultwarden/server:1.33.2-alpine'],
-    setup: 'Enable HTTPS on this domain and create your account, then set SIGNUPS_ALLOWED=false.',
     publisher: 'Vaultwarden',
+    icon: 'vaultwarden',
+    homepage: 'https://github.com/dani-garcia/vaultwarden',
+    license: 'GPL-3.0',
+    setup: 'Enable HTTPS on this domain and create your account, then set SIGNUPS_ALLOWED=false.',
+    inputs: [
+      {
+        key: 'signupsAllowed',
+        label: 'Allow initial signups',
+        type: 'boolean',
+        default: true,
+      },
+    ],
+    secrets: [],
+    domains: [
+      {
+        key: 'primary',
+        label: 'Application domain',
+        service: 'app',
+        port: 80,
+        primary: true,
+        httpsDefault: true,
+      },
+    ],
+    profiles: [
+      { id: 'compact', label: 'Compact', services: { app: { cpus: 0.5, memoryMb: 256 } } },
+      { id: 'standard', label: 'Standard', services: { app: { cpus: 1, memoryMb: 512 } } },
+      { id: 'performance', label: 'Performance', services: { app: { cpus: 2, memoryMb: 1024 } } },
+    ],
+    defaultProfile: 'standard',
+    files: [],
+    volumes: [{ name: 'data' }],
+    networks: [],
+    services: [
+      {
+        name: 'app',
+        image: 'vaultwarden/server:1.33.2-alpine',
+        restart: 'unless-stopped',
+        resources: { cpus: 1, memoryMb: 512 },
+        environment: {
+          SIGNUPS_ALLOWED: '{{inputs.signupsAllowed|true}}',
+          WEBSOCKET_ENABLED: 'true',
+          DOMAIN: { value: 'https://{{domains.primary.host}}', when: { domainPresent: 'primary' } },
+        },
+        volumes: [{ volume: 'data', target: '/data' }],
+        expose: [80],
+      },
+    ],
   },
   {
+    schemaVersion: 'servus-blueprint/v1',
     id: 'gitea',
     name: 'Gitea',
-    category: 'developer',
+    tagline: 'Lightweight self-hosted Git forge',
     description: 'Self-hosted Git service with repositories, issues and pull requests persisted on disk.',
+    category: 'developer',
+    tags: ['git', 'repositories', 'issues'],
     version: '2026-11-26.1',
-    images: ['gitea/gitea:1.23-rootless'],
-    setup: 'Open the web UI to complete the initial installation using the built-in SQLite or an external database.',
     publisher: 'Gitea',
+    icon: 'gitea',
+    homepage: 'https://gitea.io',
+    license: 'MIT',
+    setup: 'Open the web UI to complete the initial installation using the built-in SQLite or an external database.',
+    inputs: [],
+    secrets: [],
+    domains: [
+      {
+        key: 'primary',
+        label: 'Application domain',
+        service: 'app',
+        port: 3000,
+        primary: true,
+      },
+    ],
+    profiles: [
+      { id: 'compact', label: 'Compact', services: { app: { cpus: 0.5, memoryMb: 512 } } },
+      { id: 'standard', label: 'Standard', services: { app: { cpus: 1, memoryMb: 512 } } },
+      { id: 'performance', label: 'Performance', services: { app: { cpus: 2, memoryMb: 1536 } } },
+    ],
+    defaultProfile: 'standard',
+    files: [],
+    volumes: [{ name: 'data' }],
+    networks: [],
+    services: [
+      {
+        name: 'app',
+        image: 'gitea/gitea:1.23-rootless',
+        restart: 'unless-stopped',
+        resources: { cpus: 1, memoryMb: 512 },
+        environment: {
+          USER_UID: '1000',
+          USER_GID: '1000',
+        },
+        volumes: [{ volume: 'data', target: '/var/lib/gitea' }],
+        expose: [3000],
+      },
+    ],
   },
   {
+    schemaVersion: 'servus-blueprint/v1',
     id: 'metabase',
     name: 'Metabase',
-    category: 'analytics',
+    tagline: 'Self-hosted BI and SQL dashboards',
     description: 'Self-hosted business intelligence and SQL dashboards with persistent metadata.',
+    category: 'analytics',
+    tags: ['bi', 'sql', 'dashboards'],
     version: '2026-11-26.1',
-    images: ['metabase/metabase:v0.52.8'],
-    setup: 'Open the web UI to run the first-time setup wizard and connect your PostgreSQL or MySQL databases.',
     publisher: 'Metabase',
+    icon: 'metabase',
+    homepage: 'https://www.metabase.com',
+    setup: 'Open the web UI to run the first-time setup wizard and connect your PostgreSQL or MySQL databases.',
+    inputs: [],
+    secrets: [],
+    domains: [
+      {
+        key: 'primary',
+        label: 'Application domain',
+        service: 'app',
+        port: 3000,
+        primary: true,
+      },
+    ],
+    profiles: [
+      { id: 'compact', label: 'Compact', services: { app: { cpus: 1, memoryMb: 1024 } } },
+      { id: 'standard', label: 'Standard', services: { app: { cpus: 1, memoryMb: 1024 } } },
+      { id: 'performance', label: 'Performance', services: { app: { cpus: 2, memoryMb: 2048 } } },
+    ],
+    defaultProfile: 'standard',
+    files: [],
+    volumes: [{ name: 'data' }],
+    networks: [],
+    services: [
+      {
+        name: 'app',
+        image: 'metabase/metabase:v0.52.8',
+        restart: 'unless-stopped',
+        resources: { cpus: 1, memoryMb: 1024 },
+        environment: {
+          MB_DB_FILE: '/metabase-data/metabase.db',
+        },
+        volumes: [{ volume: 'data', target: '/metabase-data' }],
+        expose: [3000],
+      },
+    ],
   },
 ];
+
+export const BUNDLED_BLUEPRINTS: ServusBlueprintV1[] = rawBundledBlueprints.map(raw => {
+  const parsed = servusBlueprintSchema.parse(raw);
+  validateBlueprintIntegrity(parsed);
+  return parsed;
+});
+
+export const APPLICATION_TEMPLATES: ApplicationTemplate[] = BUNDLED_BLUEPRINTS.map(blueprint =>
+  toPublicTemplateSummary(blueprint, 'bundled'),
+);

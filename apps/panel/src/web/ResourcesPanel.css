@@ -1,0 +1,626 @@
+/* ==========================================================================
+   Servus Service Resources & Replicas Panel
+   Full-Width Architectural Compute & Scaling Controls (Light + Dark)
+   ========================================================================== */
+
+.sv-res-form {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Header + Live Total Footprint Strip */
+.sv-res-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+}
+
+.sv-res-head-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.sv-res-head-copy h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--sv-ink);
+}
+
+.sv-res-head-copy p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--sv-muted);
+  line-height: 1.45;
+}
+
+.sv-res-footprint {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0;
+  border: 1px solid var(--sv-border);
+  border-radius: 10px;
+  background: var(--sv-card-subtle);
+  overflow: hidden;
+}
+
+.sv-res-fp-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 7px 13px;
+  min-width: 92px;
+}
+
+.sv-res-fp-cell + .sv-res-fp-cell {
+  border-inline-start: 1px solid var(--sv-border);
+}
+
+.sv-res-fp-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sv-muted);
+}
+
+.sv-res-fp-value {
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--sv-ink);
+  white-space: nowrap;
+}
+
+.sv-res-fp-value.is-muted {
+  color: var(--sv-muted);
+  font-weight: 550;
+}
+
+/* Fieldset Groups */
+.sv-res-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sv-res-legend {
+  padding: 0;
+  margin: 0 0 2px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--sv-muted);
+}
+
+.sv-res-compute-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.sv-res-scaling-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.35fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+/* Individual Control Card */
+.sv-res-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 12px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-bg);
+  min-width: 0;
+}
+
+.sv-res-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sv-res-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sv-res-card-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-muted);
+  flex-shrink: 0;
+}
+
+.sv-res-card-title label,
+.sv-res-card-title > span.sv-res-card-label {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--sv-ink);
+  margin: 0;
+}
+
+.sv-res-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--sv-muted);
+  white-space: nowrap;
+}
+
+.sv-res-pill.is-set {
+  background: var(--sv-emerald-soft);
+  border-color: light-dark(rgba(12, 138, 108, 0.24), rgba(46, 205, 167, 0.28));
+  color: var(--sv-emerald-ink);
+}
+
+/* Numeric Input with Inline Unit Suffix */
+.sv-res-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.sv-res-input-wrap input {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 76px 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--sv-border-strong);
+  background: var(--sv-input-bg, var(--sv-card-subtle));
+  color: var(--sv-ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+  box-sizing: border-box;
+}
+
+.sv-res-input-wrap input::placeholder {
+  color: var(--sv-muted);
+  font-family: var(--sv-font-sans, inherit);
+  font-size: 12.5px;
+}
+
+.sv-res-input-wrap input:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 1px;
+  border-color: var(--sv-primary);
+}
+
+.sv-res-input-wrap input:user-invalid {
+  border-color: var(--sv-danger);
+  background: var(--sv-danger-soft);
+}
+
+.sv-res-input-suffix {
+  position: absolute;
+  inset-inline-end: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.sv-res-unit {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sv-muted);
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: var(--sv-card-bg);
+  border: 1px solid var(--sv-border);
+}
+
+.sv-res-clear-btn {
+  pointer-events: auto;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--sv-muted);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .sv-res-clear-btn:hover {
+    background: var(--sv-hover);
+    color: var(--sv-ink);
+  }
+}
+
+.sv-res-clear-btn:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 1px;
+}
+
+/* Preset Chips */
+.sv-res-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sv-res-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 27px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+  color: var(--sv-ink-2);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sv-res-chip[aria-pressed="true"] {
+  border-color: light-dark(rgba(12, 138, 108, 0.36), rgba(46, 205, 167, 0.38));
+  background: var(--sv-emerald-soft);
+  color: var(--sv-emerald-ink);
+  font-weight: 650;
+}
+
+@media (hover: hover) {
+  .sv-res-chip:not(:disabled):hover {
+    background: var(--sv-hover);
+    border-color: var(--sv-border-strong);
+    color: var(--sv-ink);
+  }
+}
+
+.sv-res-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sv-res-chip:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 2px;
+}
+
+.sv-res-help {
+  margin: 0;
+  font-size: 12px;
+  color: var(--sv-muted);
+  line-height: 1.45;
+}
+
+/* Replica Stepper + Visual Slots */
+.sv-res-stepper-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.sv-res-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--sv-border-strong);
+  border-radius: 9px;
+  background: var(--sv-input-bg, var(--sv-card-subtle));
+  overflow: hidden;
+}
+
+.sv-res-step-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--sv-ink);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .sv-res-step-btn:not(:disabled):hover {
+    background: var(--sv-hover);
+  }
+}
+
+.sv-res-step-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.sv-res-step-btn:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: -2px;
+}
+
+.sv-res-stepper input {
+  width: 54px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-inline: 1px solid var(--sv-border);
+  border-radius: 0;
+  background: var(--sv-card-bg);
+  color: var(--sv-ink);
+  text-align: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  appearance: textfield;
+}
+
+.sv-res-stepper input::-webkit-outer-spin-button,
+.sv-res-stepper input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.sv-res-stepper input:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: -2px;
+}
+
+.sv-res-slots {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sv-res-slot-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  border: 1px solid var(--sv-border-strong);
+  background: var(--sv-card-subtle);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.sv-res-slot-dot.is-active {
+  background: var(--sv-emerald);
+  border-color: var(--sv-emerald);
+}
+
+/* Restart Policy Visible Radio Cards (modern-web-guidance: forms) */
+.sv-res-policy-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sv-res-policy-fieldset > legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.sv-res-policy-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sv-res-policy-opt {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+  cursor: pointer;
+  margin: 0;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.sv-res-policy-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sv-res-policy-opt input[type="radio"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--sv-emerald-ink);
+  cursor: pointer;
+}
+
+.sv-res-policy-opt:has(input:checked) {
+  border-color: light-dark(rgba(12, 138, 108, 0.45), rgba(46, 205, 167, 0.48));
+  background: var(--sv-emerald-soft);
+}
+
+.sv-res-policy-opt:has(input:focus-visible) {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .sv-res-policy-opt:not(:has(input:disabled)):hover {
+    border-color: var(--sv-border-strong);
+  }
+}
+
+.sv-res-policy-opt strong {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--sv-ink);
+}
+
+.sv-res-policy-opt small {
+  font-size: 11.5px;
+  color: var(--sv-muted);
+  line-height: 1.35;
+}
+
+/* Action Footer Bar */
+.sv-res-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+}
+
+.sv-res-footer-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--sv-muted);
+}
+
+.sv-res-footer-note.is-dirty {
+  color: var(--sv-warn);
+  font-weight: 550;
+}
+
+.sv-res-footer-note.is-saved {
+  color: var(--sv-emerald-ink);
+  font-weight: 550;
+}
+
+.sv-res-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.sv-res-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+.sv-res-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--sv-border-strong);
+  background: var(--sv-card-bg);
+  color: var(--sv-ink-2);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .sv-res-btn-ghost:not(:disabled):hover {
+    background: var(--sv-hover);
+    color: var(--sv-ink);
+  }
+}
+
+.sv-res-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--sv-primary);
+  color: var(--sv-primary-ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .sv-res-btn-primary:not(:disabled):hover {
+    background: var(--sv-primary-hover);
+  }
+}
+
+.sv-res-btn-primary:disabled,
+.sv-res-btn-ghost:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sv-res-btn-primary:focus-visible,
+.sv-res-btn-ghost:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .sv-res-input-wrap input,
+  .sv-res-stepper input {
+    font-size: max(1rem, 1em);
+  }
+}
+
+@media (max-width: 960px) {
+  .sv-res-compute-grid,
+  .sv-res-scaling-grid,
+  .sv-res-policy-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

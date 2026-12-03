@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Activity } from "lucide-react";
 import type { MetricsWindow, Service, ServiceMetricPoint, ServiceMetricsHistory } from "../shared/types.js";
 import { api } from "./api.js";
 import { FeatureError } from "./feature-ui.js";
@@ -172,7 +173,10 @@ export function ServiceMetricsHistoryPanel({ service }: { service: Service }) {
   return (
     <div className="metrics-history" role="region" aria-label="Historical metrics">
       <div className="metrics-history-header">
-        <h3>History ({window})</h3>
+        <div className="card-heading metrics-history-heading">
+          <Activity size={18} aria-hidden="true" />
+          <h2>Usage history ({window})</h2>
+        </div>
         <div
           className="metrics-window-group"
           role="group"

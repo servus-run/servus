@@ -1,12 +1,14 @@
 import { Fragment, useId, useMemo, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Activity, Box, Database, Folder, HardDrive, Layers, RefreshCw, Search, X, Zap } from "lucide-react";
+import { Activity, Box, Database, Folder, Layers, RefreshCw, Search, X, Zap } from "lucide-react";
 import type { Project } from "../shared/types.js";
-import type { DockerDiskUsage, HostAuditEvent } from "../shared/host-admin.js";
 import { api, errorMessage } from "./api.js";
 import { HostSparklines } from "./HostSparklines.js";
 import { useI18n } from "./i18n.js";
+import { MonitorDockerEvents } from "./MonitorDockerEvents.js";
+import { MonitorStoragePanel } from "./MonitorStoragePanel.js";
+import "./MonitorPage.css";
 
 interface MonitorWorkloadItem {
   id: string;
@@ -144,6 +146,7 @@ function WorkloadRow({ item, showProjectPrefix }: { item: MonitorWorkloadItem; s
 
 export function MonitorPage({ projects: _projects, admin }: { projects?: Project[]; admin: boolean }) {
   const { t, locale } = useI18n();
+  const queryClient = useQueryClient();
   const tableCaptionId = useId();
   const [tab, setTab] = useState<"services" | "events" | "storage">("services");
   const [search, setSearch] = useState("");
@@ -161,20 +164,7 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
     placeholderData: keepPreviousData,
   });
 
-  const eventsQuery = useQuery({
-    queryKey: ["monitor-host-events"],
-    queryFn: ({ signal }) => api<{ events: HostAuditEvent[] }>("/host/events?limit=60", { signal }),
-    enabled: admin && tab === "events",
-    refetchInterval: 10_000,
-    retry: false,
-  });
-
-  const usageQuery = useQuery({
-    queryKey: ["host-docker-usage"],
-    queryFn: ({ signal }) => api<DockerDiskUsage>("/host/docker/usage", { signal }),
-    enabled: admin && tab === "storage",
-    retry: false,
-  });
+  const storageFetching = useIsFetching({ queryKey: ["monitor-storage"] }) > 0;
 
   const toggleSort = (nextKey: SortKey) => {
     let nextDir: SortDir;
@@ -263,8 +253,8 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
 
       <HostSparklines />
 
-      <div className="sv-framed-card">
-        <div className="sv-framed-head">
+      <section className="sv-monitor-section" aria-label="Monitor views">
+        <div className="sv-monitor-tabs-bar">
           <div className="sv-segmented" role="tablist" aria-label="Monitor views">
             <button
               type="button"
@@ -314,19 +304,19 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
               <button
                 type="button"
                 className="button button-small"
-                onClick={() => void usageQuery.refetch()}
-                disabled={usageQuery.isFetching}
+                onClick={() => void queryClient.refetchQueries({ queryKey: ["monitor-storage"] })}
+                disabled={storageFetching}
               >
                 <RefreshCw size={13} aria-hidden="true" /> Refresh
               </button>
               <Link to="/settings" hash="host-administration" className="button button-small">
-                Cleanup &amp; Console
+                Manage cleanup
               </Link>
             </div>
           ) : null}
         </div>
 
-        <div className="sv-framed-body">
+        <div className="sv-monitor-content">
           {tab === "services" ? (
             workloadsQuery.error && !workloadsQuery.data ? (
               <div className="error-notice" role="alert">{errorMessage(workloadsQuery.error)}</div>
@@ -432,62 +422,13 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
                 <span>No services deployed yet. Create a service inside any project to monitor live resource usage.</span>
               </div>
             )
-          ) : tab === "events" ? (
-            eventsQuery.error ? (
-              <div className="error-notice" role="alert">{errorMessage(eventsQuery.error)}</div>
-            ) : eventsQuery.isPending ? (
-              <p className="servus-help">Loading host events…</p>
-            ) : Array.isArray(eventsQuery.data?.events) && eventsQuery.data.events.length ? (
-              <div className="sv-events-feed">
-                {eventsQuery.data.events.map((ev) => (
-                  <div key={ev.id} className="sv-event-row">
-                    <div>
-                      <strong className="mono">{ev.operation}</strong>
-                      <small>{ev.actorEmail ?? "system"} · {ev.resourceId.slice(0, 12)}</small>
-                    </div>
-                    <time className="mono">{new Date(ev.createdAt).toLocaleString()}</time>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="sv-empty-inline">
-                <Activity size={20} aria-hidden="true" />
-                <span>No recent host events recorded.</span>
-              </div>
-            )
-          ) : usageQuery.error ? (
-            <div className="error-notice" role="alert">{errorMessage(usageQuery.error)}</div>
-          ) : usageQuery.data?.images && usageQuery.data?.containers && usageQuery.data?.volumes && usageQuery.data?.buildCache ? (
-            <div className="host-storage-kpis" style={{ marginBottom: 0 }}>
-              <div className="host-storage-kpi">
-                <span>Images ({usageQuery.data.images.count})</span>
-                <strong className="mono">{formatBytes(usageQuery.data.images.totalSizeBytes)}</strong>
-                <small>{formatBytes(usageQuery.data.images.reclaimableBytes)} reclaimable</small>
-              </div>
-              <div className="host-storage-kpi">
-                <span>Containers</span>
-                <strong className="mono">{formatBytes(usageQuery.data.containers.totalSizeBytes)}</strong>
-                <small>{usageQuery.data.containers.runningCount} running · {usageQuery.data.containers.stoppedCount} stopped</small>
-              </div>
-              <div className="host-storage-kpi">
-                <span>Volumes ({usageQuery.data.volumes.count})</span>
-                <strong className="mono">{formatBytes(usageQuery.data.volumes.totalSizeBytes)}</strong>
-                <small>{usageQuery.data.volumes.activeCount} active (protected)</small>
-              </div>
-              <div className="host-storage-kpi">
-                <span>Build cache ({usageQuery.data.buildCache.count})</span>
-                <strong className="mono">{formatBytes(usageQuery.data.buildCache.totalSizeBytes)}</strong>
-                <small>{formatBytes(usageQuery.data.buildCache.reclaimableBytes)} reclaimable</small>
-              </div>
-            </div>
-          ) : (
-            <div className="sv-empty-inline">
-              <HardDrive size={20} aria-hidden="true" />
-              <span>Loading Docker storage usage…</span>
-            </div>
-          )}
+          ) : tab === "events" && admin ? (
+            <MonitorDockerEvents />
+          ) : tab === "storage" && admin ? (
+            <MonitorStoragePanel />
+          ) : null}
         </div>
-      </div>
+      </section>
     </div>
   );
 }

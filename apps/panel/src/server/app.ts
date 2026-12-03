@@ -19,7 +19,7 @@ import { inspectDomainDns } from './domain-dns.js';
 import { inspectDomainTls } from './domain-tls.js';
 import { canonicalDnsName } from '../agent/acme/dns01.js';
 import { nameSchema, normalizeServiceInput, parseServicePatch, validateConfiguration } from './configuration.js';
-import { agentRequest as defaultAgentRequest, agentDatabaseExport, agentDatabaseUpload, AgentRequestError } from '../agent/client.js';
+import { agentRequest as defaultAgentRequest, agentStream as defaultAgentStream, agentDatabaseExport, agentDatabaseUpload, AgentRequestError } from '../agent/client.js';
 import { registerConsole } from './console.js';
 import { HostDomainManager, registerHostDomainRoutes, withAutomaticHostDomain, type HostDomainOptions } from './host-domain.js';
 import { isHostApplication } from '../shared/host-domain.js';
@@ -48,6 +48,7 @@ import { registerTwoFactor } from './two-factor.js';
 import { registerCompose } from './compose.js';
 import { registerDeployWebhooks } from './deploy-webhooks.js';
 import { registerTemplates } from './templates.js';
+import type { TemplateCatalogOptions } from './templates-catalog.js';
 import { registerSecurity } from './security.js';
 import type { SecurityStore } from './security-store.js';
 import { startLegacyRecovery, legacyRecoveryStatus, UpdaterClientError } from './updater-client.js';
@@ -88,7 +89,7 @@ export function expandPublicIpOrigins(origins: Iterable<string>): Set<string> {
 export interface AppOptions {
   dataDir: string; webDir?: string; store?: Store; securityStore?: SecurityStore; logger?: boolean;
   runtimeStatus?: () => Promise<RuntimeStatus>; allowedOrigins?: string[]; allowDefaultPortIpOrigins?: boolean; secureCookies?: boolean;
-  agentRequest?:typeof defaultAgentRequest; agentConnection?:{socketPath:string;token:string};
+  agentRequest?:typeof defaultAgentRequest; agentStream?:typeof defaultAgentStream; agentConnection?:{socketPath:string;token:string};
   databaseExport?:typeof agentDatabaseExport;
   trustedProxySecret?: string;
   maintenance?: MaintenanceGate;
@@ -97,6 +98,7 @@ export interface AppOptions {
   updaterCurrentVersion?: string;
   installationBackupApprovalSecretPath?: string;
   hostDomains?:HostDomainOptions;
+  templatesCatalog?: TemplateCatalogOptions;
   metricsCollector?: { start?: boolean; intervalMs?: number; now?: () => Date; maxRows?: number };
   logsCollector?: { start?: boolean; intervalMs?: number; now?: () => Date; maxRows?: number };
   alertsEvaluator?: { start?: boolean; intervalMs?: number; now?: () => Date; fetch?: typeof fetch };
@@ -277,7 +279,15 @@ export async function createApp(options: AppOptions) {
   const workspaceExtras=registerWorkspaceExtras(app,{store,session,projectAccess,administrator,agentRequest:runtimeRequest,agentConnection:options.agentConnection});
   const alerts=registerAlerts(app,{store,administrator,metricsHistory,agentRequest:runtimeRequest,agentConnection:options.agentConnection,maintenance,startEvaluator:options.alertsEvaluator?.start,intervalMs:options.alertsEvaluator?.intervalMs,now:options.alertsEvaluator?.now,fetch:options.alertsEvaluator?.fetch});
   const compose=registerCompose(app,{store,session:req=>session(req,!['GET','HEAD','OPTIONS'].includes(req.method)),projectAccess,agentRequest:runtimeRequest,agentConnection:options.agentConnection,maintenance,onDeployFailed:event=>alerts.notifyDeployFailure({kind:'compose',...event})});
-  registerTemplates(app,{session,projectAccess,createWorkload:compose.createWorkload});
+  registerTemplates(app, {
+    session,
+    administrator,
+    projectAccess,
+    createWorkload: compose.createWorkload,
+    store,
+    hostDomains,
+    templatesCatalog: options.templatesCatalog,
+  });
   await registerDeployWebhooks(app,{store,serviceAccess,workspaceExtras});
   registerHostDomainRoutes(app,hostDomains,session);
   registerUpdates(app,{administrator,socketPath:options.updaterSocketPath,applyEnabled:options.updaterApplyEnabled,currentVersion:options.updaterCurrentVersion ?? BUILD_INFO.version});
@@ -285,7 +295,7 @@ export async function createApp(options: AppOptions) {
   registerSecurity(app,{store,securityStore:options.securityStore,session,administrator,serviceAccess,agentRequest:runtimeRequest,agentConnection:options.agentConnection,prefix});
   registerSourceUploads(app,{dataDir:options.dataDir,store,session,projectAccess});
   registerRemoteMcp(app,apiTokens,store);
-  registerHostAdmin(app,{store,administrator,allowedOrigins,agentConnection:options.agentConnection,runtimeRequest,maintenance,onUpgrade:req=>{upgrades.add(req);requestReleases.get(req)?.();}});
+  registerHostAdmin(app,{store,administrator,agentConnection:options.agentConnection,runtimeRequest,runtimeStream:options.agentStream??defaultAgentStream,maintenance,onReadOnlyStream:req=>{readOnlyStreams.add(req);}});
   registerDbAdminTools(app,{store,serviceAccess,runtimeRequest,agentConnection:options.agentConnection});
   registerPlatformSettings(app,{dataDir:options.dataDir,store,administrator});
   registerProjectTransfer(app,{dataDir:options.dataDir,store,session,projectAccess,administrator,createComposeWorkload:compose.createWorkload});
@@ -314,10 +324,10 @@ export async function createApp(options: AppOptions) {
     if (configuration.source?.type === 'git' && configuration.source.sharedGithub && user.role !== 'admin') throw new AppError('FORBIDDEN','Only administrators can configure the shared GitHub connection',403);
     if(configuration.source?.type==='git'&&configuration.source.ssh&&user.role!=='admin')throw new AppError('FORBIDDEN','Only administrators can configure SSH deploy keys and trusted host keys',403);
   }
-  function approveDatabaseAccess(user:User, configuration:import('../shared/types.js').ServiceConfiguration) {
+  function approveDatabaseAccess(user:User, configuration:Pick<import('../shared/types.js').ServiceConfiguration, 'databaseAccess'>) {
     if(configuration.databaseAccess!==undefined && user.role!=='admin')throw new AppError('FORBIDDEN','Only administrators can configure external database access',403);
   }
-  function approvePublishedPorts(user:User, configuration:import('../shared/types.js').ServiceConfiguration) {
+  function approvePublishedPorts(user:User, configuration:Pick<import('../shared/types.js').ServiceConfiguration, 'ports'>) {
     if(configuration.ports?.length && user.role!=='admin')throw new AppError('FORBIDDEN','Only administrators can publish host TCP/UDP ports',403);
   }
   function approveUploadSource(projectId: string, configuration: { source?: import('../shared/types.js').SourceConfig }) {

@@ -6,10 +6,19 @@ import { MaintenanceGate } from './maintenance.js';
 import { startSupervisorControl, supervisorConfig } from '../shared/supervisor-entrypoint.js';
 import { lifecycleAllowsWork } from '../shared/lifecycle-gate.js';
 import { hostDomainOptions } from './host-domain-config.js';
+import { resolveTemplatesCatalogUrl } from './templates-catalog.js';
 
+const DEFAULT_PUBLIC_TEMPLATES_CATALOG_URL = 'https://templates.servus.run/catalog.json';
 const controlConfig = supervisorConfig(process.env);
 const maintenance = controlConfig ? new MaintenanceGate(lifecycleAllowsWork) : undefined;
 const dataDir = resolve(process.env.PANEL_DATA_DIR ?? '.data');
+const hostDomains = hostDomainOptions(process.env,Boolean(controlConfig));
+const allowLocalTemplatesHttp = process.env.NODE_ENV !== 'production';
+const rawTemplatesCatalog = process.env.PANEL_TEMPLATES_CATALOG_URL?.trim() || process.env.PANEL_TEMPLATES_API_URL?.trim();
+const templatesCatalogUrl =
+  rawTemplatesCatalog && ['off', 'disabled', 'none'].includes(rawTemplatesCatalog.toLowerCase())
+    ? undefined
+    : rawTemplatesCatalog || DEFAULT_PUBLIC_TEMPLATES_CATALOG_URL;
 const app = await createApp({
   dataDir,
   webDir: resolve(process.env.PANEL_WEB_DIR || resolve(import.meta.dirname, '../../dist/web')),
@@ -23,7 +32,14 @@ const app = await createApp({
   updaterSocketPath: process.env.PANEL_UPDATER_SOCKET,
   updaterApplyEnabled: process.env.PANEL_UPDATER_APPLY_ENABLED === 'true',
   installationBackupApprovalSecretPath: controlConfig?.secretPath,
-  hostDomains:hostDomainOptions(process.env,Boolean(controlConfig)),
+  hostDomains,
+  templatesCatalog: templatesCatalogUrl
+    ? {
+        dataDir,
+        catalogUrl: resolveTemplatesCatalogUrl(templatesCatalogUrl, allowLocalTemplatesHttp),
+        allowLocalHttp: allowLocalTemplatesHttp,
+      }
+    : undefined,
 });
 await app.listen({host:process.env.PANEL_HOST ?? '127.0.0.1',port:Number(process.env.PANEL_PORT ?? 4180)});
 const control = startSupervisorControl(controlConfig, 'api', async timeout => {

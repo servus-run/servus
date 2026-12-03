@@ -1,0 +1,938 @@
+/* Scoped rules for the Source tab so legacy styles.css / servus-theme.css
+   defaults never leak hardcoded light surfaces or narrow max-widths. */
+
+form.source-panel.configuration-card {
+  display: grid;
+  gap: 18px;
+  inline-size: 100%;
+  max-inline-size: none;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  min-inline-size: 0;
+}
+
+form.source-panel .source-fields {
+  display: grid;
+  gap: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+form.source-panel .source-fields:disabled {
+  opacity: 0.72;
+}
+
+.sv-source-card {
+  display: grid;
+  gap: 18px;
+  padding: 22px 24px;
+  min-inline-size: 0;
+}
+
+.sv-source-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding-block-end: 16px;
+  border-block-end: 1px solid var(--sv-border);
+}
+
+.sv-source-card-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+.sv-source-card-icon {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 38px;
+  block-size: 38px;
+  flex: none;
+  border-radius: 12px;
+  background: var(--sv-frame-bg);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-ink);
+}
+
+.sv-source-card-title-group h2,
+.sv-source-card-title-group h3 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--sv-ink);
+  line-height: 1.3;
+}
+
+.sv-source-card-title-group p {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--sv-muted);
+}
+
+.sv-source-card-header .source-status {
+  margin-inline-start: auto;
+}
+
+.sv-source-builder-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+  color: var(--sv-ink-2);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sv-source-card-body {
+  display: grid;
+  gap: 16px;
+  min-inline-size: 0;
+}
+
+/* Segmented Source Switcher */
+form.source-panel .source-choice-detailed {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+form.source-panel .source-choice-detailed legend {
+  margin-block-end: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sv-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+form.source-panel .source-choice-detailed .source-choice-options {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--sv-frame-bg);
+  border: 1px solid var(--sv-border);
+  max-inline-size: 100%;
+}
+
+form.source-panel .source-choice-detailed .source-choice-option {
+  position: relative;
+  display: inline-flex !important;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+form.source-panel .source-choice-detailed .source-choice-option > .source-choice-content {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-block-size: 36px;
+  block-size: auto;
+  padding: 0 13px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--sv-muted);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: none;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+form.source-panel .source-choice-detailed .source-choice-option > .source-choice-content > svg:first-child {
+  flex: none;
+  margin: 0;
+}
+
+form.source-panel
+  .source-choice-detailed
+  .source-choice-option:hover
+  input:not(:checked, :disabled)
+  + .source-choice-content {
+  background: var(--sv-hover);
+  border-color: transparent;
+  color: var(--sv-ink);
+}
+
+form.source-panel .source-choice-detailed .source-choice-option input:checked + .source-choice-content {
+  background: var(--sv-card-bg);
+  border-color: var(--sv-border-strong);
+  color: var(--sv-ink);
+  font-weight: 620;
+  box-shadow: var(--sv-shadow-xs);
+}
+
+form.source-panel
+  .source-choice-detailed
+  .source-choice-option
+  input:focus-visible
+  + .source-choice-content {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 2px;
+}
+
+/* Inputs, Fields & Passwords */
+form.source-panel .source-field {
+  display: grid;
+  gap: 6px;
+  max-inline-size: none;
+  margin-block-end: 0;
+  min-inline-size: 0;
+}
+
+form.source-panel .source-field > label,
+.sv-source-ssh-key-head > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  color: var(--sv-ink);
+  font-size: 13px;
+  font-weight: 550;
+}
+
+form.source-panel .source-field > small {
+  display: block;
+  margin: 0;
+  color: var(--sv-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+form.source-panel .source-field > input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+form.source-panel
+  .sv-source-password-wrap
+  > input:not([type="checkbox"]):not([type="radio"]):not([type="color"]) {
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  block-size: 40px;
+  min-block-size: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--sv-input-border);
+  border-radius: 10px;
+  background: var(--sv-input-bg);
+  color: var(--sv-ink);
+  font-size: 13.5px;
+  line-height: 1.45;
+  box-shadow: none;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+form.source-panel
+  .sv-source-password-wrap
+  > input:not([type="checkbox"]):not([type="radio"]):not([type="color"]) {
+  padding-inline-end: 42px;
+}
+
+form.source-panel .source-field :is(input, textarea):not([type="checkbox"]):not([type="radio"]):not([type="color"]):hover:not(:disabled):not(:focus):not([readonly]) {
+  background: var(--sv-input-bg-hover);
+  border-color: var(--sv-input-border-hover);
+}
+
+form.source-panel .source-field :is(input, textarea):not([type="checkbox"]):not([type="radio"]):not([type="color"]):is(:focus, :focus-visible) {
+  outline: 2px solid transparent;
+  outline-offset: 0;
+  background: var(--sv-input-bg-focus);
+  border-color: var(--sv-primary);
+  box-shadow: var(--sv-input-focus-shadow), var(--sv-input-focus-glow);
+}
+
+form.source-panel
+  .source-field
+  :is(input, textarea):not([type="checkbox"]):not([type="radio"]):not([type="color"])[aria-invalid="true"] {
+  border-color: var(--sv-danger);
+  background: var(--sv-input-bg);
+}
+
+form.source-panel
+  .source-field
+  :is(input, textarea):not([type="checkbox"]):not([type="radio"]):not([type="color"])[aria-invalid="true"]:is(:focus, :focus-visible) {
+  border-color: var(--sv-danger);
+  box-shadow:
+    inset 0 0 0 0.5px var(--sv-danger),
+    0 2px 10px -2px color-mix(in oklab, var(--sv-danger) 24%, transparent);
+}
+
+form.source-panel .source-field > small.source-field-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 2px 0 0;
+  color: var(--sv-danger);
+  overflow-wrap: anywhere;
+}
+
+form.source-panel .source-field > input:disabled,
+form.source-panel .sv-source-password-wrap > input:disabled {
+  background: var(--sv-card-subtle);
+  color: var(--sv-muted);
+  border-color: var(--sv-border);
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.sv-source-password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+}
+
+.sv-source-password-wrap .sv-ui-input-icon-btn {
+  position: absolute;
+  inset-inline-end: 5px;
+}
+
+.sv-source-field-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sv-source-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+  color: var(--sv-ink-2);
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+/* GitHub Preview Banner & Connections */
+.sv-source-repo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--sv-info-soft);
+  border: 1px solid var(--sv-info-border);
+  color: var(--sv-ink);
+  font-size: 13px;
+  min-inline-size: 0;
+}
+
+.sv-source-repo-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  color: var(--sv-ink);
+  font-weight: 550;
+  text-decoration: none;
+}
+
+.sv-source-repo-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.sv-source-repo-link span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sv-source-repo-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.sv-source-repo-settings-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--sv-primary-ink-soft);
+  text-decoration: none;
+}
+
+.sv-source-repo-settings-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+form.source-panel .source-connection {
+  margin-block-end: 0;
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-ink-2);
+}
+
+form.source-panel .source-connection a {
+  color: var(--sv-primary-ink-soft);
+}
+
+/* Auth & SSH Cards */
+form.source-panel .source-auth {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--sv-border);
+  border-radius: 14px;
+  background: var(--sv-card-subtle);
+  min-inline-size: 0;
+}
+
+form.source-panel .source-auth > legend {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+form.source-panel .source-auth > label.checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 13px 15px;
+  min-block-size: 48px;
+  color: var(--sv-ink);
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+form.source-panel .source-auth .source-private-toggle {
+  min-block-size: 56px;
+  padding: 12px 15px;
+}
+
+form.source-panel .source-auth .source-private-toggle strong {
+  color: var(--sv-ink);
+  font-size: 13px;
+}
+
+form.source-panel .source-auth .source-private-toggle small {
+  color: var(--sv-muted);
+}
+
+form.source-panel .source-credentials {
+  display: grid;
+  gap: 14px;
+  padding: 14px 15px 15px;
+  border-block-start: 1px solid var(--sv-border);
+}
+
+.source-cred-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  min-inline-size: 0;
+}
+
+.sv-source-ssh-intro {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 13px 15px;
+  border-block-end: 1px solid var(--sv-border);
+  color: var(--sv-muted);
+}
+
+.sv-source-ssh-intro > svg {
+  flex: none;
+  margin-block-start: 2px;
+}
+
+.sv-source-ssh-intro > p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--sv-ink-2);
+}
+
+.sv-source-ssh-body {
+  display: grid;
+  gap: 14px;
+  padding: 14px 15px 15px;
+}
+
+.sv-source-ssh-key-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sv-source-copy-status {
+  font-size: 12px;
+  color: var(--sv-emerald-ink);
+  min-block-size: 16px;
+}
+
+.sv-source-ssh-rotate {
+  margin: 0;
+}
+
+.sv-source-inline-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--sv-warn-surface);
+  border: 1px solid var(--sv-warn-border);
+  border-inline-start: 3px solid var(--sv-warn-bar);
+  color: var(--sv-ink);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.sv-source-inline-note svg {
+  color: var(--sv-warn);
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.sv-source-inline-note p {
+  margin: 0;
+}
+
+form.source-panel textarea.sv-source-textarea,
+form.source-panel textarea.sv-source-code-editor {
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--sv-input-border);
+  border-radius: 10px;
+  background: var(--sv-input-bg);
+  color: var(--sv-ink);
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+form.source-panel textarea.sv-source-code-editor {
+  min-block-size: 210px;
+  tab-size: 2;
+}
+
+/* Inline Dockerfile Starter Bar */
+.sv-source-template-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.sv-source-template-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sv-source-template-label {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--sv-muted);
+  margin-inline-end: 4px;
+}
+
+.sv-source-line-count {
+  font-size: 12px;
+  color: var(--sv-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Upload Active Card & History */
+.sv-source-upload-active {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--sv-emerald-soft);
+  border: 1px solid color-mix(in oklab, var(--sv-emerald-ink) 32%, transparent);
+  color: var(--sv-ink);
+}
+
+.sv-source-upload-active-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-inline-size: 0;
+}
+
+.sv-source-upload-active-main > svg {
+  color: var(--sv-emerald-ink);
+  flex: none;
+}
+
+.sv-source-upload-active-main > div {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.sv-source-upload-active-main strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sv-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sv-source-upload-active-main span {
+  font-size: 12px;
+  color: var(--sv-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.sv-source-upload-history {
+  display: grid;
+  gap: 8px;
+  padding-block-start: 4px;
+}
+
+.sv-source-upload-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sv-muted);
+}
+
+.sv-source-upload-list {
+  display: grid;
+  gap: 8px;
+}
+
+.sv-source-upload-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  min-inline-size: 0;
+}
+
+.sv-source-upload-row[data-selected="true"] {
+  border-color: var(--sv-primary-border);
+  background: var(--sv-primary-soft);
+}
+
+.sv-source-upload-meta {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+  flex: 1 1 200px;
+}
+
+.sv-source-upload-meta strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sv-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sv-source-upload-meta span {
+  font-size: 11.5px;
+  color: var(--sv-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sv-source-upload-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.sv-source-upload-warning {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--sv-warn-surface);
+  border: 1px solid var(--sv-warn-border);
+  border-inline-start: 3px solid var(--sv-warn-bar);
+  color: var(--sv-ink);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.sv-source-upload-warning svg {
+  color: var(--sv-warn);
+  flex-shrink: 0;
+}
+
+/* Build Section */
+.sv-builder-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 10px;
+  min-inline-size: 0;
+}
+
+.sv-builder-fieldset > legend {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--sv-ink);
+  margin-block-end: 8px;
+}
+
+.sv-source-build-note {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-ink-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.sv-source-build-note > svg {
+  flex: none;
+  color: var(--sv-muted);
+}
+
+.sv-source-build-note p {
+  margin: 0;
+}
+
+form.source-panel .source-build-advanced {
+  margin: 0;
+  padding: 12px 15px;
+  border-radius: 14px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+}
+
+form.source-panel .source-build-advanced > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding-block: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sv-ink-2);
+  cursor: pointer;
+}
+
+form.source-panel .source-build-advanced > summary:hover {
+  color: var(--sv-ink);
+}
+
+form.source-panel .source-build-advanced > summary:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.sv-source-advanced-body {
+  display: grid;
+  gap: 14px;
+  margin-block-start: 14px;
+  padding-block-start: 14px;
+  border-block-start: 1px solid var(--sv-border);
+}
+
+.sv-source-resources-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.sv-source-resources-fieldset > legend {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sv-ink-2);
+  margin-block-end: 6px;
+}
+
+.sv-source-resources-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+form.source-panel .source-check-row {
+  margin-block-end: 0;
+  padding-block-start: 4px;
+}
+
+form.source-panel .source-check-row .button {
+  min-block-size: 40px;
+}
+
+form.source-panel .source-check-row p {
+  max-inline-size: none;
+  color: var(--sv-muted);
+}
+
+form.source-panel .source-check-success {
+  margin-block-end: 0;
+}
+
+form.source-panel .source-tip {
+  background: var(--sv-card-subtle);
+  border-color: var(--sv-border);
+  border-radius: 12px;
+  color: var(--sv-muted);
+}
+
+form.source-panel .source-access-note {
+  margin: 0;
+  padding: 13px 15px;
+  border-radius: 14px;
+  background: var(--sv-card-subtle);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-ink-2);
+}
+
+form.source-panel .source-save-error:has(.error-notice) {
+  padding: 0;
+}
+
+/* Footer Card */
+form.source-panel .configuration-footer.source-footer.sv-source-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 18px;
+  padding: 16px 22px;
+  border: 1px solid var(--sv-border);
+  border-radius: 22px;
+  background: var(--sv-card-bg);
+  color: var(--sv-ink);
+}
+
+form.source-panel .sv-source-footer .source-footer-note {
+  color: var(--sv-muted);
+}
+
+form.source-panel .sv-source-footer .source-footer-note strong {
+  color: var(--sv-ink);
+  font-size: 13px;
+}
+
+form.source-panel .sv-source-footer .source-footer-note p {
+  color: var(--sv-muted);
+}
+
+form.source-panel .sv-source-footer .source-footer-actions .button {
+  min-block-size: 40px;
+  padding: 0 15px;
+  font-size: 13px;
+}
+
+form.source-panel button:focus-visible,
+form.source-panel a:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 2px;
+}
+
+@media (max-width: 680px) {
+  .sv-source-card {
+    padding: 18px 16px;
+  }
+
+  .source-cred-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  form.source-panel .source-field > input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+  form.source-panel
+    .sv-source-password-wrap
+    > input:not([type="checkbox"]):not([type="radio"]):not([type="color"]) {
+    font-size: max(1rem, 16px);
+    min-block-size: 44px;
+  }
+
+  form.source-panel .source-check-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  form.source-panel .source-check-row .button {
+    inline-size: 100%;
+  }
+
+  form.source-panel .configuration-footer.source-footer.sv-source-footer {
+    padding: 16px;
+  }
+
+  form.source-panel .sv-source-footer .source-footer-actions {
+    inline-size: 100%;
+  }
+
+  form.source-panel .sv-source-footer .source-footer-actions .button {
+    flex: 1 1 140px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  form.source-panel .source-choice-detailed .source-choice-option > .source-choice-content,
+  form.source-panel .source-field > input {
+    transition: none;
+  }
+}

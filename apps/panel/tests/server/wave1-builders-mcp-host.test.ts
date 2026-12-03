@@ -6,7 +6,6 @@ import { gzipSync } from 'node:zlib';
 import * as tar from 'tar';
 import { createApp } from '../../src/server/app.js';
 import { extractSourceArchive, generateBuilderDockerfile } from '../../src/agent/builders.js';
-import { execHostCommand } from '../../src/agent/host-admin.js';
 import { SecretVault } from '../../src/shared/secrets.js';
 import { Store } from '../../src/server/store.js';
 
@@ -208,10 +207,10 @@ describe('Wave 1: Auto-builders, inline Dockerfile, code uploads, Remote MCP, an
     expect((mutateRes.json() as { result: { isError?: boolean } }).result.isError).toBe(true);
   });
 
-  it('enforces admin-only host administration APIs, audit events, and secret redaction in host exec', async () => {
+  it('enforces admin-only host administration APIs, audit events, and keeps host console endpoints disabled', async () => {
     const dataDir = tempDir('panel-host-');
     const store = new Store(dataDir);
-    const agentMock = vi.fn(async (path: string, body?: unknown) => {
+    const agentMock = vi.fn(async (path: string, _body?: unknown) => {
       if (path === '/host/docker/usage') {
         return {
           sampledAt: new Date().toISOString(),
@@ -226,10 +225,6 @@ describe('Wave 1: Auto-builders, inline Dockerfile, code uploads, Remote MCP, an
       if (path === '/host/docker/prune') {
         return { imagesDeleted: 1, containersDeleted: 0, buildCacheReclaimedBytes: 300, totalReclaimedBytes: 500, completedAt: new Date().toISOString() };
       }
-      if (path === '/host/console/exec') {
-        const req = body as { command: string };
-        return execHostCommand(req.command, 5, '/var/run/docker.sock', store.vault);
-      }
       throw new Error(`Unexpected agent path ${path}`);
     });
 
@@ -240,9 +235,6 @@ describe('Wave 1: Auto-builders, inline Dockerfile, code uploads, Remote MCP, an
     const cookie = setup.headers['set-cookie'] as string;
     const csrf = (setup.json() as { csrfToken: string }).csrfToken;
     const headers = { cookie, 'x-csrf-token': csrf };
-
-    // Store a secret in vault and ensure host exec redacts it
-    store.vault.setGithubConnection('bot', 'ghp_super_secret_host_console_token_999');
 
     const usage = await app.inject({ method: 'GET', url: '/api/v1/host/docker/usage', headers });
     expect(usage.statusCode).toBe(200);
@@ -256,23 +248,26 @@ describe('Wave 1: Auto-builders, inline Dockerfile, code uploads, Remote MCP, an
     expect(prune.statusCode).toBe(200);
     expect((prune.json() as { totalReclaimedBytes: number }).totalReclaimedBytes).toBe(500);
 
-    const exec = await app.inject({
+    // Removed host administrator console endpoints must not be exposed
+    const removedExec = await app.inject({
       method: 'POST',
       url: '/api/v1/host/console/exec',
       headers,
-      payload: { command: 'echo "ok ghp_super_secret_host_console_token_999"', timeoutSeconds: 5 },
+      payload: { command: 'echo ok', timeoutSeconds: 5 },
     });
-    expect(exec.statusCode).toBe(200);
-    const execJson = exec.json() as { exitCode: number; output: string };
-    expect(execJson.exitCode).toBe(0);
-    expect(execJson.output).toContain('ok');
-    expect(execJson.output).not.toContain('ghp_super_secret_host_console_token_999');
+    expect(removedExec.statusCode).toBe(404);
+    const removedTicket = await app.inject({
+      method: 'POST',
+      url: '/api/v1/host/console-ticket',
+      headers,
+      payload: { shell: '/bin/sh' },
+    });
+    expect(removedTicket.statusCode).toBe(404);
 
     const events = await app.inject({ method: 'GET', url: '/api/v1/host/events?q=host.', headers });
     expect(events.statusCode).toBe(200);
     const ops = (events.json() as { events: Array<{ operation: string }> }).events.map((e) => e.operation);
     expect(ops).toContain('host.docker.prune');
-    expect(ops).toContain('host.console.exec');
 
     // Member cannot access host admin endpoints
     const memberUser = store.createUser('member@example.com', 'hash', 'member');

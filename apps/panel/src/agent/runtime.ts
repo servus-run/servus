@@ -15,7 +15,7 @@ import {
   supportsManagedHttps,
   httpsIngressOptions,
 } from './https-routing.js';
-import { compileDomainLabels } from './route-labels.js';
+import { compileDomainLabels, compileServiceRedirectLabels } from './route-labels.js';
 import { compileApplicationEndpointSpec, compileHealthCheck, compileUpdateConfig } from './service-options.js';
 import { LOCAL_TLS_FORWARDER, verifyLocalTlsForwarder } from './https-local-forwarder.js';
 import { inspectManagedCertificate } from './managed-certificate.js';
@@ -339,8 +339,21 @@ export class DockerRuntime {
         }
         const domains = databaseKind(service) ? [] : service.domains ?? [{ hostname: service.hostname, port: service.port }];
         const host = this.vault.hostConnection()?.hostname;
+        const serviceRedirects = databaseKind(service)
+          ? { labels: {}, middlewareNames: [] as string[] }
+          : compileServiceRedirectLabels(service.id, service.redirects);
+        Object.assign(labels, serviceRedirects.labels);
         domains.forEach((domain, index) => {
-          Object.assign(labels, compileDomainLabels(service.id, index, domain, Boolean(host && isHostApplication(domain.hostname, host))));
+          Object.assign(
+            labels,
+            compileDomainLabels(
+              service.id,
+              index,
+              domain,
+              Boolean(host && isHostApplication(domain.hostname, host)),
+              serviceRedirects.middlewareNames,
+            ),
+          );
         });
         const defaultMemoryMb = service.kind === 'mysql' || service.kind === 'mongodb' ? 512 : 256;
         const resourceLimits: { MemoryBytes?: number; NanoCPUs?: number } = service.resources

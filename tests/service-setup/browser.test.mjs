@@ -32,6 +32,12 @@ try {
   const ctx=await browser.newContext({reducedMotion:'reduce',timezoneId:'Europe/Warsaw',locale:'en-GB'});
   await ctx.route('**/api/v1/**',async route=>{
     const request=route.request(),key=new URL(request.url()).pathname.slice('/api/v1'.length);
+    if(request.method()==='PATCH'&&key==='/services/storefront'){
+      const body=request.postDataJSON();
+      Object.assign(frontend,body,{revision:frontend.revision+1});
+      await route.fulfill({json:frontend});
+      return;
+    }
     assert.ok(request.method()==='GET'||key.includes('/check-'),'Fixture only allows reads and diagnostics');
     await route.fulfill({json:fixture[key]??{}});
   });
@@ -80,6 +86,7 @@ try {
     await page.screenshot({path:dir+'create-after-'+width+'.png'});
     await create.getByRole('button',{name:'Cancel',exact:true}).click();
     await go('/services/storefront?tab=domains');
+    await page.getByRole('button',{name:`Diagnostics for ${d.hostname}`}).click();
     await page.getByRole('button',{name:'Run diagnostics',exact:true}).click();
     await page.getByText('Next step: add an A or AAAA record',{exact:false}).waitFor();
     await page.getByText('No stored certificate',{exact:true}).waitFor();
@@ -92,18 +99,29 @@ try {
   await page.getByRole('button',{name:'Run diagnostics',exact:true}).click();
   await page.getByText('Stored certificate valid',{exact:true}).waitFor();
   await page.getByText('Next step: check the certificate and hostname',{exact:false}).waitFor();
-  await page.getByText('Edit hostname and port',{exact:true}).click();
-  await page.getByLabel('Hostname',{exact:true}).fill('changed.example.test');
+  await page.getByRole('button',{name:`Edit domain ${d.hostname}`}).click();
+  const editDialog = page.locator('dialog[open]');
+  await editDialog.getByRole('textbox',{name:'Host'}).fill('changed.example.test');
+  await editDialog.getByRole('button',{name:'Save changes',exact:true}).click();
   assert.equal(await page.getByText('Stored certificate valid',{exact:true}).count(),0,'Edited hostname invalidates observations');
   await page.getByRole('button',{name:'Add domain',exact:true}).click();
-  const added=page.locator('.domain-editor-group').last();
-  await added.getByLabel('Hostname',{exact:true}).fill('second.example.test');
-  assert.equal(await added.getByLabel('Hostname',{exact:true}).isVisible(),true,'New domain editor remains expanded');
+  const addDialog = page.locator('dialog[open]');
+  await addDialog.getByRole('textbox',{name:'Host'}).fill('second.example.test');
+  await addDialog.getByRole('button',{name:'Create',exact:true}).click();
+  await page.getByRole('region',{name:'Domains'}).getByText('second.example.test',{exact:false}).waitFor();
+  await page.getByRole('button',{name:'Add port',exact:true}).click();
+  const portDialog = page.locator('dialog[open]');
+  await portDialog.getByRole('button',{name:/MQTT/}).click();
+  await page.screenshot({path:dir+'port-drawer-1440.png'});
+  await portDialog.getByRole('button',{name:'Create',exact:true}).click();
+  await page.getByRole('region',{name:'Ports'}).getByText(':1883',{exact:false}).first().waitFor();
   fixture['/auth/session'].user.role='member';
   fixture['/projects'][0].canWrite=false;
   await page.reload();
+  await page.getByRole('button',{name:/^Diagnostics for /}).first().click();
   assert.equal(await page.getByRole('button',{name:'Run diagnostics',exact:true}).isDisabled(),true,'Viewer cannot run write-authorized checks');
-  assert.equal(await page.getByRole('button',{name:'Save configuration',exact:true}).isDisabled(),true,'Viewer cannot save');
+  assert.equal(await page.getByRole('button',{name:'Add domain',exact:true}).isDisabled(),true,'Viewer cannot add domains');
+  assert.equal(await page.getByRole('button',{name:'Add port',exact:true}).isDisabled(),true,'Non-admin cannot add host ports');
   assert.deepEqual(errors,[]);
   console.log('PASS: Docker, Git, GitHub, SSH, database defaults, preview, private registry, visible footer/focus and independent diagnostics at 375/768/1440; viewer permissions and hostname invalidation. Screenshots: '+dir);
 } finally { await browser.close(); await server.close(); }

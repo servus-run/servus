@@ -28,7 +28,7 @@ try {
   const saved=await project.json();
   const page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));
   for(const width of [375,768,1440]) {
-    await page.setViewportSize({width,height:1000});await page.goto('/settings');
+    await page.setViewportSize({width,height:1000});await page.goto('/settings#connectivity');
     const section=page.locator('#host-domain');await expect(section.getByRole('heading',{name:'Servus domain'})).toBeVisible();
     await expect(section.getByRole('link',{name:hostname})).toHaveAttribute('href',`https://${hostname}`);
     await section.scrollIntoViewIfNeeded();

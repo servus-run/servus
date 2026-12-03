@@ -13,9 +13,11 @@ export interface PlatformBrandingSettings {
   updatedAt: string | null;
 }
 
+export const LEGACY_DEFAULT_ACCENT_COLORS: readonly string[] = ['#0e7490'];
+
 export const DEFAULT_BRANDING: PlatformBrandingSettings = {
   brandName: 'Servus',
-  accentColor: '#0e7490',
+  accentColor: '#235d67',
   logoUrl: null,
   defaultLocale: 'en',
   maintenanceMode: false,

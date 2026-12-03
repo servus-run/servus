@@ -62,7 +62,7 @@ try {
   await page.getByLabel('Password', { exact: true }).fill('test-password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.getByRole('button', { name: 'Sign out' }).waitFor();
-  await page.goto(`${origin}/settings`);
+  await page.goto(`${origin}/settings#updates`);
   await page.getByRole('button', { name: 'Check for updates' }).click();
   await page.getByText('Version v0.1.6 is available.', { exact: false }).waitFor();
   assert.ok(discovered >= 2);
