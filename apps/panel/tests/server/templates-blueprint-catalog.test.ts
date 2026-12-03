@@ -765,7 +765,7 @@ describe('servus-blueprint/v1 dynamic catalog, remote fixture blueprints, and Co
     });
 
     const sampleJsonObject = {
-      $schema: 'https://templates.servus.run/schema/servus-blueprint-v1.schema.json',
+      $schema: 'https://blueprints.servus.run/schema/servus-blueprint-v1.schema.json',
       schemaVersion: 'servus-blueprint/v1',
       id: 'pasted-nginx',
       name: 'Pasted Nginx Stack',

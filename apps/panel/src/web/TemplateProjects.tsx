@@ -60,7 +60,7 @@ function domainSlotLabelText(slot: BlueprintDomainSlot): string {
 
 const SAMPLE_BLUEPRINT_JSON = JSON.stringify(
   {
-    $schema: 'https://templates.servus.run/schema/servus-blueprint-v1.schema.json',
+    $schema: 'https://blueprints.servus.run/schema/servus-blueprint-v1.schema.json',
     schemaVersion: 'servus-blueprint/v1',
     id: 'custom-nginx',
     name: 'Custom Nginx Page',

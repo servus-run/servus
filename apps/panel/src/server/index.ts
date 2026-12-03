@@ -8,7 +8,7 @@ import { lifecycleAllowsWork } from '../shared/lifecycle-gate.js';
 import { hostDomainOptions } from './host-domain-config.js';
 import { resolveTemplatesCatalogUrl } from './templates-catalog.js';
 
-const DEFAULT_PUBLIC_TEMPLATES_CATALOG_URL = 'https://templates.servus.run/catalog.json';
+const DEFAULT_PUBLIC_TEMPLATES_CATALOG_URL = 'https://blueprints.servus.run/catalog.json';
 const controlConfig = supervisorConfig(process.env);
 const maintenance = controlConfig ? new MaintenanceGate(lifecycleAllowsWork) : undefined;
 const dataDir = resolve(process.env.PANEL_DATA_DIR ?? '.data');
