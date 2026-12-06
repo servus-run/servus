@@ -409,6 +409,49 @@ class BackupSchemaV6Test(unittest.TestCase):
         with self.assertRaisesRegex(backup.CaptureError, 'Unsupported database schema'):
             self.validate()
 
+    def test_v9_accepts_optional_job_dependencies_and_template_deployments(self):
+        self.panel(9)
+        with self.database('panel.sqlite') as db:
+            self.create_schema(db, {
+                'job_dependencies': backup.PANEL_V9_JOB_DEPENDENCIES_COLUMNS,
+                'template_deployments': backup.PANEL_V9_TEMPLATE_DEPLOYMENTS_COLUMNS,
+            })
+        self.validate()
+        self.execute(
+            'INSERT INTO job_dependencies(job_action_id,depends_on_action_id) VALUES(?,?)',
+            ('12345678-1234-4123-8123-123456789abc', '22345678-1234-4123-8123-123456789abc'),
+        )
+        self.execute(
+            'INSERT INTO template_deployments(actor_id,idempotency_key,request_hash,response_json,created_at) VALUES(?,?,?,?,?)',
+            ('738472938472938472', 'req-123', 'a' * 64, '{"primaryServiceId":"1"}', '2026-12-06T10:00:00.000Z'),
+        )
+        self.validate()
+        for statement, pattern in (
+            ("UPDATE job_dependencies SET job_action_id='bad-id'", 'Job dependency metadata is invalid'),
+            ("UPDATE job_dependencies SET depends_on_action_id=job_action_id", 'Job dependency metadata is invalid'),
+            ("UPDATE template_deployments SET actor_id='bad-actor'", 'Template deployment metadata is invalid'),
+            ("UPDATE template_deployments SET idempotency_key=''", 'Template deployment metadata is invalid'),
+            ("UPDATE template_deployments SET request_hash='short'", 'Template deployment metadata is invalid'),
+            ("UPDATE template_deployments SET response_json='[]'", 'Template deployment metadata is invalid'),
+            ("UPDATE template_deployments SET response_json='{invalid'", 'Template deployment metadata is invalid'),
+            ("UPDATE template_deployments SET created_at=''", 'Template deployment metadata is invalid'),
+        ):
+            with self.subTest(statement=statement):
+                original = self.real_connect(':memory:')
+                with self.database('panel.sqlite') as db:
+                    db.backup(original)
+                try:
+                    self.execute(statement)
+                    with self.assertRaisesRegex(backup.CaptureError, pattern):
+                        self.validate()
+                finally:
+                    with self.database('panel.sqlite') as db:
+                        original.backup(db)
+                    original.close()
+        self.execute('ALTER TABLE job_dependencies ADD COLUMN unexpected TEXT')
+        with self.assertRaisesRegex(backup.CaptureError, 'Unsupported database schema'):
+            self.validate()
+
     def test_v8_rejects_v9_schema_additions(self):
         self.panel(8)
         self.execute('CREATE TABLE backup_storage_profiles (id TEXT,name TEXT,destination_ref TEXT,updated_at TEXT,active INTEGER)')
@@ -417,6 +460,16 @@ class BackupSchemaV6Test(unittest.TestCase):
         self.execute('DROP TABLE backup_storage_profiles')
         with self.database('panel.sqlite') as db:
             self.create_schema(db, {'user_preferences': backup.PANEL_V9_USER_PREFERENCES_COLUMNS})
+        with self.assertRaisesRegex(backup.CaptureError, 'Unsupported database schema'):
+            self.validate()
+        with self.database('panel.sqlite') as db:
+            db.execute('DROP TABLE user_preferences')
+            self.create_schema(db, {'job_dependencies': backup.PANEL_V9_JOB_DEPENDENCIES_COLUMNS})
+        with self.assertRaisesRegex(backup.CaptureError, 'Unsupported database schema'):
+            self.validate()
+        with self.database('panel.sqlite') as db:
+            db.execute('DROP TABLE job_dependencies')
+            self.create_schema(db, {'template_deployments': backup.PANEL_V9_TEMPLATE_DEPLOYMENTS_COLUMNS})
         with self.assertRaisesRegex(backup.CaptureError, 'Unsupported database schema'):
             self.validate()
 

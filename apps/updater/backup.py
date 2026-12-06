@@ -126,6 +126,8 @@ PANEL_V9_ADDITIONS = {
  'backup_storage_profiles': {'id','name','destination_ref','updated_at','active'},
 }
 PANEL_V9_USER_PREFERENCES_COLUMNS = {'user_id','dashboard_view','project_services_view','updated_at'}
+PANEL_V9_JOB_DEPENDENCIES_COLUMNS = {'job_action_id','depends_on_action_id'}
+PANEL_V9_TEMPLATE_DEPLOYMENTS_COLUMNS = {'actor_id','idempotency_key','request_hash','response_json','created_at'}
 PANEL_V9_COLUMN_ADDITIONS = {
  'database_backup_settings': {'profile_id','encrypted','retention_policy'},
  'database_backups': {'encrypted','plaintext_size'},
@@ -722,6 +724,8 @@ def _validate_staging(dest_fd,node_fd):
     with closing(sqlite3.connect(f'file:/proc/self/fd/{dest_fd}/panel.sqlite?mode=ro&immutable=1',uri=True)) as db:
         version=db.execute('PRAGMA user_version').fetchone()[0]
         has_user_preferences=False
+        has_job_dependencies=False
+        has_template_deployments=False
         if version==4: _schema(db,PANEL_SCHEMA,4)
         elif version in (5,6,7,8,9):
             expected={**PANEL_SCHEMA,'service_secret_refs':PANEL_SCHEMA['service_secret_refs']|{'purpose'}}
@@ -731,6 +735,10 @@ def _validate_staging(dest_fd,node_fd):
                 expected.update(PANEL_V9_ADDITIONS)
                 has_user_preferences=bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_preferences'").fetchone())
                 if has_user_preferences: expected['user_preferences']=PANEL_V9_USER_PREFERENCES_COLUMNS
+                has_job_dependencies=bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_dependencies'").fetchone())
+                if has_job_dependencies: expected['job_dependencies']=PANEL_V9_JOB_DEPENDENCIES_COLUMNS
+                has_template_deployments=bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='template_deployments'").fetchone())
+                if has_template_deployments: expected['template_deployments']=PANEL_V9_TEMPLATE_DEPLOYMENTS_COLUMNS
                 for table,cols in PANEL_V9_COLUMN_ADDITIONS.items(): expected[table]=expected[table]|cols
             _schema(db,expected,version)
         else: raise CaptureError('Unsupported database schema')
@@ -744,6 +752,24 @@ def _validate_staging(dest_fd,node_fd):
                         dashboard_view not in ('grid','list') or project_services_view not in ('grid','list') or
                         not isinstance(updated_at,str) or not updated_at):
                         raise CaptureError('User preferences metadata is invalid')
+            if has_job_dependencies:
+                for job_action_id,depends_on_action_id in db.execute(
+                    'SELECT job_action_id,depends_on_action_id FROM job_dependencies'):
+                    if (not isinstance(job_action_id,str) or not ENTITY_ID_ANY.fullmatch(job_action_id) or
+                        not isinstance(depends_on_action_id,str) or not ENTITY_ID_ANY.fullmatch(depends_on_action_id) or
+                        job_action_id==depends_on_action_id):
+                        raise CaptureError('Job dependency metadata is invalid')
+            if has_template_deployments:
+                for actor_id,idempotency_key,request_hash,response_json,created_at in db.execute(
+                    'SELECT actor_id,idempotency_key,request_hash,response_json,created_at FROM template_deployments'):
+                    try: parsed_response=json.loads(response_json) if isinstance(response_json,str) else None
+                    except (TypeError,ValueError): raise CaptureError('Template deployment metadata is invalid') from None
+                    if (not isinstance(actor_id,str) or not ENTITY_ID_ANY.fullmatch(actor_id) or
+                        not isinstance(idempotency_key,str) or not idempotency_key or len(idempotency_key)>256 or
+                        not isinstance(request_hash,str) or not re.fullmatch(r'[a-f0-9]{64}',request_hash) or
+                        not isinstance(parsed_response,dict) or
+                        not isinstance(created_at,str) or not created_at):
+                        raise CaptureError('Template deployment metadata is invalid')
             profile_ids=set()
             for ident,reference,active in db.execute('SELECT id,destination_ref,active FROM backup_storage_profiles'):
                 if not isinstance(ident,str) or not ENTITY_ID.fullmatch(ident) or type(active) is not int or active not in (0,1):
