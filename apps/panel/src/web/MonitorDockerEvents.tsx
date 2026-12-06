@@ -19,17 +19,18 @@ import {
 } from "lucide-react";
 import type { DockerRuntimeEvent } from "../shared/host-admin.js";
 import type { ServiceKind } from "../shared/types.js";
+import { useI18n } from "./i18n.js";
 import { ServiceBrandIcon } from "./ServiceIcon.js";
 
 const MAX_VISIBLE_EVENTS = 300;
 const MAX_PAUSED_BUFFER = 200;
 
 type StreamConnection = "connecting" | "live" | "reconnecting" | "unavailable";
-type EventTypeFilter = "all" | "container" | "network" | "volume" | "image" | "service";
+export type EventTypeFilter = "all" | "container" | "network" | "volume" | "image" | "service";
 
 function formatShortTime(timeMs: number, fallbackIso: string): string {
   const date = Number.isFinite(timeMs) ? new Date(timeMs) : new Date(fallbackIso);
-  if (Number.isNaN(date.getTime())) return "—";
+  if (Number.isNaN(date.getTime())) return "-";
   return date.toLocaleTimeString([], {
     hour12: false,
     hour: "2-digit",
@@ -67,19 +68,61 @@ function EventTypeIcon({ type }: { type: string }) {
   }
 }
 
-export function MonitorDockerEvents() {
+export function MonitorDockerEvents({
+  search: controlledSearch,
+  onSearchChange,
+  typeFilter: controlledTypeFilter,
+  onTypeFilterChange,
+  hideExec: controlledHideExec,
+  onHideExecChange,
+}: {
+  search?: string;
+  onSearchChange?: (next: string) => void;
+  typeFilter?: EventTypeFilter;
+  onTypeFilterChange?: (next: EventTypeFilter) => void;
+  hideExec?: boolean;
+  onHideExecChange?: (next: boolean) => void;
+} = {}) {
+  const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const tableCaptionId = useId();
   const [events, setEvents] = useState<DockerRuntimeEvent[]>([]);
   const [pausedBuffer, setPausedBuffer] = useState<DockerRuntimeEvent[]>([]);
   const [paused, setPaused] = useState(false);
   const [connection, setConnection] = useState<StreamConnection>("connecting");
   const [streamError, setStreamError] = useState<string | null>(null);
-  const [typeFilter, setTypeFilter] = useState<EventTypeFilter>("all");
-  const [search, setSearch] = useState("");
-  const [hideExec, setHideExec] = useState(false);
+  const [localTypeFilter, setLocalTypeFilter] = useState<EventTypeFilter>("all");
+  const [localSearch, setLocalSearch] = useState(controlledSearch ?? "");
+  const [localHideExec, setLocalHideExec] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [statusAnnouncement, setStatusAnnouncement] = useState("");
+
+  useEffect(() => {
+    if (controlledSearch !== undefined) {
+      setLocalSearch((prev) => (prev.trim() === controlledSearch.trim() ? prev : controlledSearch));
+    }
+  }, [controlledSearch]);
+
+  const typeFilter = controlledTypeFilter ?? localTypeFilter;
+  const search = localSearch;
+  const hideExec = controlledHideExec ?? localHideExec;
+
+  const setTypeFilter = (next: EventTypeFilter) => {
+    setLocalTypeFilter(next);
+    onTypeFilterChange?.(next);
+  };
+
+  const updateSearch = (next: string) => {
+    setLocalSearch(next);
+    onSearchChange?.(next);
+  };
+
+  const setHideExec = (next: boolean) => {
+    setLocalHideExec(next);
+    onHideExecChange?.(next);
+  };
 
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
@@ -145,9 +188,9 @@ export function MonitorDockerEvents() {
         if (disposed) return;
         try {
           const data = JSON.parse((event as MessageEvent).data) as { message?: string };
-          setStreamError(data.message ?? "Docker event stream is unavailable.");
+          setStreamError(data.message ?? tRef.current("monitor.events.unavailable", "Docker event stream is unavailable."));
         } catch {
-          setStreamError("Docker event stream is unavailable.");
+          setStreamError(tRef.current("monitor.events.unavailable", "Docker event stream is unavailable."));
         }
         setConnection("unavailable");
       });
@@ -203,10 +246,10 @@ export function MonitorDockerEvents() {
         });
         setPausedBuffer([]);
       }
-      setStatusAnnouncement("Docker events stream resumed.");
+      setStatusAnnouncement(t("monitor.events.resumed", "Docker events stream resumed."));
     } else {
       setPaused(true);
-      setStatusAnnouncement("Docker events stream paused.");
+      setStatusAnnouncement(t("monitor.events.pausedNotice", "Docker events stream paused."));
     }
   };
 
@@ -214,7 +257,7 @@ export function MonitorDockerEvents() {
     setEvents([]);
     setPausedBuffer([]);
     setExpandedIds({});
-    setStatusAnnouncement("Docker events cleared.");
+    setStatusAnnouncement(t("monitor.events.cleared", "Docker events cleared."));
   };
 
   const toggleExpand = (id: string) => {
@@ -276,15 +319,20 @@ export function MonitorDockerEvents() {
 
   const statusText = paused
     ? pausedBuffer.length > 0
-      ? `Paused (+${pausedBuffer.length})`
-      : "Paused"
+      ? `${t("monitor.events.paused", "Paused")} (+${pausedBuffer.length})`
+      : t("monitor.events.paused", "Paused")
     : connection === "live"
-      ? "Live"
+      ? t("monitor.events.live", "Live")
       : connection === "reconnecting"
-        ? "Reconnecting"
+        ? t("monitor.events.reconnecting", "Reconnecting")
         : connection === "unavailable"
-          ? "Unavailable"
-          : "Connecting";
+          ? t("monitor.events.statusUnavailable", "Unavailable")
+          : t("monitor.events.connecting", "Connecting");
+
+  const colTimeLabel = t("monitor.time", "Time");
+  const colTypeLabel = t("monitor.type", "Type");
+  const colActorLabel = t("monitor.events.colActor", "Service / Actor");
+  const colActionLabel = t("monitor.action", "Action");
 
   return (
     <div className="sv-events-panel">
@@ -301,7 +349,7 @@ export function MonitorDockerEvents() {
             onClick={togglePause}
           >
             {paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
-            <span>{paused ? "Resume" : "Pause"}</span>
+            <span>{paused ? t("monitor.events.resume", "Resume") : t("monitor.events.pause", "Pause")}</span>
           </button>
           <button
             type="button"
@@ -310,13 +358,14 @@ export function MonitorDockerEvents() {
             disabled={events.length === 0 && pausedBuffer.length === 0}
           >
             <Trash2 size={13} aria-hidden="true" />
-            <span>Clear</span>
+            <span>{t("monitor.events.clear", "Clear")}</span>
           </button>
         </div>
 
         <span className="sv-monitor-summary mono">
           {filteredEvents.length}
-          {filteredEvents.length !== events.length ? ` / ${events.length}` : ""} events
+          {filteredEvents.length !== events.length ? ` / ${events.length}` : ""}{" "}
+          {t("monitor.events.countSuffix", "events")}
         </span>
       </div>
 
@@ -327,32 +376,32 @@ export function MonitorDockerEvents() {
             <input
               type="search"
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Filter by action, service, container, image…"
-              aria-label="Filter Docker events"
+              onChange={(event) => updateSearch(event.target.value)}
+              placeholder={t("monitor.events.filterPlaceholder", "Filter by action, service, container, image...")}
+              aria-label={t("monitor.events.filterAria", "Filter Docker events")}
             />
             {search ? (
               <button
                 type="button"
                 className="sv-activity-clear-btn"
-                onClick={() => setSearch("")}
-                aria-label="Clear filter"
+                onClick={() => updateSearch("")}
+                aria-label={t("monitor.clearFilter", "Clear filter")}
               >
                 <X size={13} aria-hidden="true" />
               </button>
             ) : null}
           </div>
 
-          <div className="sv-status-pills" role="group" aria-label="Filter by Docker event type">
+          <div className="sv-status-pills" role="group" aria-label={t("monitor.events.typeGroup", "Filter by Docker event type")}>
             {(
               [
-                { key: "all", label: "All", count: typeCounts.all },
-                { key: "container", label: "Container", count: typeCounts.container },
-                { key: "network", label: "Network", count: typeCounts.network },
-                { key: "volume", label: "Volume", count: typeCounts.volume },
-                { key: "image", label: "Image", count: typeCounts.image },
+                { key: "all", label: t("monitor.events.typeAll", "All"), count: typeCounts.all },
+                { key: "container", label: t("monitor.events.typeContainer", "Container"), count: typeCounts.container },
+                { key: "network", label: t("monitor.events.typeNetwork", "Network"), count: typeCounts.network },
+                { key: "volume", label: t("monitor.events.typeVolume", "Volume"), count: typeCounts.volume },
+                { key: "image", label: t("monitor.events.typeImage", "Image"), count: typeCounts.image },
                 ...(typeCounts.service > 0
-                  ? [{ key: "service" as const, label: "Service", count: typeCounts.service }]
+                  ? [{ key: "service" as const, label: t("monitor.events.typeService", "Service"), count: typeCounts.service }]
                   : []),
               ] as const
             ).map((pill) => (
@@ -378,7 +427,7 @@ export function MonitorDockerEvents() {
             checked={hideExec}
             onChange={(event) => setHideExec(event.target.checked)}
           />
-          Hide exec
+          {t("monitor.events.hideExec", "Hide exec")}
         </label>
       </div>
 
@@ -396,9 +445,9 @@ export function MonitorDockerEvents() {
           <span>
             {events.length === 0
               ? connection === "live"
-                ? "Connected. Waiting for Docker engine events…"
-                : "Connecting to Docker event stream…"
-              : "No Docker events match the current filters."}
+                ? t("monitor.events.waitingLive", "Connected. Waiting for Docker engine events...")
+                : t("monitor.events.connectingStream", "Connecting to Docker event stream...")
+              : t("monitor.events.noMatch", "No Docker events match the current filters.")}
           </span>
         </div>
       ) : (
@@ -406,78 +455,80 @@ export function MonitorDockerEvents() {
           <div className="sv-table-region sv-events-region" role="region" aria-labelledby={tableCaptionId} tabIndex={0}>
             <table className="sv-data-table sv-events-table">
               <caption id={tableCaptionId} className="sv-sr-only">
-                Live Docker engine event stream
+                {t("monitor.events.caption", "Live Docker engine event stream")}
               </caption>
               <thead>
                 <tr>
-                  <th scope="col" className="sv-col-time">Time</th>
-                  <th scope="col" className="sv-col-type">Type</th>
-                  <th scope="col" className="sv-col-actor">Service / Actor</th>
-                  <th scope="col" className="sv-col-action">Action</th>
-                  <th scope="col" className="sv-col-expand"><span className="sv-sr-only">Details</span></th>
+                  <th scope="col" className="sv-col-time">{colTimeLabel}</th>
+                  <th scope="col" className="sv-col-type">{colTypeLabel}</th>
+                  <th scope="col" className="sv-col-actor">{colActorLabel}</th>
+                  <th scope="col" className="sv-col-action">{colActionLabel}</th>
+                  <th scope="col" className="sv-col-expand">
+                    <span className="sv-sr-only">{t("monitor.events.details", "Details")}</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {filteredEvents.map((ev) => {
                   const isExpanded = Boolean(expandedIds[ev.id]);
                   const attrEntries = Object.entries(ev.attributes);
+                  const composeWorkloadId = ev.workloadId ?? ev.serviceId;
                   return (
                     <Fragment key={ev.id}>
                       <tr className={`sv-event-tr is-sev-${ev.severity} ${isExpanded ? "is-expanded" : ""}`}>
-                        <td className="sv-col-time mono">
+                        <td className="sv-col-time mono" data-label={colTimeLabel}>
                           <time dateTime={ev.time} title={formatFullTime(ev.timeMs, ev.time)}>
                             {formatShortTime(ev.timeMs, ev.time)}
                           </time>
                         </td>
-                        <td className="sv-col-type">
+                        <td className="sv-col-type" data-label={colTypeLabel}>
                           <span className={`sv-event-type-pill is-${ev.type}`}>
                             <EventTypeIcon type={ev.type} />
                             <span>{ev.type}</span>
                           </span>
                         </td>
-                        <td className="sv-col-actor">
-                          {ev.serviceId && ev.serviceName ? (
-                            ev.workloadKind === "compose" && ev.projectId ? (
-                              <Link
-                                to="/projects/$projectId"
-                                params={{ projectId: ev.projectId }}
-                                className="sv-monitor-service-link sv-table-entity-link"
-                              >
-                                <span className="sv-monitor-service-icon" aria-hidden="true">
-                                  <Layers size={13} />
-                                </span>
-                                {ev.projectName ? (
-                                  <>
-                                    <span className="sv-monitor-project-name">{ev.projectName}</span>
-                                    <span className="sv-monitor-sep">/</span>
-                                  </>
-                                ) : null}
-                                <strong className="sv-single-line-text">{ev.serviceName}</strong>
-                              </Link>
-                            ) : (
-                              <Link
-                                to="/services/$serviceId"
-                                params={{ serviceId: ev.serviceId }}
-                                className="sv-monitor-service-link sv-table-entity-link"
-                              >
-                                <ServiceBrandIcon
-                                  service={{
-                                    name: ev.serviceName,
-                                    kind: (ev.serviceKind as ServiceKind | undefined) ?? "app",
-                                    image: ev.attributes.image ?? "",
-                                    state: "running",
-                                  }}
-                                  size={14}
-                                />
-                                {ev.projectName ? (
-                                  <>
-                                    <span className="sv-monitor-project-name">{ev.projectName}</span>
-                                    <span className="sv-monitor-sep">/</span>
-                                  </>
-                                ) : null}
-                                <strong className="sv-single-line-text">{ev.serviceName}</strong>
-                              </Link>
-                            )
+                        <td className="sv-col-actor" data-label={colActorLabel}>
+                          {ev.workloadKind === "compose" && ev.projectId && composeWorkloadId && ev.serviceName ? (
+                            <Link
+                              to="/projects/$projectId"
+                              params={{ projectId: ev.projectId }}
+                              search={{ tab: "compose", workload: composeWorkloadId }}
+                              className="sv-monitor-service-link sv-table-entity-link"
+                            >
+                              <span className="sv-monitor-service-icon" aria-hidden="true">
+                                <Layers size={13} />
+                              </span>
+                              {ev.projectName ? (
+                                <>
+                                  <span className="sv-monitor-project-name">{ev.projectName}</span>
+                                  <span className="sv-monitor-sep">/</span>
+                                </>
+                              ) : null}
+                              <strong className="sv-single-line-text">{ev.serviceName}</strong>
+                            </Link>
+                          ) : ev.serviceId && ev.serviceName ? (
+                            <Link
+                              to="/services/$serviceId"
+                              params={{ serviceId: ev.serviceId }}
+                              className="sv-monitor-service-link sv-table-entity-link"
+                            >
+                              <ServiceBrandIcon
+                                service={{
+                                  name: ev.serviceName,
+                                  kind: (ev.serviceKind as ServiceKind | undefined) ?? "app",
+                                  image: ev.attributes.image ?? "",
+                                  state: "running",
+                                }}
+                                size={14}
+                              />
+                              {ev.projectName ? (
+                                <>
+                                  <span className="sv-monitor-project-name">{ev.projectName}</span>
+                                  <span className="sv-monitor-sep">/</span>
+                                </>
+                              ) : null}
+                              <strong className="sv-single-line-text">{ev.serviceName}</strong>
+                            </Link>
                           ) : (
                             <span
                               className="sv-single-line-text sv-event-actor mono"
@@ -487,7 +538,7 @@ export function MonitorDockerEvents() {
                             </span>
                           )}
                         </td>
-                        <td className="sv-col-action">
+                        <td className="sv-col-action" data-label={colActionLabel}>
                           <div className="sv-event-action-cell">
                             <span className={`sv-event-action-pill is-${ev.severity}`}>
                               {ev.actionName}
@@ -508,7 +559,11 @@ export function MonitorDockerEvents() {
                             type="button"
                             className="sv-row-expand-btn"
                             aria-expanded={isExpanded}
-                            aria-label={isExpanded ? "Hide event details" : "Inspect event details"}
+                            aria-label={
+                              isExpanded
+                                ? t("monitor.events.hideDetails", "Hide event details")
+                                : t("monitor.events.inspectDetails", "Inspect event details")
+                            }
                             onClick={() => toggleExpand(ev.id)}
                           >
                             {isExpanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
@@ -520,7 +575,7 @@ export function MonitorDockerEvents() {
                           <td colSpan={5}>
                             <div className="sv-event-drawer">
                               <div className="sv-event-drawer-cmd-head">
-                                <span className="sv-drawer-label">Event action</span>
+                                <span className="sv-drawer-label">{t("monitor.events.eventAction", "Event action")}</span>
                                 <button
                                   type="button"
                                   className="button button-small"
@@ -529,12 +584,12 @@ export function MonitorDockerEvents() {
                                   {copiedId === ev.id ? (
                                     <>
                                       <Check size={12} aria-hidden="true" />
-                                      <span>Copied</span>
+                                      <span>{t("common.copied", "Copied")}</span>
                                     </>
                                   ) : (
                                     <>
                                       <Copy size={12} aria-hidden="true" />
-                                      <span>Copy</span>
+                                      <span>{t("common.copy", "Copy")}</span>
                                     </>
                                   )}
                                 </button>
@@ -542,22 +597,22 @@ export function MonitorDockerEvents() {
                               <pre className="sv-event-command-pre mono">{ev.action}</pre>
                               <dl className="sv-event-meta-grid">
                                 <div>
-                                  <dt>Timestamp</dt>
+                                  <dt>{t("monitor.events.timestamp", "Timestamp")}</dt>
                                   <dd className="mono">{formatFullTime(ev.timeMs, ev.time)}</dd>
                                 </div>
                                 <div>
-                                  <dt>Actor ID</dt>
-                                  <dd className="mono">{ev.actorId || "—"}</dd>
+                                  <dt>{t("monitor.events.actorId", "Actor ID")}</dt>
+                                  <dd className="mono">{ev.actorId || "-"}</dd>
                                 </div>
                                 {ev.actorName ? (
                                   <div>
-                                    <dt>Actor name</dt>
+                                    <dt>{t("monitor.events.actorName", "Actor name")}</dt>
                                     <dd className="mono">{ev.actorName}</dd>
                                   </div>
                                 ) : null}
                                 {ev.projectName ? (
                                   <div>
-                                    <dt>Project</dt>
+                                    <dt>{t("monitor.storage.project", "Project")}</dt>
                                     <dd>{ev.projectName}</dd>
                                   </div>
                                 ) : null}

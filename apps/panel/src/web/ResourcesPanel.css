@@ -617,10 +617,57 @@
   }
 }
 
+.sv-res-advanced-fields {
+  display: grid;
+  gap: 10px;
+}
+
+.sv-res-field-stack {
+  display: grid;
+  gap: 5px;
+}
+
+.sv-res-mini-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sv-ink-2);
+}
+
+.sv-res-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sv-res-radio-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sv-res-select {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--sv-border-strong);
+  background: var(--sv-card-bg);
+  color: var(--sv-ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.sv-res-select:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 1px;
+}
+
 @media (max-width: 960px) {
   .sv-res-compute-grid,
   .sv-res-scaling-grid,
-  .sv-res-policy-list {
+  .sv-res-policy-list,
+  .sv-res-mini-grid,
+  .sv-res-radio-pair {
     grid-template-columns: minmax(0, 1fr);
   }
 }

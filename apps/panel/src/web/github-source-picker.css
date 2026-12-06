@@ -43,6 +43,13 @@
   color: var(--sv-ink);
 }
 
+.github-source-picker select,
+.sv-github-picker-col .sv-ui-search-select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  inline-size: 100%;
+}
+
 .github-source-picker select {
   min-inline-size: 0;
   max-inline-size: 100%;

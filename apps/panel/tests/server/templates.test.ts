@@ -59,33 +59,73 @@ it('authenticates the catalog and returns metadata without generated configurati
   const response=await app.inject({url:'/api/v1/templates',headers});expect(response.statusCode).toBe(200);expect(response.json().templates).toHaveLength(10);expect(response.payload).not.toContain('GF_SECURITY_ADMIN_PASSWORD');expect(response.payload).not.toContain('yaml');
 });
 
-it('checks CSRF and project write access before generating a workload',async()=>{
+it('checks CSRF and project write access before creating template services',async()=>{
   const {app,store,project,headers}=await fixture(),url=`/api/v1/projects/${project.id}/templates/grafana`;
   expect((await app.inject({method:'POST',url,payload:{name:'dashboard'}})).statusCode).toBe(401);
   expect((await app.inject({method:'POST',url,headers:{cookie:headers.cookie},payload:{name:'dashboard'}})).statusCode).toBe(403);
   const viewer=store.createUser('viewer@example.test','fixture-hash');store.addMember(project.id,viewer.id,'viewer');const session=store.createSession(viewer.id),foreign={cookie:`panel_session=${session.token}`,'x-csrf-token':session.csrfToken,'idempotency-key':'viewer-template'};
   expect((await app.inject({method:'POST',url,headers:foreign,payload:{name:'dashboard'}})).statusCode).toBe(404);
+  expect((store.db.prepare('SELECT count(*) AS n FROM services').get() as {n:number}).n).toBe(0);
   expect((store.db.prepare('SELECT count(*) AS n FROM compose_workloads').get() as {n:number}).n).toBe(0);
 });
 
-it('replays template idempotency without changing generated passwords and encrypts configuration',async()=>{
+it('replays template idempotency without changing generated passwords and encrypts service secrets',async()=>{
   const {app,store,project,headers}=await fixture(),url=`/api/v1/projects/${project.id}/templates/grafana`,payload={name:'dashboard'};
   const first=await app.inject({method:'POST',url,headers,payload});expect(first.statusCode).toBe(202);
-  const row=store.db.prepare('SELECT configuration FROM compose_workloads WHERE id=?').get(first.json().workload.id) as {configuration:string};expect(row.configuration).toMatch(/^enc:v1:/);
-  const plaintext=JSON.parse(store.vault.open(row.configuration)),parsed=parseComposeDefinition(plaintext.source.yaml),password=(parsed.services.app!.environment as Record<string,string>).GF_SECURITY_ADMIN_PASSWORD;
-  expect(first.payload).not.toContain(password);expect(first.payload).not.toContain('yaml');
-  const repeated=await app.inject({method:'POST',url,headers,payload});expect(repeated.statusCode).toBe(202);expect(repeated.json().workload.id).toBe(first.json().workload.id);expect(repeated.json().action.id).toBe(first.json().action.id);
-  expect((store.db.prepare('SELECT configuration FROM compose_workloads WHERE id=?').get(first.json().workload.id) as {configuration:string}).configuration).toBe(row.configuration);
+  const firstBody=first.json() as {mode:string;primaryServiceId:string;services:Array<{id:string;environment?:Array<{name:string;secret?:boolean;secretRef?:string}>}>;actions:Array<{id:string}>};
+  expect(firstBody.mode).toBe('services');
+  const service=store.getService(firstBody.primaryServiceId,true)!;
+  const passwordEnv=service.environment?.find(e=>e.name==='GF_SECURITY_ADMIN_PASSWORD');
+  expect(passwordEnv?.secret).toBe(true);
+  expect(passwordEnv?.secretRef).toBeTruthy();
+  const plaintextPassword=store.vault.getServiceSecret(passwordEnv!.secretRef!,service.id,'environment');
+  expect(first.payload).not.toContain(plaintextPassword);expect(first.payload).not.toContain('yaml');
+  const repeated=await app.inject({method:'POST',url,headers,payload});expect(repeated.statusCode).toBe(202);
+  expect(repeated.json().primaryServiceId).toBe(firstBody.primaryServiceId);
+  expect(repeated.json().actions[0].id).toBe(firstBody.actions[0].id);
   expect((await app.inject({method:'POST',url,headers,payload:{...payload,hostname:'changed.example.test'}})).statusCode).toBe(409);
   expect((await app.inject({method:'POST',url:`/api/v1/projects/${project.id}/templates/n8n`,headers,payload})).statusCode).toBe(409);
 });
 
-it('queues each catalog template through the shared Compose implementation',async()=>{
+it('queues each catalog template as first-class project services with managed databases',async()=>{
   const {app,project,headers}=await fixture();
   for(const template of APPLICATION_TEMPLATES) {
     const response=await app.inject({method:'POST',url:`/api/v1/projects/${project.id}/templates/${template.id}`,headers:{...headers,'idempotency-key':template.id},payload:{name:template.id}});
-    expect(response.statusCode).toBe(202);expect(response.json().workload.sourceType).toBe('inline');expect(response.json().action.type).toBe('deploy');expect(response.json().workload.domains).toEqual([]);
+    expect(response.statusCode).toBe(202);
+    const body=response.json() as {mode:string;primaryServiceId:string;services:Array<{id:string;kind?:string;domains?:unknown[]}>;actions:Array<{type:string}>};
+    expect(body.mode).toBe('services');
+    expect(body.primaryServiceId).toBeTruthy();
+    expect(body.actions.every(a=>a.type==='deploy')).toBe(true);
+    expect(body.services.every(s=>(s.domains??[]).length===0)).toBe(true);
   }
+});
+
+it('supports explicit deployMode=compose and exposes WordPress constituent app and MariaDB services',async()=>{
+  const {app,store,project,headers}=await fixture();
+  const created=await app.inject({method:'POST',url:`/api/v1/projects/${project.id}/templates/wordpress`,headers:{...headers,'idempotency-key':'wp-compose-mode'},payload:{name:'blog',hostname:'blog.example.test',deployMode:'compose'}});
+  expect(created.statusCode).toBe(202);
+  const body=created.json();
+  expect(body.mode).toBe('compose');
+  expect(body.workload.services).toEqual([
+    expect.objectContaining({name:'app',kind:'app',image:expect.stringMatching(/^wordpress:/)}),
+    expect.objectContaining({name:'database',kind:'mariadb',image:expect.stringMatching(/^mariadb:/)}),
+  ]);
+  const list=await app.inject({url:`/api/v1/projects/${project.id}/compose`,headers});
+  expect(list.statusCode).toBe(200);
+  expect(list.json()).toEqual([
+    expect.objectContaining({
+      id:body.workload.id,
+      name:'blog',
+      services:body.workload.services,
+    }),
+  ]);
+  const row=store.db.prepare('SELECT configuration FROM compose_workloads WHERE id=?').get(body.workload.id) as {configuration:string};
+  const parsed=parseComposeDefinition(JSON.parse(store.vault.open(row.configuration)).source.yaml);
+  const dbEnv=parsed.services.database!.environment as Record<string,string>;
+  expect(created.payload).not.toContain(dbEnv.MARIADB_PASSWORD);
+  expect(created.payload).not.toContain(dbEnv.MARIADB_ROOT_PASSWORD);
+  expect(list.payload).not.toContain(dbEnv.MARIADB_PASSWORD);
+  expect(list.payload).not.toContain('yaml');
 });
 
 it('rejects unknown templates, unsupported fields and injected hostnames',async()=>{

@@ -5,6 +5,7 @@ import {
   Database,
   Globe2,
   HardDrive,
+  KeyRound,
   Layers,
   Palette,
   Server,
@@ -13,8 +14,10 @@ import {
 } from "lucide-react";
 import type { RuntimeStatus, SessionResponse } from "../shared/types.js";
 import { errorMessage } from "./api.js";
+import { useI18n } from "./i18n.js";
 import { AppearanceSettings } from "./theme.js";
 import { HostMetricsCard } from "./HostMetricsCard.js";
+import { LicenseSettings } from "./LicenseSettings.js";
 import { UpdateSettings } from "./UpdateSettings.js";
 import { HostDomainSettings } from "./HostDomainSettings.js";
 import { HttpsSettings } from "./HttpsSettings.js";
@@ -35,6 +38,7 @@ export type SettingsCategoryId =
   | "appearance"
   | "account"
   | "instance"
+  | "license"
   | "network"
   | "integrations"
   | "backups"
@@ -46,8 +50,11 @@ interface SettingsCategoryDef {
   group: "user" | "server";
   hash: string;
   label: string;
+  labelKey?: string;
   title: string;
+  titleKey?: string;
   description: string;
+  descriptionKey?: string;
   adminOnly?: boolean;
   icon: ReactNode;
 }
@@ -58,8 +65,11 @@ const SETTINGS_CATEGORIES: readonly SettingsCategoryDef[] = [
     group: "user",
     hash: "appearance",
     label: "Appearance",
+    labelKey: "settings.appearance.label",
     title: "Appearance",
+    titleKey: "settings.appearance.title",
     description: "Choose your color mode and interface language for this browser.",
+    descriptionKey: "settings.appearance.desc",
     icon: <Palette size={15} aria-hidden="true" />,
   },
   {
@@ -67,8 +77,11 @@ const SETTINGS_CATEGORIES: readonly SettingsCategoryDef[] = [
     group: "user",
     hash: "account-access",
     label: "Account & access",
+    labelKey: "settings.account.label",
     title: "Account & access",
+    titleKey: "settings.account.title",
     description: "Manage your workspace session, password, two-factor authenticator, API tokens, and project permissions.",
+    descriptionKey: "settings.account.desc",
     icon: <ShieldCheck size={15} aria-hidden="true" />,
   },
   {
@@ -76,17 +89,35 @@ const SETTINGS_CATEGORIES: readonly SettingsCategoryDef[] = [
     group: "server",
     hash: "instance",
     label: "Instance",
+    labelKey: "settings.instance.label",
     title: "Instance & updates",
+    titleKey: "settings.instance.title",
     description: "Inspect Docker engine status, host resources, and automatic panel updates.",
+    descriptionKey: "settings.instance.desc",
     icon: <Server size={15} aria-hidden="true" />,
+  },
+  {
+    id: "license",
+    group: "server",
+    hash: "license",
+    label: "License",
+    labelKey: "settings.license",
+    title: "License & plans",
+    titleKey: "settings.license.title",
+    description: "Active plan for this server, linked Servus account, and plan comparison.",
+    descriptionKey: "settings.license.desc",
+    icon: <KeyRound size={15} aria-hidden="true" />,
   },
   {
     id: "network",
     group: "server",
     hash: "connectivity",
     label: "Network & HTTPS",
+    labelKey: "settings.network.label",
     title: "Network & HTTPS",
+    titleKey: "settings.network.title",
     description: "Configure your Servus panel domain, certificate contact email, and managed TLS ingress.",
+    descriptionKey: "settings.network.desc",
     adminOnly: true,
     icon: <Globe2 size={15} aria-hidden="true" />,
   },
@@ -95,8 +126,11 @@ const SETTINGS_CATEGORIES: readonly SettingsCategoryDef[] = [
     group: "server",
     hash: "integrations",
     label: "Integrations & builds",
+    labelKey: "settings.integrations.label",
     title: "Integrations & builds",
+    titleKey: "settings.integrations.title",
     description: "Connect GitHub repositories, limit concurrent builds, and route threshold or deploy alerts.",
+    descriptionKey: "settings.integrations.desc",
     adminOnly: true,
     icon: <Layers size={15} aria-hidden="true" />,
   },
@@ -105,8 +139,11 @@ const SETTINGS_CATEGORIES: readonly SettingsCategoryDef[] = [
     group: "server",
     hash: "settings-backups",
     label: "Backups",
+    labelKey: "settings.backups.label",
     title: "Backups",
+    titleKey: "settings.backups.title",
     description: "Manage external backup destinations and create verified control-plane snapshots.",
+    descriptionKey: "settings.backups.desc",
     adminOnly: true,
     icon: <Database size={15} aria-hidden="true" />,
   },
@@ -115,8 +152,11 @@ const SETTINGS_CATEGORIES: readonly SettingsCategoryDef[] = [
     group: "server",
     hash: "host-administration",
     label: "Host",
+    labelKey: "settings.host.label",
     title: "Host administration",
+    titleKey: "settings.host.title",
     description: "Inspect Docker disk usage, prune unused artifacts, and review recent host audit events.",
+    descriptionKey: "settings.host.desc",
     adminOnly: true,
     icon: <HardDrive size={15} aria-hidden="true" />,
   },
@@ -125,8 +165,11 @@ const SETTINGS_CATEGORIES: readonly SettingsCategoryDef[] = [
     group: "server",
     hash: "platform-branding",
     label: "Branding",
+    labelKey: "settings.branding.label",
     title: "Branding & localization",
+    titleKey: "settings.branding.title",
     description: "Set panel identity, system-wide accent color, default locale, and customize maintenance or error pages.",
+    descriptionKey: "settings.branding.desc",
     adminOnly: true,
     icon: <SlidersHorizontal size={15} aria-hidden="true" />,
   },
@@ -134,11 +177,17 @@ const SETTINGS_CATEGORIES: readonly SettingsCategoryDef[] = [
 
 const HASH_TO_CATEGORY: Record<string, SettingsCategoryId> = {
   appearance: "appearance",
+  account: "account",
   "account-access": "account",
   "api-tokens": "account",
   "project-access": "account",
   instance: "instance",
   updates: "instance",
+  license: "license",
+  "license-account": "license",
+  "license-capabilities": "license",
+  "license-plans": "license",
+  network: "network",
   connectivity: "network",
   "host-domain": "network",
   "https-settings": "network",
@@ -146,10 +195,13 @@ const HASH_TO_CATEGORY: Record<string, SettingsCategoryId> = {
   "github-connection": "integrations",
   "build-concurrency": "integrations",
   "alerts-settings": "integrations",
+  backups: "backups",
   "settings-backups": "backups",
   "backup-storage": "backups",
   "installation-backups": "backups",
+  host: "host",
   "host-administration": "host",
+  branding: "branding",
   "platform-branding": "branding",
 };
 
@@ -170,7 +222,7 @@ function cleanHash(raw: string | undefined): string {
   return (raw ?? "").replace(/^#/, "").trim();
 }
 
-function resolveCategory(rawHash: string | undefined, admin: boolean): SettingsCategoryId {
+export function resolveCategory(rawHash: string | undefined, admin: boolean): SettingsCategoryId {
   const key = cleanHash(rawHash);
   const mapped = HASH_TO_CATEGORY[key];
   if (!mapped) return "appearance";
@@ -189,7 +241,10 @@ export interface SettingsPageProps {
 }
 
 export function SettingsPage({ user, runtime }: SettingsPageProps) {
+  const { t, locale } = useI18n();
   const admin = user.role === "admin";
+  const formatNum = (value: number, options?: Intl.NumberFormatOptions) =>
+    new Intl.NumberFormat(locale, options).format(value);
   const navigate = useNavigate();
   const routerHash = useRouterState({ select: (state) => state.location.hash });
   const hashKey = cleanHash(routerHash);
@@ -216,7 +271,12 @@ export function SettingsPage({ user, runtime }: SettingsPageProps) {
     return () => cancelAnimationFrame(frame);
   }, [activeCategory, hashKey]);
 
-  const visibleCategories = SETTINGS_CATEGORIES.filter((cat) => !cat.adminOnly || admin);
+  const visibleCategories = SETTINGS_CATEGORIES.filter((cat) => !cat.adminOnly || admin).map((cat) => ({
+    ...cat,
+    label: cat.labelKey ? t(cat.labelKey, cat.label) : cat.label,
+    title: cat.titleKey ? t(cat.titleKey, cat.title) : cat.title,
+    description: cat.descriptionKey ? t(cat.descriptionKey, cat.description) : cat.description,
+  }));
   const userCategories = visibleCategories.filter((cat) => cat.group === "user");
   const serverCategories = visibleCategories.filter((cat) => cat.group === "server");
   const current = visibleCategories.find((cat) => cat.id === activeCategory) ?? visibleCategories[0]!;
@@ -234,13 +294,21 @@ export function SettingsPage({ user, runtime }: SettingsPageProps) {
     window.scrollTo({ top: 0, behavior: "auto" });
   };
 
+  const runtimeStatusText = runtime.isPending
+    ? t("license.checking", "Checking")
+    : runtime.data?.online
+      ? t("settings.instance.connected", "Connected")
+      : t("telemetry.offline", "Offline");
+  const unavailableText = t("license.unavailable", "Unavailable");
+  const roleLabel = admin ? t("nav.adminRole", "Administrator") : t("nav.memberRole", "Member");
+
   return (
     <div className="sv-dual-layout">
-      <aside className="sv-context-sidebar" aria-label="Settings menu">
+      <aside className="sv-context-sidebar" aria-label={t("settings.title", "Settings")}>
         <div className="sv-context-section-head">
-          <span>User</span>
+          <span>{t("settings.userGroup", "User")}</span>
         </div>
-        <nav className="sv-context-nav" aria-label="Settings sections">
+        <nav className="sv-context-nav" aria-label={t("settings.title", "Settings")}>
           {userCategories.map((cat) => {
             const isActive = current.id === cat.id;
             return (
@@ -259,7 +327,7 @@ export function SettingsPage({ user, runtime }: SettingsPageProps) {
           })}
 
           <div className="sv-context-section-head" style={{ marginTop: 12 }}>
-            <span>Server</span>
+            <span>{t("settings.serverGroup", "Server")}</span>
           </div>
 
           {serverCategories.map((cat) => {
@@ -283,7 +351,7 @@ export function SettingsPage({ user, runtime }: SettingsPageProps) {
 
       <div className="sv-context-sheet">
         <div className="sv-context-sheet-inner settings-page">
-          <nav ref={mobileNavRef} className="sv-settings-mobile-nav" aria-label="Settings categories">
+          <nav ref={mobileNavRef} className="sv-settings-mobile-nav" aria-label={t("settings.title", "Settings")}>
             {visibleCategories.map((cat) => {
               const isActive = current.id === cat.id;
               return (
@@ -307,7 +375,7 @@ export function SettingsPage({ user, runtime }: SettingsPageProps) {
           >
             <header className="sv-settings-category-head">
               <div className="sv-settings-breadcrumb">
-                <h1>Settings</h1>
+                <h1>{t("settings.title", "Settings")}</h1>
                 <span className="sv-settings-slash" aria-hidden="true">/</span>
                 <h2 id={`settings-${current.id}-heading`}>{current.title}</h2>
               </div>
@@ -319,18 +387,18 @@ export function SettingsPage({ user, runtime }: SettingsPageProps) {
             {current.id === "account" ? (
               <>
                 <SettingsSection
-                  title="Workspace access"
+                  title={t("settings.account.workspaceAccess", "Workspace access")}
                   icon={<ShieldCheck size={16} aria-hidden="true" />}
                   actions={
                     <StatusPill tone={admin ? "accent" : "neutral"}>
-                      <span className="capitalize">{user.role}</span>
+                      <span>{roleLabel}</span>
                     </StatusPill>
                   }
                   compactHeader
                 >
                   <DetailList>
-                    <DetailRow label="Signed in as" value={user.email} />
-                    <DetailRow label="Role" value={<span className="capitalize">{user.role}</span>} />
+                    <DetailRow label={t("license.signedInAs", "Signed in as")} value={user.email} />
+                    <DetailRow label={t("settings.account.role", "Role")} value={<span>{roleLabel}</span>} />
                   </DetailList>
                 </SettingsSection>
                 <LocalPasswordSettings />
@@ -350,7 +418,7 @@ export function SettingsPage({ user, runtime }: SettingsPageProps) {
                 ) : null}
                 <div className={admin ? "instance-grid" : "settings-group"}>
                   <SettingsSection
-                    title="Docker runtime"
+                    title={t("settings.instance.dockerRuntime", "Docker runtime")}
                     icon={<Server size={16} aria-hidden="true" />}
                     actions={
                       <StatusPill
@@ -362,46 +430,42 @@ export function SettingsPage({ user, runtime }: SettingsPageProps) {
                               : "danger"
                         }
                       >
-                        {runtime.isPending
-                          ? "Checking"
-                          : runtime.data?.online
-                            ? "Connected"
-                            : "Offline"}
+                        {runtimeStatusText}
                       </StatusPill>
                     }
                     compactHeader
                   >
                     <DetailList>
                       <DetailRow
-                        label="Connection"
-                        value={
-                          runtime.isPending
-                            ? "Checking"
-                            : runtime.data?.online
-                              ? "Connected"
-                              : "Offline"
-                        }
+                        label={t("settings.instance.connection", "Connection")}
+                        value={runtimeStatusText}
                       />
                       <DetailRow
-                        label="Engine version"
+                        label={t("settings.instance.engineVersion", "Engine version")}
                         mono
-                        value={runtime.data?.engineVersion ?? "Unavailable"}
+                        value={runtime.data?.engineVersion ?? unavailableText}
                       />
-                      <DetailRow label="CPUs" value={runtime.data?.cpus ?? "Unavailable"} />
                       <DetailRow
-                        label="Memory capacity"
+                        label={t("settings.instance.cpus", "CPUs")}
+                        value={runtime.data?.cpus != null ? formatNum(runtime.data.cpus) : unavailableText}
+                      />
+                      <DetailRow
+                        label={t("settings.instance.memoryCapacity", "Memory capacity")}
                         value={
                           runtime.data?.memoryBytes
-                            ? `${(runtime.data.memoryBytes / 1024 ** 3).toFixed(1)} GiB`
-                            : "Unavailable"
+                            ? `${formatNum(runtime.data.memoryBytes / 1024 ** 3, {
+                                minimumFractionDigits: 1,
+                                maximumFractionDigits: 1,
+                              })} GiB`
+                            : unavailableText
                         }
                       />
                       <DetailRow
-                        label="Swarm state"
-                        value={runtime.data?.swarmState ?? "Unavailable"}
+                        label={t("settings.instance.swarmState", "Swarm state")}
+                        value={runtime.data?.swarmState ?? unavailableText}
                       />
                       <DetailRow
-                        label="HTTP ingress port"
+                        label={t("settings.instance.httpIngressPort", "HTTP ingress port")}
                         mono
                         value={runtime.data?.ingressPort ?? 18080}
                       />
@@ -418,6 +482,8 @@ export function SettingsPage({ user, runtime }: SettingsPageProps) {
                 {admin ? <UpdateSettings /> : null}
               </>
             ) : null}
+
+            {current.id === "license" ? <LicenseSettings user={user} /> : null}
 
             {current.id === "network" && admin ? (
               <>

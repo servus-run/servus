@@ -2,14 +2,28 @@ import { randomUuid } from "./random-uuid.js";
 let csrfToken = "";
 let sessionEpoch = 0;
 
+export interface RequestErrorDetails {
+  upgradeUrl?: string;
+  requiredTier?: string;
+  details?: Record<string, unknown>;
+}
+
 export class RequestError extends Error {
+  public upgradeUrl?: string;
+  public requiredTier?: string;
+  public details?: Record<string, unknown>;
+
   constructor(
     public status: number,
     public code: string,
     message: string,
+    extra?: RequestErrorDetails,
   ) {
     super(message);
     this.name = "RequestError";
+    this.upgradeUrl = extra?.upgradeUrl;
+    this.requiredTier = extra?.requiredTier;
+    this.details = extra?.details;
   }
 }
 
@@ -55,11 +69,24 @@ export async function api<T>(
     );
   }
   if (!response.ok) {
-    const problem = data as { error?: { code?: string; message?: string } };
+    const problem = data as {
+      error?: {
+        code?: string;
+        message?: string;
+        upgradeUrl?: string;
+        requiredTier?: string;
+        details?: Record<string, unknown>;
+      };
+    };
     throw new RequestError(
       response.status,
       problem?.error?.code ?? "REQUEST_FAILED",
       problem?.error?.message ?? "The request could not be completed.",
+      {
+        upgradeUrl: problem?.error?.upgradeUrl ?? (typeof problem?.error?.details?.upgradeUrl === "string" ? problem.error.details.upgradeUrl : undefined),
+        requiredTier: problem?.error?.requiredTier ?? (typeof problem?.error?.details?.requiredTier === "string" ? problem.error.details.requiredTier : undefined),
+        details: problem?.error?.details,
+      },
     );
   }
   return data as T;

@@ -2,6 +2,8 @@ import Fastify from 'fastify';
 import Database from 'better-sqlite3';
 import websocket from '@fastify/websocket';
 import { Readable, type Duplex } from 'node:stream';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import Docker from 'dockerode';
 import { SecretVault } from '../shared/secrets.js';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -106,7 +108,18 @@ type JournalRow = {
   previous_spec: string | null; previous_recorded: number; target_spec: string | null;
   operation_stage: 'applying' | 'rolling_back'; previous_error: string | null;
 };
-type AgentRuntime = Pick<DockerRuntime, 'status' | 'inspectService' | 'apply'> & Partial<Pick<DockerRuntime, 'containers' | 'metrics' | 'logs' | 'consoleContainer' | 'databaseNetwork' | 'databasePortSuggestion'>>;
+export interface HostConsoleProcess {
+  stdin: NodeJS.WritableStream;
+  stdout: NodeJS.ReadableStream;
+  stderr?: NodeJS.ReadableStream | null;
+  kill: (signal?: NodeJS.Signals | number) => boolean;
+  on: (event: string, listener: (...args: any[]) => void) => unknown;
+  resize?: (cols: number, rows: number) => void;
+}
+
+type AgentRuntime = Pick<DockerRuntime, 'status' | 'inspectService' | 'apply'> & Partial<Pick<DockerRuntime, 'containers' | 'metrics' | 'logs' | 'consoleContainer' | 'databaseNetwork' | 'databasePortSuggestion'>> & {
+  hostConsole?: (shell: string) => HostConsoleProcess | Promise<HostConsoleProcess>;
+};
 const defaultIngressHooks = new WeakMap<object, () => Promise<'done' | 'retry'>>();
 
 export async function ensureAgentDefaultIngress(app: object): Promise<'done' | 'retry'> {
@@ -576,8 +589,37 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     if (!record || record.service_id!==req.params.id) return reply.code(404).send({error:{code:'NOT_FOUND',message:'Database restore operation not found.'}});
     return inspectRestoreSwitch({docker:new Docker({socketPath:config.dockerSocket}),journal:restores,serviceId:req.params.id,operationId:req.params.operationId});
   });
-  app.get<{Params:{id:string};Querystring:{containerId?:string;shell?:string}}>('/services/:id/console', {websocket:true,preValidation:async(req,reply)=>{
-    if(!entityIdSchema.safeParse(req.params.id).success||!['/bin/sh','/bin/bash'].includes(req.query.shell||'/bin/sh')||(req.query.containerId&&!/^[a-f0-9]{12,64}$/.test(req.query.containerId)))return reply.code(400).send({error:{code:'INVALID_CONSOLE',message:'Invalid console target.'}});
+  const consoleShells = ['/bin/sh', '/bin/bash', '/bin/ash'];
+  const consoleCommandSchema = z.array(
+    z.string().min(1).max(256).refine(v => !/[\x00-\x1f\x7f]/.test(v)),
+  ).min(1).max(16);
+  const parseConsoleCommand = (raw?: string): string[] | null | 'invalid' => {
+    if (raw === undefined) return null;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      const validated = consoleCommandSchema.safeParse(parsed);
+      return validated.success ? validated.data : 'invalid';
+    } catch {
+      return 'invalid';
+    }
+  };
+  const parseTerminalPacket = (data: unknown, isBinary: boolean): { type: 'input'; data: string } | { type: 'resize'; cols: number; rows: number } | null => {
+    const raw = Array.isArray(data) ? Buffer.concat(data as Buffer[]) : data instanceof ArrayBuffer ? Buffer.from(data) : Buffer.isBuffer(data) ? data : Buffer.from(String(data));
+    if (isBinary || raw.toString('utf8').length > 65536) return null;
+    let packet: { type?: unknown; data?: unknown; cols?: unknown; rows?: unknown };
+    try { packet = JSON.parse(raw.toString('utf8')); } catch { return null; }
+    if (!packet || typeof packet !== 'object' || !['input', 'resize'].includes(String(packet.type || ''))) return null;
+    if (packet.type === 'input') {
+      if (typeof packet.data !== 'string' || packet.data.length > 32768) return null;
+      return { type: 'input', data: packet.data };
+    }
+    const cols = Number(packet.cols), rows = Number(packet.rows);
+    if (!Number.isInteger(cols) || cols < 1 || cols > 500 || !Number.isInteger(rows) || rows < 1 || rows > 500) return null;
+    return { type: 'resize', cols, rows };
+  };
+
+  app.get<{Params:{id:string};Querystring:{containerId?:string;shell?:string;command?:string}}>('/services/:id/console', {websocket:true,preValidation:async(req,reply)=>{
+    if(!entityIdSchema.safeParse(req.params.id).success||!consoleShells.includes(req.query.shell||'/bin/sh')||(req.query.containerId&&!/^[a-f0-9]{12,64}$/.test(req.query.containerId))||parseConsoleCommand(req.query.command)==='invalid')return reply.code(400).send({error:{code:'INVALID_CONSOLE',message:'Invalid console target.'}});
     const release=maintenance?.admit();
     if(maintenance&&!release)return reply.code(503).send({error:{code:'MAINTENANCE',message:'Agent is draining.'}});
     if(restores.hasUnresolved(req.params.id)||volumeBackups?.hasUnresolved(req.params.id)||locks.has(req.params.id)){release?.();return reply.code(409).send({error:{code:'SERVICE_BUSY',message:'Another operation is changing this service.'}});}
@@ -594,10 +636,12 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
     const sessionEnd = new Promise<void>(resolve => { endSession = resolve; });
     const unregister = maintenance?.registerCloser(()=>socket.close(1012,'Agent is draining'));
     const idle=setTimeout(()=>socket.close(1000,'Console expired'),15*60000);idle.unref();
+    const parsedCmd = parseConsoleCommand(req.query.command);
+    const execCmd = Array.isArray(parsedCmd) ? parsedCmd : [req.query.shell||'/bin/sh'];
     const ready=runtime.consoleContainer!(req.params.id,req.query.containerId).then(async container=>{
       if(closed)return;
       containerId=container.id;
-      exec=await container.exec({Cmd:[req.query.shell||'/bin/sh'],Tty:true,AttachStdin:true,AttachStdout:true,AttachStderr:true});
+      exec=await container.exec({Cmd:execCmd,Tty:true,AttachStdin:true,AttachStdout:true,AttachStderr:true});
       if(closed)return;
       startUncertain=true;
       stream=await exec.start({hijack:true,stdin:true,Tty:true});
@@ -607,14 +651,10 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
       stream.on('end',()=>socket.close(1000,'Shell exited'));stream.on('error',()=>socket.close(1011,'Shell disconnected'));
     }).catch(()=>{if(startUncertain)maintenance?.markUncertain();socket.close(1011,'Unable to start shell');});
     socket.on('message',(data,isBinary)=>{
-      if(isBinary||data.toString().length>65536){socket.close(1008,'Invalid console packet');return;}
-      let packet:{type?:string;data?:string;cols?:number;rows?:number};
-      try{packet=JSON.parse(data.toString());}catch{socket.close(1008,'Invalid console packet');return;}
-      if(!packet || typeof packet!=='object'||!['input','resize'].includes(packet.type||'')){socket.close(1008,'Invalid console packet');return;}
-      if(packet.type==='input'&&(typeof packet.data!=='string'||packet.data.length>32768)){socket.close(1008,'Invalid console input');return;}
-      if(packet.type==='resize'&&[packet.cols,packet.rows].some(value=>!Number.isInteger(value)||Number(value)<1||Number(value)>500)){socket.close(1008,'Invalid console size');return;}
+      const packet=parseTerminalPacket(data,isBinary);
+      if(!packet){socket.close(1008,'Invalid console packet');return;}
       idle.refresh();
-      void ready.then(async()=>{if(closed||!stream)return;if(packet.type==='input')stream.write(packet.data);if(packet.type==='resize'&&exec)await exec.resize({w:packet.cols!,h:packet.rows!});}).catch(()=>socket.close(1011,'Shell disconnected'));
+      void ready.then(async()=>{if(closed||!stream)return;if(packet.type==='input')stream.write(packet.data);if(packet.type==='resize'&&exec)await exec.resize({w:packet.cols,h:packet.rows});}).catch(()=>socket.close(1011,'Shell disconnected'));
     });
     socket.on('close',()=>{closed=true;clearTimeout(idle);if(stream&&!stream.destroyed){stream.write('\u0003exit\n');stream.end();setTimeout(()=>stream?.destroy(),250).unref();}endSession();});
     socket.on('error',()=>{closed=true;clearTimeout(idle);stream?.destroy();endSession();});
@@ -624,6 +664,58 @@ export async function createAgent(config = agentConfig(), runtime: AgentRuntime 
       const remaining=(consoles.get(req.params.id)??1)-1;if(remaining)consoles.set(req.params.id,remaining);else consoles.delete(req.params.id);
       unregister?.();release?.();
     });
+  });
+
+  app.get<{Querystring:{shell?:string}}>('/host/console', {websocket:true,preValidation:async(req,reply)=>{
+    const requestedShell=req.query.shell||'/bin/sh';
+    if(!consoleShells.includes(requestedShell))return reply.code(400).send({error:{code:'INVALID_CONSOLE',message:'Invalid host shell.'}});
+    const release=maintenance?.admit();
+    if(maintenance&&!release)return reply.code(503).send({error:{code:'MAINTENANCE',message:'Agent is draining.'}});
+    release?.();
+  }}, (socket,req)=>{
+    const release=maintenance?.admit();
+    if(maintenance&&!release){socket.close(1012,'Agent is draining');return;}
+    const requestedShell=req.query.shell||'/bin/sh';
+    const resolvedShell=existsSync(requestedShell)?requestedShell:existsSync('/bin/sh')?'/bin/sh':requestedShell;
+    let closed=false, proc: HostConsoleProcess | undefined, killTimer: ReturnType<typeof setTimeout> | undefined;
+    const unregister=maintenance?.registerCloser(()=>socket.close(1012,'Agent is draining'));
+    const idle=setTimeout(()=>socket.close(1000,'Console expired'),15*60000);idle.unref();
+    const cleanup=()=>{
+      if(closed)return;
+      closed=true;clearTimeout(idle);
+      if(killTimer)clearTimeout(killTimer);
+      unregister?.();
+      if(proc){
+        const activeProc=proc;
+        try{activeProc.kill('SIGTERM');}catch{/* ignore */}
+        killTimer=setTimeout(()=>{try{activeProc.kill('SIGKILL');}catch{/* ignore */};},250);
+        killTimer.unref();
+      }
+      release?.();
+    };
+    const ready=(async()=>{
+      const spawned:HostConsoleProcess = runtime.hostConsole
+        ? await runtime.hostConsole(resolvedShell)
+        : spawn(resolvedShell, ['-i'], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TERM: 'xterm-256color' } });
+      if(closed){try{spawned.kill('SIGTERM');}catch{/* ignore */};return;}
+      proc=spawned;
+      spawned.stdout.on('data',(chunk:Buffer|string)=>{if(!closed&&socket.readyState===1)socket.send(Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk),{binary:true});});
+      spawned.stderr?.on('data',(chunk:Buffer|string)=>{if(!closed&&socket.readyState===1)socket.send(Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk),{binary:true});});
+      spawned.on('close',()=>{if(!closed)socket.close(1000,'Shell exited');cleanup();});
+      spawned.on('error',()=>{if(!closed)socket.close(1011,'Unable to start shell');cleanup();});
+    })().catch(()=>{if(!closed)socket.close(1011,'Unable to start shell');cleanup();});
+    socket.on('message',(data,isBinary)=>{
+      const packet=parseTerminalPacket(data,isBinary);
+      if(!packet){socket.close(1008,'Invalid console packet');return;}
+      idle.refresh();
+      void ready.then(()=>{
+        if(closed||!proc)return;
+        if(packet.type==='input')proc.stdin.write(packet.data);
+        if(packet.type==='resize')proc.resize?.(packet.cols,packet.rows);
+      }).catch(()=>{if(!closed)socket.close(1011,'Shell disconnected');cleanup();});
+    });
+    socket.on('close',cleanup);
+    socket.on('error',cleanup);
   });
   app.get<{Params:{serviceId:string;operationId:string}}>('/services/:serviceId/build-log/:operationId', (req,reply) => {
     const {serviceId,operationId}=req.params;

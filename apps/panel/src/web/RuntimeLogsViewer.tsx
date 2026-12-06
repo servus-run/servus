@@ -28,8 +28,15 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { classifyLogLevel, type LogWindow, type ServiceLogHistory } from "../shared/logs.js";
+import {
+  classifyLogLevel,
+  type ArchivedLogEntry,
+  type LogLevel,
+  type LogWindow,
+  type ServiceLogHistory,
+} from "../shared/logs.js";
 import type { Service, ServiceLogs } from "../shared/types.js";
+import { AnsiText } from "./ansi.js";
 import { api, errorMessage } from "./api.js";
 import "./RuntimeLogsViewer.css";
 
@@ -39,10 +46,15 @@ export type ParsedLogStream = "app" | "http" | "stderr" | "build";
 export interface ParsedLogEntry {
   seq: number;
   raw: string;
+  rawAnsi: string;
   timestamp: string | null;
   timeShort: string | null;
   message: string;
+  ansiMessage: string;
+  bodyMessage: string;
+  bodyAnsiMessage: string;
   lowerMessage: string;
+  replica: string | null;
   level: ParsedLogLevel;
   stream: ParsedLogStream;
 }
@@ -54,7 +66,31 @@ const FOLLOW_BOTTOM_THRESHOLD = 32;
 
 const ALL_LEVELS: readonly ParsedLogLevel[] = ["error", "warn", "info", "debug"];
 const ALL_STREAMS: readonly ParsedLogStream[] = ["app", "http", "stderr", "build"];
+const SERVER_LEVEL_ORDER: readonly LogLevel[] = ["error", "warn", "info"];
 const ARCHIVE_WINDOWS: readonly LogWindow[] = ["1h", "6h", "24h", "7d"];
+const RESERVED_LOG_TAGS = new Set([
+  "http",
+  "info",
+  "inf",
+  "warn",
+  "wrn",
+  "warning",
+  "error",
+  "err",
+  "debug",
+  "dbg",
+  "trace",
+  "verbose",
+  "build",
+  "stderr",
+  "stdout",
+  "redacted",
+  "fatal",
+  "critical",
+  "crit",
+  "emerg",
+  "app",
+]);
 
 const LEVEL_META: Record<ParsedLogLevel, { label: string; short: string }> = {
   error: { label: "Error", short: "ERR" },
@@ -74,6 +110,83 @@ const STREAM_META: Record<ParsedLogStream, { label: string }> = {
 // eslint-disable-next-line no-control-regex
 const ANSI_PATTERN = /\u001b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\))/g;
 const ISO_PREFIX_PATTERN = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s+(.*)$/;
+// eslint-disable-next-line no-control-regex
+const RAW_ISO_PREFIX_PATTERN = /^(?:\u001b\[[0-9;]*m)*\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})(?:\u001b\[[0-9;]*m)*\s+/;
+const PIPE_REPLICA_PATTERN = /^([A-Za-z0-9][A-Za-z0-9_.:@-]{0,63})\s*\|\s+(.*)$/;
+// eslint-disable-next-line no-control-regex
+const RAW_PIPE_REPLICA_PATTERN = /^(?:\u001b\[[0-9;]*m)*[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}(?:\u001b\[[0-9;]*m)*\s*\|\s+(?:\u001b\[[0-9;]*m)*/;
+const BRACKET_REPLICA_PATTERN = /^\[(#?\d+|[A-Za-z0-9][A-Za-z0-9_.:@-]{0,47})\]\s+(.*)$/;
+// eslint-disable-next-line no-control-regex
+const RAW_BRACKET_REPLICA_PATTERN = /^(?:\u001b\[[0-9;]*m)*\[(?:#?\d+|[A-Za-z0-9][A-Za-z0-9_.:@-]{0,47})\](?:\u001b\[[0-9;]*m)*\s+(?:\u001b\[[0-9;]*m)*/;
+const TIME_OR_DATE_TAG_PATTERN = /^(?:\d{2}:\d{2}(?::\d{2})?|\d{4}-\d{2}-\d{2})/;
+
+function normalizeReplicaLabel(raw: string): string {
+  const trimmed = raw.trim();
+  const swarmMatch = /^panel-app-[^.]+\.(\d+)(?:\.[A-Za-z0-9]+)?(?:@.*)?$/i.exec(trimmed);
+  if (swarmMatch) return `#${swarmMatch[1]}`;
+  const taskMatch = /^[^.]+\.(\d+)\.[A-Za-z0-9]{10,}(?:@.*)?$/.exec(trimmed);
+  if (taskMatch) return `#${taskMatch[1]}`;
+  return trimmed;
+}
+
+export function extractLogReplica(
+  message: string,
+  ansiMessage = message,
+): { replica: string | null; bodyMessage: string; bodyAnsiMessage: string } {
+  const pipeMatch = PIPE_REPLICA_PATTERN.exec(message);
+  if (pipeMatch && !RESERVED_LOG_TAGS.has(pipeMatch[1]!.toLowerCase())) {
+    const replica = normalizeReplicaLabel(pipeMatch[1]!);
+    const bodyMessage = pipeMatch[2]!;
+    const bodyAnsiMessage = RAW_PIPE_REPLICA_PATTERN.test(ansiMessage)
+      ? ansiMessage.replace(RAW_PIPE_REPLICA_PATTERN, "")
+      : bodyMessage;
+    return { replica, bodyMessage, bodyAnsiMessage };
+  }
+
+  const bracketMatch = BRACKET_REPLICA_PATTERN.exec(message);
+  if (bracketMatch) {
+    const tag = bracketMatch[1]!;
+    if (!RESERVED_LOG_TAGS.has(tag.toLowerCase()) && !TIME_OR_DATE_TAG_PATTERN.test(tag)) {
+      const replica = normalizeReplicaLabel(tag);
+      const bodyMessage = bracketMatch[2]!;
+      const bodyAnsiMessage = RAW_BRACKET_REPLICA_PATTERN.test(ansiMessage)
+        ? ansiMessage.replace(RAW_BRACKET_REPLICA_PATTERN, "")
+        : bodyMessage;
+      return { replica, bodyMessage, bodyAnsiMessage };
+    }
+  }
+
+  const trimmed = message.trimStart();
+  if (trimmed.startsWith("{") && trimmed.length <= 4096) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        const candidate =
+          record.replica ??
+          record.container ??
+          record.containerName ??
+          record.container_name ??
+          record.instance ??
+          record.task;
+        if (typeof candidate === "string" || typeof candidate === "number") {
+          const text = String(candidate).trim();
+          if (text.length > 0 && text.length <= 64) {
+            return {
+              replica: normalizeReplicaLabel(text),
+              bodyMessage: message,
+              bodyAnsiMessage: ansiMessage,
+            };
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed JSON log lines
+    }
+  }
+
+  return { replica: null, bodyMessage: message, bodyAnsiMessage: ansiMessage };
+}
 
 export function stripAnsi(text: string): string {
   return text.replace(ANSI_PATTERN, "");
@@ -135,15 +248,27 @@ export function parseLogLine(rawLine: string, seq: number, fallbackTimestamp?: s
   const match = ISO_PREFIX_PATTERN.exec(clean);
   const timestamp = match ? match[1]! : (fallbackTimestamp ?? null);
   const message = match ? match[2]! : clean;
-  const level = detectLogLevel(message);
-  const stream = detectLogStream(message);
+  const ansiMessage =
+    match && RAW_ISO_PREFIX_PATTERN.test(rawLine)
+      ? rawLine.replace(RAW_ISO_PREFIX_PATTERN, "")
+      : match
+        ? message
+        : rawLine;
+  const { replica, bodyMessage, bodyAnsiMessage } = extractLogReplica(message, ansiMessage);
+  const level = detectLogLevel(bodyMessage);
+  const stream = detectLogStream(bodyMessage);
   return {
     seq,
     raw: clean,
+    rawAnsi: rawLine,
     timestamp,
     timeShort: timestamp ? formatShortTime(timestamp) : null,
     message,
+    ansiMessage,
+    bodyMessage,
+    bodyAnsiMessage,
     lowerMessage: message.toLowerCase(),
+    replica,
     level,
     stream,
   };
@@ -170,7 +295,12 @@ export function buildSearchMatcher(query: string, useRegex: boolean, caseSensiti
         regex: re,
         test: (entry) => {
           re.lastIndex = 0;
-          return re.test(entry.message) || (entry.timestamp !== null && ((re.lastIndex = 0), re.test(entry.timestamp)));
+          if (re.test(entry.message)) return true;
+          if (entry.replica !== null) {
+            re.lastIndex = 0;
+            if (re.test(entry.replica)) return true;
+          }
+          return entry.timestamp !== null && ((re.lastIndex = 0), re.test(entry.timestamp));
         },
       };
     } catch (err) {
@@ -191,10 +321,15 @@ export function buildSearchMatcher(query: string, useRegex: boolean, caseSensiti
     regex: re,
     test: (entry) => {
       if (caseSensitive) {
-        return entry.message.includes(needle) || (entry.timestamp !== null && entry.timestamp.includes(needle));
+        return (
+          entry.message.includes(needle) ||
+          (entry.replica !== null && entry.replica.includes(needle)) ||
+          (entry.timestamp !== null && entry.timestamp.includes(needle))
+        );
       }
       return (
         entry.lowerMessage.includes(needle) ||
+        (entry.replica !== null && entry.replica.toLowerCase().includes(needle)) ||
         (entry.timestamp !== null && entry.timestamp.toLowerCase().includes(needle))
       );
     },
@@ -290,7 +425,15 @@ export function RuntimeLogsViewer({ service }: { service: Service }) {
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [selectedStreams, setSelectedStreams] = useState<Set<ParsedLogStream>>(() => new Set(ALL_STREAMS));
   const [selectedLevels, setSelectedLevels] = useState<Set<ParsedLogLevel>>(() => new Set(ALL_LEVELS));
+  const [selectedReplica, setSelectedReplica] = useState<string>("all");
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+
+  // Archive pagination state
+  const [olderPages, setOlderPages] = useState<ArchivedLogEntry[]>([]);
+  const [olderNextBeforeId, setOlderNextBeforeId] = useState<number | null>(null);
+  const [olderHasMore, setOlderHasMore] = useState<boolean | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState<string | null>(null);
 
   // Display settings
   const [showTimestamps, setShowTimestamps] = useState(true);
@@ -344,6 +487,7 @@ export function RuntimeLogsViewer({ service }: { service: Service }) {
     setStreamError(null);
     setStreamActive(true);
     setAutoFollow(true);
+    setSelectedReplica("all");
     setScrollTop(0);
   }, [service.id]);
 
@@ -452,42 +596,124 @@ export function RuntimeLogsViewer({ service }: { service: Service }) {
   }, [sourceMode, streamActive, service.id]);
 
   // Archive mode query (reuses the same virtualized log viewer)
-  const archiveLevelParam =
-    selectedLevels.size === 1
-      ? ([...selectedLevels][0] === "debug" ? "all" : [...selectedLevels][0]!)
-      : "all";
+  const archiveServerLevels = useMemo(() => {
+    const wanted = new Set<LogLevel>();
+    if (selectedLevels.has("error")) wanted.add("error");
+    if (selectedLevels.has("warn")) wanted.add("warn");
+    if (selectedLevels.has("info") || selectedLevels.has("debug")) wanted.add("info");
+    return SERVER_LEVEL_ORDER.filter((lvl) => wanted.has(lvl));
+  }, [selectedLevels]);
+  const archiveLevelsParam =
+    archiveServerLevels.length > 0 && archiveServerLevels.length < 3
+      ? archiveServerLevels.join(",")
+      : null;
+
+  useEffect(() => {
+    setOlderPages([]);
+    setOlderNextBeforeId(null);
+    setOlderHasMore(null);
+    setOlderError(null);
+  }, [service.id, sourceMode, archiveWindow, archiveLevelsParam, deferredQuery, useRegex]);
+
   const archiveQuery = useQuery({
-    queryKey: ["runtime-logs-history", service.id, archiveWindow, archiveLevelParam, deferredQuery],
+    queryKey: ["runtime-logs-history", service.id, archiveWindow, archiveLevelsParam ?? "all", deferredQuery],
     queryFn: ({ signal }) => {
       const params = new URLSearchParams({
         window: archiveWindow,
-        level: archiveLevelParam,
+        ...(archiveLevelsParam ? { levels: archiveLevelsParam } : { level: "all" }),
         limit: "500",
         ...(!useRegex && deferredQuery.trim() ? { q: deferredQuery.trim().slice(0, 200) } : {}),
       });
       return api<ServiceLogHistory>(`/services/${service.id}/logs/history?${params.toString()}`, { signal });
     },
     enabled: sourceMode === "archive",
+    refetchOnWindowFocus: false,
     retry: false,
   });
 
+  const effectiveHasMore = olderHasMore !== null ? olderHasMore : Boolean(archiveQuery.data?.hasMore);
+  const effectiveBeforeId = olderHasMore !== null ? olderNextBeforeId : (archiveQuery.data?.nextBeforeId ?? null);
+
+  const handleLoadOlder = async () => {
+    if (loadingOlder || !effectiveHasMore || effectiveBeforeId === null) return;
+    setLoadingOlder(true);
+    setOlderError(null);
+    try {
+      const params = new URLSearchParams({
+        window: archiveWindow,
+        ...(archiveLevelsParam ? { levels: archiveLevelsParam } : { level: "all" }),
+        beforeId: String(effectiveBeforeId),
+        limit: "500",
+        ...(!useRegex && deferredQuery.trim() ? { q: deferredQuery.trim().slice(0, 200) } : {}),
+      });
+      const page = await api<ServiceLogHistory>(`/services/${service.id}/logs/history?${params.toString()}`);
+      const viewport = viewportRef.current;
+      const prevScrollTop = viewport?.scrollTop ?? 0;
+      setOlderPages((prev) => {
+        const seenIds = new Set(prev.map((item) => item.id));
+        const fresh = page.entries.filter((item) => !seenIds.has(item.id));
+        return [...fresh, ...prev];
+      });
+      setOlderNextBeforeId(page.nextBeforeId ?? null);
+      setOlderHasMore(Boolean(page.hasMore));
+      if (viewport && prevScrollTop > 0 && page.entries.length > 0 && !wrapLines) {
+        requestAnimationFrame(() => {
+          const el = viewportRef.current;
+          if (!el) return;
+          const nextTop = prevScrollTop + page.entries.length * FIXED_ROW_HEIGHT;
+          programmaticScrollRef.current = true;
+          el.scrollTop = nextTop;
+          setScrollTop(nextTop);
+          requestAnimationFrame(() => {
+            programmaticScrollRef.current = false;
+          });
+        });
+      }
+      announceStatus(`Loaded ${page.entries.length} older log lines`);
+    } catch (err) {
+      setOlderError(errorMessage(err));
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
   const archiveEntries = useMemo(() => {
-    const rawEntries = archiveQuery.data?.entries ?? [];
-    return rawEntries.map((entry, idx) => parseLogLine(entry.line, entry.id || idx + 1, entry.observedAt));
-  }, [archiveQuery.data]);
+    const latestEntries = archiveQuery.data?.entries ?? [];
+    const seenIds = new Set<number>();
+    const combined: ArchivedLogEntry[] = [];
+    for (const item of [...olderPages, ...latestEntries]) {
+      if (seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      combined.push(item);
+    }
+    return combined.map((entry, idx) => parseLogLine(entry.line, entry.id || idx + 1, entry.observedAt));
+  }, [olderPages, archiveQuery.data]);
 
   const allEntries = sourceMode === "live" ? liveEntries : archiveEntries;
 
-  // Per-level and per-stream counts across current source buffer
+  // Per-level, per-stream, and per-replica counts across current source buffer
   const counts = useMemo(() => {
     const levels: Record<ParsedLogLevel, number> = { error: 0, warn: 0, info: 0, debug: 0 };
     const streams: Record<ParsedLogStream, number> = { app: 0, http: 0, stderr: 0, build: 0 };
+    const replicas = new Map<string, number>();
     for (const entry of allEntries) {
       levels[entry.level]++;
       streams[entry.stream]++;
+      if (entry.replica) {
+        replicas.set(entry.replica, (replicas.get(entry.replica) ?? 0) + 1);
+      }
     }
-    return { levels, streams };
+    return { levels, streams, replicas };
   }, [allEntries]);
+
+  const distinctReplicas = useMemo(
+    () => Array.from(counts.replicas.keys()).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
+    [counts.replicas],
+  );
+  const showReplicaPills = service.replicas > 1 || distinctReplicas.length > 1;
+  const showReplicaFilter = distinctReplicas.length > 1;
+  const activeReplicaFilter =
+    selectedReplica !== "all" && distinctReplicas.includes(selectedReplica) ? selectedReplica : "all";
 
   const matcher = useMemo(
     () => buildSearchMatcher(deferredQuery, useRegex, caseSensitive),
@@ -497,16 +723,18 @@ export function RuntimeLogsViewer({ service }: { service: Service }) {
   const filteredEntries = useMemo(() => {
     const filterStream = selectedStreams.size < ALL_STREAMS.length;
     const filterLevel = selectedLevels.size < ALL_LEVELS.length;
-    if (!filterStream && !filterLevel && (!matcher.active || matcher.error)) {
+    const filterReplica = activeReplicaFilter !== "all";
+    if (!filterStream && !filterLevel && !filterReplica && (!matcher.active || matcher.error)) {
       return allEntries;
     }
     return allEntries.filter((entry) => {
       if (filterStream && !selectedStreams.has(entry.stream)) return false;
       if (filterLevel && !selectedLevels.has(entry.level)) return false;
+      if (filterReplica && entry.replica !== activeReplicaFilter) return false;
       if (matcher.active && !matcher.error && !matcher.test(entry)) return false;
       return true;
     });
-  }, [allEntries, selectedStreams, selectedLevels, matcher]);
+  }, [allEntries, selectedStreams, selectedLevels, activeReplicaFilter, matcher]);
 
   // Clamp active match index when filtered results change
   useEffect(() => {
@@ -815,11 +1043,13 @@ export function RuntimeLogsViewer({ service }: { service: Service }) {
     setCaseSensitive(false);
     setSelectedStreams(new Set(ALL_STREAMS));
     setSelectedLevels(new Set(ALL_LEVELS));
+    setSelectedReplica("all");
   };
 
   const streamsFiltered = selectedStreams.size < ALL_STREAMS.length;
   const levelsFiltered = selectedLevels.size < ALL_LEVELS.length;
-  const hasAnyFilter = streamsFiltered || levelsFiltered || Boolean(searchQuery.trim());
+  const replicaFiltered = activeReplicaFilter !== "all";
+  const hasAnyFilter = streamsFiltered || levelsFiltered || replicaFiltered || Boolean(searchQuery.trim());
   const visibleSlice = filteredEntries.slice(virtualMetrics.startIndex, virtualMetrics.endIndex);
 
   const dotTone =
@@ -894,6 +1124,7 @@ export function RuntimeLogsViewer({ service }: { service: Service }) {
                 setActiveMatchIdx(0);
               }}
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                 if (event.key === "Enter") {
                   event.preventDefault();
                   stepMatch(event.shiftKey ? -1 : 1);
@@ -970,6 +1201,22 @@ export function RuntimeLogsViewer({ service }: { service: Service }) {
               ) : null}
             </div>
           </div>
+
+          {showReplicaFilter ? (
+            <select
+              className="sv-logs-replica-select"
+              aria-label="Filter by replica"
+              value={activeReplicaFilter}
+              onChange={(event) => setSelectedReplica(event.target.value)}
+            >
+              <option value="all">All replicas ({distinctReplicas.length})</option>
+              {distinctReplicas.map((rep) => (
+                <option key={rep} value={rep}>
+                  {rep} ({counts.replicas.get(rep) ?? 0})
+                </option>
+              ))}
+            </select>
+          ) : null}
 
           {/* Right toolbar: Streams, Levels, Settings gear, Fullscreen */}
           <div
@@ -1241,10 +1488,10 @@ export function RuntimeLogsViewer({ service }: { service: Service }) {
             <span>{streamError}</span>
           </div>
         ) : null}
-        {sourceMode === "archive" && archiveQuery.error ? (
+        {sourceMode === "archive" && (archiveQuery.error || olderError) ? (
           <div className="sv-logs-banner is-error" role="alert">
             <AlertCircle size={14} aria-hidden="true" />
-            <span>{errorMessage(archiveQuery.error)}</span>
+            <span>{archiveQuery.error ? errorMessage(archiveQuery.error) : olderError}</span>
           </div>
         ) : null}
         {sourceMode === "archive" && archiveQuery.data?.truncated ? (
@@ -1261,6 +1508,25 @@ export function RuntimeLogsViewer({ service }: { service: Service }) {
 
         {/* Virtualized log output viewport */}
         <div className="sv-logs-stage">
+          {sourceMode === "archive" && (effectiveHasMore || olderPages.length > 0) ? (
+            <div className="sv-logs-archive-bar">
+              <span className="sv-logs-archive-meta">
+                {effectiveHasMore
+                  ? "Older archived lines available"
+                  : "Reached oldest matching lines in this window"}
+              </span>
+              {effectiveHasMore ? (
+                <button
+                  type="button"
+                  className="sv-logs-load-older-btn"
+                  disabled={loadingOlder || effectiveBeforeId === null}
+                  onClick={() => void handleLoadOlder()}
+                >
+                  {loadingOlder ? "Loading older..." : "Load older"}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           <div
             id={viewportId}
             ref={viewportRef}
@@ -1292,6 +1558,9 @@ export function RuntimeLogsViewer({ service }: { service: Service }) {
                   {visibleSlice.map((entry, sliceIdx) => {
                     const rowIndex = virtualMetrics.startIndex + sliceIdx;
                     const isActiveMatch = matcher.active && !matcher.error && rowIndex === activeMatchIdx;
+                    const showReplicaPill = showReplicaPills && Boolean(entry.replica);
+                    const displayPlain = showReplicaPill ? entry.bodyMessage : entry.message;
+                    const displayAnsi = showReplicaPill ? entry.bodyAnsiMessage : entry.ansiMessage;
                     return (
                       <div
                         key={entry.seq}
@@ -1312,8 +1581,15 @@ export function RuntimeLogsViewer({ service }: { service: Service }) {
                         <span className={`sv-log-lvl lvl-${entry.level}`}>
                           {LEVEL_META[entry.level].short}
                         </span>
+                        {showReplicaPill ? (
+                          <span className="sv-log-replica">{entry.replica}</span>
+                        ) : null}
                         <span className="sv-log-msg">
-                          {renderHighlightedText(entry.message, matcher.error ? null : matcher.regex)}
+                          {matcher.active && !matcher.error ? (
+                            renderHighlightedText(displayPlain, matcher.regex)
+                          ) : (
+                            <AnsiText text={displayAnsi} />
+                          )}
                         </span>
                         <button
                           type="button"

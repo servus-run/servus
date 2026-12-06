@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { execOutput } from './observability.js';
 import type { RestoreSwitchPlan } from './restore-switch-intent.js';
+import { hasVerifiedDatabaseMounts } from './restore-source-volume.js';
 
 /** Verify Swarm convergence, exclusive volume use and authenticated database readiness. */
 export async function verifyRestoreDatabase(options:{docker:Docker;plan:RestoreSwitchPlan;side:'source'|'target';kind:'postgres'|'mariadb'|'redis'|'mysql'|'mongodb';attempts?:number;delayMs?:number}):Promise<void> {
@@ -38,7 +39,7 @@ export async function verifyRestoreDatabase(options:{docker:Docker;plan:RestoreS
       for(const item of attached){const info=await options.docker.getContainer(item.Id).inspect();if(info.State.Running)running.push(info);}
       if(running.length===1){
         const info=running[0]!;
-        if(info.Id!==id||info.Image!==inspection.imageId||info.Config.Labels?.['panel.owner']!=='self-hosted-panel'||info.Config.Labels?.['panel.service']!==inspection.serviceId||info.Config.Labels?.['com.docker.swarm.service.name']!==name||info.Mounts.length!==1||!info.Mounts.some(m=>m.Type==='volume'&&m.Name===volumeName&&m.Destination===dataPath&&m.RW))throw new Error('Running database container does not match the restore task.');
+        if(info.Id!==id||info.Image!==inspection.imageId||info.Config.Labels?.['panel.owner']!=='self-hosted-panel'||info.Config.Labels?.['panel.service']!==inspection.serviceId||info.Config.Labels?.['com.docker.swarm.service.name']!==name||!hasVerifiedDatabaseMounts(info.Mounts,volumeName,dataPath))throw new Error('Running database container does not match the restore task.');
         const other=await options.docker.listContainers({all:true,filters:{volume:[otherVolume]}});
         for(const item of other){const stale=await options.docker.getContainer(item.Id).inspect();if(stale.State.Running&&!(options.side==='source'&&stale.Id===inspection.candidateContainerId&&stale.HostConfig.NetworkMode==='none'&&stale.Config.Labels?.['panel.restore.operation']===inspection.operationId))throw new Error('A database is still running on the other volume.');}
         let ready=false;try{const result=await execOutput(options.docker,id,['/bin/sh','-c',command]);const health=info.State.Health?.Status;ready=(!health||health==='healthy')&&result.code===0&&result.output.split('\n').some(line=>line.trim()===(options.kind==='redis'?'PONG':'1'));if(ready&&options.kind==='redis'){const denied=await execOutput(options.docker,id,['redis-cli','--no-auth-warning','-h','127.0.0.1','ping']);ready=denied.output.includes('NOAUTH');}}catch{ready=false;}

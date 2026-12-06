@@ -108,6 +108,7 @@ page.setDefaultTimeout(10000);
 page.on('pageerror', error => errors.push(error.message));
 
 const requests = [];
+const services = [];
 let syncCalls = 0;
 
 await page.route('**/api/v1/**', async route => {
@@ -209,35 +210,94 @@ await page.route('**/api/v1/**', async route => {
     });
   }
   if (request.method() === 'POST' && path.includes('/templates/')) {
+    const templateId = path.split('/').pop();
     const input = request.postDataJSON();
     requests.push({ path, input });
+    const created = [];
+    if (templateId === 'directus') {
+      const dbKind = input.inputs?.databaseEngine || 'mariadb';
+      created.push({
+        id: `tpl-db-${services.length + 1}`,
+        projectId: 'p1',
+        name: `${input.name}-${dbKind}`,
+        kind: dbKind,
+        image: dbKind === 'postgres' ? 'postgres:17-alpine' : 'mariadb:11.4.13',
+        port: dbKind === 'postgres' ? 5432 : 3306,
+        hostname: `${input.name}-${dbKind}.internal`,
+        replicas: 1,
+        revision: 1,
+        deployedRevision: 1,
+        state: 'running',
+        domains: [],
+        database: { database: 'directus', user: 'directus' },
+        createdAt: '2026-12-03T01:00:00Z',
+        updatedAt: '2026-12-03T01:00:00Z',
+        lastError: null,
+      });
+    }
+    const appSvc = {
+      id: `tpl-app-${services.length + 1}`,
+      projectId: 'p1',
+      name: input.name,
+      kind: 'app',
+      image: templateId === 'directus' ? 'directus/directus:11.15.4' : 'nginx:1.27-alpine',
+      port: 80,
+      hostname: `${input.name}.internal`,
+      replicas: 1,
+      revision: 1,
+      deployedRevision: 1,
+      state: 'running',
+      domains: [],
+      createdAt: '2026-12-03T01:00:00Z',
+      updatedAt: '2026-12-03T01:00:00Z',
+      lastError: null,
+    };
+    created.push(appSvc);
+    services.push(...created);
     return route.fulfill({
       status: 202,
       json: {
-        workload: {
-          id: 'tpl-w-1',
+        mode: 'services',
+        primaryServiceId: appSvc.id,
+        services: created,
+        actions: created.map((svc, idx) => ({
+          id: `tpl-a-${services.length}-${idx}`,
+          serviceId: svc.id,
           projectId: 'p1',
-          name: input.name,
-          state: 'pending',
-          sourceType: 'inline',
-          domains: [],
-          revision: 1,
-          deployedRevision: null,
-        },
-        action: { id: 'tpl-a-1', type: 'deploy', status: 'queued' },
+          type: 'deploy',
+          status: 'queued',
+          phase: 'queued',
+          error: null,
+          createdAt: '2026-12-03T01:00:00Z',
+          updatedAt: '2026-12-03T01:00:00Z',
+          finishedAt: null,
+        })),
       },
     });
+  }
+  const singleServiceMatch = path.match(/^\/api\/v1\/services\/([^/]+)$/);
+  if (singleServiceMatch) {
+    const hit = services.find((item) => item.id === singleServiceMatch[1]);
+    if (hit) return route.fulfill({ json: hit });
+  }
+  if (path === '/api/v1/projects/p1/services') {
+    return route.fulfill({ json: services });
+  }
+  if (path === '/api/v1/projects/p1/compose') {
+    return route.fulfill({ json: [] });
   }
   const data =
     path === '/api/v1/auth/session'
       ? { user: { id: 'u1', role: 'admin', email: 'admin@example.test' }, csrfToken: 'csrf-1' }
       : path === '/api/v1/projects'
-        ? [{ id: 'p1', name: 'myproj', description: '', canWrite: true, serviceCount: 0, createdAt: '2026-12-03T01:00:00Z' }]
+        ? [{ id: 'p1', name: 'myproj', description: '', canWrite: true, serviceCount: services.length, createdAt: '2026-12-03T01:00:00Z' }]
         : path === '/api/v1/projects/p1'
-          ? { id: 'p1', name: 'myproj', description: '', canWrite: true, serviceCount: 0, createdAt: '2026-12-03T01:00:00Z' }
-          : path.endsWith('/services') || path.endsWith('/compose') || path.endsWith('/actions') || path === '/api/v1/actions'
-            ? []
-            : {};
+          ? { id: 'p1', name: 'myproj', description: '', canWrite: true, serviceCount: services.length, createdAt: '2026-12-03T01:00:00Z' }
+          : path.endsWith('/configuration-changes')
+            ? { status: 'not_deployed', sections: [] }
+            : path.endsWith('/actions') || path === '/api/v1/actions'
+              ? []
+              : {};
   return route.fulfill({ json: data });
 });
 
@@ -262,7 +322,8 @@ try {
   await form.getByText(/Advanced blueprint options/).click();
   await form.getByRole('spinbutton', { name: 'Static cache max-age (seconds)', exact: true }).fill('7200');
   await form.getByRole('button', { name: 'Deploy template', exact: true }).click();
-  await expect(form.getByRole('status')).toContainText('Deployment queued');
+  await expect(page).toHaveURL(/\/services\/tpl-app-1$/);
+  await expect(page.locator('.sv-service-crumb-title')).toContainText('landing');
 
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0], {
@@ -279,13 +340,16 @@ try {
     },
   });
 
+  await page.goto(`${base}/projects/p1?tab=templates`);
   await form.getByRole('combobox', { name: 'Application', exact: true }).selectOption('directus');
   await form.getByRole('textbox', { name: 'Workload name', exact: true }).fill('cms');
   await form.getByRole('combobox', { name: 'Database engine', exact: true }).selectOption('mariadb');
   await form.getByRole('button', { name: 'Deploy template', exact: true }).click();
-  await expect(form.getByRole('status')).toContainText('Deployment queued');
+  await expect(page).toHaveURL(/\/services\/tpl-app-/);
+  await expect(page.getByLabel('Project navigation')).toContainText('cms-mariadb');
   assert.equal(requests[1].input.inputs.databaseEngine, 'mariadb');
 
+  await page.goto(`${base}/projects/p1?tab=templates`);
   for (const width of [375, 768, 1440]) {
     await page.setViewportSize({ width, height: 1100 });
     await page.evaluate(() => document.fonts.ready);
@@ -313,7 +377,8 @@ try {
   await form.getByRole('radio', { name: /Standard/ }).click();
   await form.getByRole('textbox', { name: 'Page title', exact: true }).fill('My Pasted Landing');
   await form.getByRole('button', { name: 'Deploy template', exact: true }).click();
-  await expect(form.getByRole('status')).toContainText('Deployment queued');
+  await expect(page).toHaveURL(/\/services\/tpl-app-/);
+  await expect(page.locator('.sv-service-crumb-title')).toContainText('pasted-web');
 
   assert.equal(requests.length, 3);
   assert.equal(requests[2].path, '/api/v1/projects/p1/templates/custom');

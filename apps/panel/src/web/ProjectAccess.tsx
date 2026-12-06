@@ -3,8 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus, ShieldCheck, UserRound } from "lucide-react";
 import type { Project, User } from "../shared/types.js";
 import { api } from "./api.js";
-import { FeatureError, FeatureLoading, FeatureModal } from "./feature-ui.js";
-import { EmptyState, Field, Select, SettingsSection } from "./ui/index.js";
+import { FeatureError, FeatureLoading } from "./feature-ui.js";
+import { SideDrawer } from "./SideDrawer.js";
+import { ConfirmDialog, EmptyState, Field, Select, SettingsSection } from "./ui/index.js";
 
 type Member = { userId: string; email: string; role: "editor" | "viewer" };
 type AccessUpdate = { projectId: string; id: string; role?: Member["role"] };
@@ -15,6 +16,7 @@ export function ProjectAccess() {
   const firstField = useRef<HTMLSelectElement>(null);
   const [projectChoice, setProjectChoice] = useState("");
   const [draft, setDraft] = useState<{ member?: Member; userId: string; role: Member["role"] } | null>(null);
+  const [pendingRemove, setPendingRemove] = useState<Member | null>(null);
 
   const projects = useQuery({ queryKey: ["projects"], queryFn: () => api<Project[]>("/projects") });
   const users = useQuery({ queryKey: ["users"], queryFn: () => api<{ users: User[] }>("/users") });
@@ -40,6 +42,7 @@ export function ProjectAccess() {
       ),
     onSuccess: (_result, variables) => {
       setDraft(null);
+      setPendingRemove(null);
       void client.invalidateQueries({ queryKey: ["project-members", variables.projectId] });
     },
   });
@@ -129,10 +132,13 @@ export function ProjectAccess() {
                   </button>
                   <button
                     type="button"
-                    className="button button-small"
+                    className="button button-small button-danger"
                     disabled={update.isPending}
                     aria-label={`Remove ${member.email} from this project`}
-                    onClick={() => update.mutate({ projectId, id: member.userId })}
+                    onClick={() => {
+                      update.reset();
+                      setPendingRemove(member);
+                    }}
                   >
                     Remove
                   </button>
@@ -154,15 +160,16 @@ export function ProjectAccess() {
       </div>
 
       {draft && project ? (
-        <FeatureModal
+        <SideDrawer
+          size="sm"
+          icon={<UserRound size={17} />}
           title={title}
           description={`Manage member permissions for ${project.name}.`}
           dismissible={!update.isPending}
-          initialFocus={firstField}
           onClose={close}
         >
           <form
-            className="settings-modal-form"
+            className="sv-side-drawer-form"
             aria-label={title}
             onSubmit={(event) => {
               event.preventDefault();
@@ -171,48 +178,73 @@ export function ProjectAccess() {
               }
             }}
           >
-            <fieldset className="settings-form-fields" disabled={update.isPending}>
-              {draft.member ? (
-                <p className="settings-form-note">{draft.member.email}</p>
-              ) : (
-                <Field htmlFor={`${id}-member`} label="Member" required>
+            <div className="sv-side-drawer-body">
+              <fieldset className="settings-form-fields" disabled={update.isPending}>
+                {draft.member ? (
+                  <p className="settings-form-note">{draft.member.email}</p>
+                ) : (
+                  <Field htmlFor={`${id}-member`} label="Member" required>
+                    <Select
+                      ref={firstField}
+                      id={`${id}-member`}
+                      autoFocus
+                      required
+                      value={draft.userId}
+                      onChange={(event) => setDraft({ ...draft, userId: event.target.value })}
+                      options={eligible.map((user) => ({ value: user.id, label: user.email }))}
+                    />
+                  </Field>
+                )}
+                <Field htmlFor={`${id}-role`} label="Role">
                   <Select
-                    ref={firstField}
-                    id={`${id}-member`}
-                    required
-                    value={draft.userId}
-                    onChange={(event) => setDraft({ ...draft, userId: event.target.value })}
-                    options={eligible.map((user) => ({ value: user.id, label: user.email }))}
+                    ref={draft.member ? firstField : undefined}
+                    id={`${id}-role`}
+                    autoFocus={Boolean(draft.member)}
+                    value={draft.role}
+                    onChange={(event) =>
+                      setDraft({ ...draft, role: event.target.value === "editor" ? "editor" : "viewer" })
+                    }
+                    options={[
+                      { value: "viewer", label: "Viewer" },
+                      { value: "editor", label: "Editor" },
+                    ]}
                   />
                 </Field>
-              )}
-              <Field htmlFor={`${id}-role`} label="Role">
-                <Select
-                  ref={draft.member ? firstField : undefined}
-                  id={`${id}-role`}
-                  value={draft.role}
-                  onChange={(event) =>
-                    setDraft({ ...draft, role: event.target.value === "editor" ? "editor" : "viewer" })
-                  }
-                  options={[
-                    { value: "viewer", label: "Viewer" },
-                    { value: "editor", label: "Editor" },
-                  ]}
-                />
-              </Field>
-            </fieldset>
-            <FeatureError error={update.error} />
-            <div className="settings-modal-actions">
-              <button className="button" type="button" disabled={update.isPending} onClick={close}>
-                Cancel
-              </button>
-              <button className="button button-primary" type="submit" disabled={!draft.userId || update.isPending}>
-                {update.isPending ? "Saving access..." : "Save access"}
-              </button>
+              </fieldset>
+              <FeatureError error={update.error} />
+            </div>
+            <div className="sv-side-drawer-footer">
+              <div className="sv-side-drawer-footer-actions">
+                <button className="button" type="button" disabled={update.isPending} onClick={close}>
+                  Cancel
+                </button>
+                <button className="button button-primary" type="submit" disabled={!draft.userId || update.isPending}>
+                  {update.isPending ? "Saving access..." : "Save access"}
+                </button>
+              </div>
             </div>
           </form>
-        </FeatureModal>
+        </SideDrawer>
       ) : null}
+
+      <ConfirmDialog
+        open={Boolean(pendingRemove)}
+        title="Remove project member"
+        description={
+          pendingRemove
+            ? `Revoke ${pendingRemove.email}'s access to ${project?.name ?? "this project"}?`
+            : ""
+        }
+        confirmLabel="Remove member"
+        variant="danger"
+        busy={update.isPending}
+        onConfirm={() => {
+          if (pendingRemove && projectId) {
+            update.mutate({ projectId, id: pendingRemove.userId });
+          }
+        }}
+        onClose={() => setPendingRemove(null)}
+      />
     </SettingsSection>
   );
 }

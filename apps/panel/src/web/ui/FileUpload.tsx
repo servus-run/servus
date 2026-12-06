@@ -4,6 +4,7 @@ import { Trash2, Upload } from "lucide-react";
 export interface FileDropzoneProps {
   accept?: string;
   label: string;
+  inputAriaLabel?: string;
   hint?: string;
   buttonLabel?: string;
   removeLabel?: string;
@@ -20,6 +21,7 @@ export interface FileDropzoneProps {
 export function FileDropzone({
   accept,
   label,
+  inputAriaLabel,
   hint,
   buttonLabel = "Upload file",
   removeLabel = "Remove",
@@ -73,6 +75,7 @@ export function FileDropzone({
             id={id}
             type="file"
             accept={accept}
+            aria-label={inputAriaLabel ?? label}
             className="sr-only"
             disabled={disabled || busy}
             onChange={(event) => {

@@ -1,5 +1,29 @@
 .two-factor-settings .two-factor-setup {
-  max-width: 480px;
+  max-width: 680px;
+}
+.two-factor-enroll-grid {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+.two-factor-qr {
+  flex: 0 0 auto;
+}
+.two-factor-keys {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+}
+.two-factor-copy-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.two-factor-copy-row .sv-ui-input {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .two-factor-settings .heading-actions {
   display: flex;

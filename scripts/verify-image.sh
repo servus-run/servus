@@ -22,7 +22,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-container_id=$(docker run -d --pull=never -p 127.0.0.1::4180 "$image")
+container_id=$(docker run -d --pull=never -e PANEL_SERVUS_ACCOUNT_REQUIRED=false -p 127.0.0.1::4180 "$image")
 [[ $container_id =~ ^[0-9a-f]{64}$ ]] || { printf 'Docker returned an invalid container ID.\n' >&2; exit 1; }
 binding=$(docker port "$container_id" 4180/tcp)
 if [[ ! $binding =~ ^127\.0\.0\.1:([0-9]+)$ ]]; then

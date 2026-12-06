@@ -32,6 +32,7 @@ import type { Service, RuntimeStatus, ServiceLogs, ContainerInfo, ServiceMetrics
 import type { ApplyResult } from './client.js';
 import { assertDatabaseAccessNode, assertDatabasePortFree, databaseEndpoint, databaseEndpointsMatch, suggestDatabasePort } from './database-access.js';
 import { databaseTargetPort, type DatabaseNetworkStatus } from '../shared/database-access.js';
+import { computeIngressResources, computeServiceResourceLimits, readHostCapacity } from './host-resources.js';
 
 export const OWNER = 'self-hosted-panel';
 export const INGRESS_NETWORK = 'panel-ingress';
@@ -76,6 +77,8 @@ function assertPostgresImageReference(service: Service, spec: Docker.ServiceSpec
 export class DockerRuntime {
   readonly docker: Docker;
   readonly vault: SecretVault;
+  private hostCpus = 2;
+  private hostMemoryBytes = 2 * 1024 ** 3;
   constructor(readonly socketPath: string, readonly ingressPort: number, readonly ingressImage: string, readonly dataDir = resolve(process.env.PANEL_DATA_DIR || '.data')) {
     this.docker = new Docker({ socketPath });
     this.vault = new SecretVault(dataDir);
@@ -84,6 +87,9 @@ export class DockerRuntime {
   async status(): Promise<RuntimeStatus> {
     try {
       const info = await this.docker.info();
+      const capacity = readHostCapacity(info);
+      this.hostCpus = capacity.cpus;
+      this.hostMemoryBytes = capacity.memoryBytes;
       const httpsAccess=await this.managedHttpsConfigured(info.Swarm?.NodeID);
       return { online: true, engineVersion: info.ServerVersion, cpus: info.NCPU, memoryBytes: info.MemTotal,
         swarmState: info.Swarm?.LocalNodeState, ingressPort: this.ingressPort, httpsConfigured: Boolean(httpsAccess), ...(httpsAccess?{httpsAccess}:{} ) };
@@ -124,6 +130,10 @@ export class DockerRuntime {
 
   async ensureInfrastructure(options?: { hostFileProvider?: boolean }): Promise<void> {
     const info = await this.docker.info();
+    const capacity = readHostCapacity(info);
+    this.hostCpus = capacity.cpus;
+    this.hostMemoryBytes = capacity.memoryBytes;
+    const ingressRes = computeIngressResources(capacity.cpus, capacity.memoryBytes);
     if (info.Swarm?.LocalNodeState === 'inactive') await this.docker.swarmInit({ AdvertiseAddr: '127.0.0.1', ListenAddr: '0.0.0.0:2377' });
     else if (!info.Swarm?.ControlAvailable) throw new Error('The Docker daemon must be a Swarm manager.');
     try {
@@ -144,9 +154,20 @@ export class DockerRuntime {
       if (!nextArgs.some(arg => arg.startsWith('--providers.swarm.refreshSeconds='))) {
         nextArgs = [...nextArgs, '--providers.swarm.refreshSeconds=2'];
       }
-      if (existing.Spec.TaskTemplate?.RestartPolicy?.Condition !== 'any'||nextArgs.length!==currentArgs.length) {
-        await this.docker.getService(INGRESS_SERVICE).update({ ...existing.Spec, version: existing.Version.Index,
-          TaskTemplate: { ...existing.Spec.TaskTemplate, ContainerSpec:{...existing.Spec.TaskTemplate?.ContainerSpec,Args:nextArgs}, RestartPolicy: { ...existing.Spec.TaskTemplate?.RestartPolicy, Condition: 'any' } } });
+      const needsResources =
+        !existing.Spec.TaskTemplate?.Resources?.Reservations?.NanoCPUs ||
+        !existing.Spec.TaskTemplate?.Resources?.Limits?.NanoCPUs;
+      if (existing.Spec.TaskTemplate?.RestartPolicy?.Condition !== 'any' || nextArgs.length !== currentArgs.length || needsResources) {
+        await this.docker.getService(INGRESS_SERVICE).update({
+          ...existing.Spec,
+          version: existing.Version.Index,
+          TaskTemplate: {
+            ...existing.Spec.TaskTemplate,
+            ContainerSpec: { ...existing.Spec.TaskTemplate?.ContainerSpec, Args: nextArgs },
+            RestartPolicy: { ...existing.Spec.TaskTemplate?.RestartPolicy, Condition: 'any' },
+            ...(needsResources ? { Resources: ingressRes } : {}),
+          },
+        });
       }
       return;
     }
@@ -180,7 +201,7 @@ export class DockerRuntime {
         Mounts: [{ Type: 'bind', Source: '/var/run/docker.sock', Target: '/var/run/docker.sock', ReadOnly: true },
           ...(https ? [{Type:'volume' as const,Source:'servus-acme',Target:'/letsencrypt',ReadOnly:false}] : []),
           ...(hostFileProvider ? [{Type:'bind' as const,Source:join(this.dataDir,'host-domain'),Target:HOST_FILE_PROVIDER_MOUNT_TARGET,ReadOnly:true}] : [])] },
-        Networks: [{ Target: INGRESS_NETWORK }], Placement: { Constraints: [nodeId?`node.id==${nodeId}`:'node.role==manager'] }, RestartPolicy: { Condition: 'any' } },
+        Networks: [{ Target: INGRESS_NETWORK }], Placement: { Constraints: [nodeId?`node.id==${nodeId}`:'node.role==manager'] }, RestartPolicy: { Condition: 'any' }, Resources: ingressRes },
       Mode: { Replicated: { Replicas: 1 } },
       EndpointSpec: { Ports: [{ Protocol: 'tcp', PublishedPort: this.ingressPort, TargetPort: 8080, PublishMode: 'host' },
         ...(https ? [{Protocol:'tcp' as const,PublishedPort:443,TargetPort:8443,PublishMode:'host' as const}] : [])] } });
@@ -355,13 +376,7 @@ export class DockerRuntime {
             ),
           );
         });
-        const defaultMemoryMb = service.kind === 'mysql' || service.kind === 'mongodb' ? 512 : 256;
-        const resourceLimits: { MemoryBytes?: number; NanoCPUs?: number } = service.resources
-          ? {
-              ...(service.resources.memoryMb !== undefined ? { MemoryBytes: service.resources.memoryMb * 1024 * 1024 } : {}),
-              ...(service.resources.cpu !== undefined ? { NanoCPUs: Math.round(service.resources.cpu * 1e9) } : {}),
-            }
-          : { MemoryBytes: defaultMemoryMb * 1024 * 1024, NanoCPUs: 1_000_000_000 };
+        const resourceLimits = computeServiceResourceLimits(service, this.hostCpus);
         const restartPolicy =
           service.restartPolicy === 'none'
             ? { Condition: 'none' }
@@ -380,7 +395,12 @@ export class DockerRuntime {
           Name: name, Labels: labels, Mode: { Replicated: { Replicas: service.replicas } },
           ...(endpointSpec ? { EndpointSpec: endpointSpec } : {}),
           TaskTemplate: { ContainerSpec: { Image: imageDigest, Init: true, Env: configuration.environment, Mounts: configuration.mounts,
-              Secrets: configuration.secrets, ...(configuration.command ? { Command: configuration.command, Args: configuration.args } : {}),
+              Secrets: configuration.secrets,
+              ...(configuration.command ? { Command: configuration.command } : {}),
+              ...(configuration.args ? { Args: configuration.args } : {}),
+              ...(configuration.user ? { User: configuration.user } : {}),
+              ...(configuration.workingDir ? { Dir: configuration.workingDir } : {}),
+              ...(configuration.readOnly ? { ReadOnly: true } : {}),
               ...(healthCheck ? { HealthCheck: healthCheck } : {}),
               Labels: { 'panel.owner': OWNER, 'panel.service': service.id, 'panel.revision': String(service.revision), 'panel.operation': operationId } },
             Networks: [{ Target: projectNetwork, Aliases: [service.name] }, ...(!databaseKind(service) && domains.length ? [{ Target: INGRESS_NETWORK }] : [])],

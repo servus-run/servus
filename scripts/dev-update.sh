@@ -104,6 +104,59 @@ trusted_docker() {
   env DOCKER_HOST=unix:///var/run/docker.sock DOCKER_CONTEXT=default /usr/bin/docker "$@"
 }
 
+trusted_build_docker() {
+  local nice_prefix=()
+  if command -v ionice >/dev/null 2>&1; then nice_prefix+=(ionice -c 3); fi
+  if command -v nice >/dev/null 2>&1; then nice_prefix+=(nice -n 15); fi
+  env DOCKER_HOST=unix:///var/run/docker.sock DOCKER_CONTEXT=default "${nice_prefix[@]}" /usr/bin/docker "$@"
+}
+
+dev_host_cpu_count() {
+  local cpus=${SERVUS_HOST_CPUS:-}
+  if [[ -z $cpus ]]; then
+    cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+  fi
+  [[ $cpus =~ ^[1-9][0-9]*$ ]] || cpus=1
+  printf '%s\n' "$cpus"
+}
+
+dev_host_memory_mb() {
+  local mem_mb=${SERVUS_HOST_MEM_MB:-}
+  if [[ -z $mem_mb && -r /proc/meminfo ]]; then
+    mem_mb=$(awk '/^MemTotal:/ { print int($2 / 1024); exit }' /proc/meminfo 2>/dev/null || true)
+  fi
+  [[ $mem_mb =~ ^[1-9][0-9]*$ ]] || mem_mb=2048
+  printf '%s\n' "$mem_mb"
+}
+
+dev_build_resource_args() {
+  local cpus mem_mb cpu_pct mem_cap cgroup_root=${SERVUS_CGROUP_ROOT:-/sys/fs/cgroup}
+  cpus=$(dev_host_cpu_count)
+  mem_mb=$(dev_host_memory_mb)
+  if (( cpus <= 1 )); then
+    cpu_pct=60
+  elif (( cpus == 2 )); then
+    cpu_pct=100
+  else
+    local reserve=$(( (cpus * 25 + 99) / 100 ))
+    if (( reserve < 1 )); then reserve=1; fi
+    cpu_pct=$(( (cpus - reserve) * 100 ))
+  fi
+  if (( mem_mb <= 2560 )); then
+    mem_cap=$(( mem_mb / 2 ))
+    if (( mem_cap < 512 )); then mem_cap=512; fi
+    if (( mem_cap > 1024 )); then mem_cap=1024; fi
+  else
+    mem_cap=$(( mem_mb * 65 / 100 ))
+    if (( mem_cap < 1024 )); then mem_cap=1024; fi
+    if (( mem_cap > 8192 )); then mem_cap=8192; fi
+  fi
+  printf '%s\n' --cpu-shares 256 --cpu-period 100000 --cpu-quota "$(( cpu_pct * 1000 ))" --memory "${mem_cap}m"
+  if [[ -d $cgroup_root/servus-builds.slice ]]; then
+    printf '%s\n' --cgroup-parent servus-builds.slice
+  fi
+}
+
 host_docker_arch() {
   local machine
   machine=$(uname -m)
@@ -259,6 +312,8 @@ services:
   api:
     <<: *runtime
     command: [dist/server/index.js]
+    cpu_shares: 2048
+    oom_score_adj: -500
     environment:
       <<: *runtime-env
       PANEL_HOST: 0.0.0.0
@@ -284,6 +339,8 @@ services:
   worker:
     <<: *runtime
     command: [dist/worker/index.js]
+    cpu_shares: 1024
+    oom_score_adj: -300
     depends_on:
       agent:
         condition: service_healthy
@@ -292,6 +349,8 @@ services:
   agent:
     <<: *runtime
     command: [dist/agent/index.js]
+    cpu_shares: 2048
+    oom_score_adj: -500
     group_add:
       - ${SERVUS_DOCKER_GID:?Missing Docker socket group}
     volumes:
@@ -841,7 +900,11 @@ cmd_apply_dev() {
     if [[ -n $OPT_LABEL ]]; then
       build_args+=(--label "io.servus.dev.label=$OPT_LABEL")
     fi
-    trusted_docker build "${build_args[@]}" "$build_dir"
+    local res_arg
+    while IFS= read -r res_arg; do
+      [[ -n $res_arg ]] && build_args+=("$res_arg")
+    done < <(dev_build_resource_args)
+    trusted_build_docker build "${build_args[@]}" "$build_dir"
   fi
 
   log "Probing dev image $target_image before container swap."

@@ -102,6 +102,16 @@ export function useWindowVirtualRows({
     return () => window.cancelAnimationFrame(rafId);
   }, [itemCount, rowHeight, resetKey, syncWindowMetrics]);
 
+  // Keep virtual viewport synced when above/sibling cards change height without scrolling.
+  useEffect(() => {
+    if (itemCount <= 80 || typeof ResizeObserver === 'undefined' || !document.body) return;
+    const observer = new ResizeObserver(() => {
+      syncWindowMetrics();
+    });
+    observer.observe(document.body);
+    return () => observer.disconnect();
+  }, [itemCount, syncWindowMetrics]);
+
   // Trigger lazy-loading via both scroll proximity and IntersectionObserver on bottom sentinel
   const maybeLoadMore = useCallback(() => {
     if (!hasNextPage || isFetchingNextPage || isFetchNextPageError || itemCount === 0) return;
@@ -133,13 +143,18 @@ export function useWindowVirtualRows({
     return () => observer.disconnect();
   }, [sentinelEl, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
 
-  const startIndex = Math.max(0, Math.floor(-metrics.bodyTop / rowHeight) - overscan);
-  const endIndex = Math.min(
-    itemCount,
-    Math.max(0, Math.ceil((metrics.winH - metrics.bodyTop) / rowHeight)) + overscan,
-  );
-  const topSpacerHeight = startIndex * rowHeight;
-  const bottomSpacerHeight = Math.max(0, totalHeight - endIndex * rowHeight);
+  const shouldVirtualize = itemCount > 80;
+  const startIndex = shouldVirtualize
+    ? Math.max(0, Math.floor(-metrics.bodyTop / rowHeight) - overscan)
+    : 0;
+  const endIndex = shouldVirtualize
+    ? Math.min(
+        itemCount,
+        Math.max(0, Math.ceil((metrics.winH - metrics.bodyTop) / rowHeight)) + overscan,
+      )
+    : itemCount;
+  const topSpacerHeight = shouldVirtualize ? startIndex * rowHeight : 0;
+  const bottomSpacerHeight = shouldVirtualize ? Math.max(0, totalHeight - endIndex * rowHeight) : 0;
 
   return {
     setContainerEl,

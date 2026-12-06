@@ -1,9 +1,15 @@
 import "./security.css";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
+  ArrowUpDown,
+  Check,
+  Copy,
   Download,
   ExternalLink,
   LoaderCircle,
@@ -15,16 +21,20 @@ import {
 } from "lucide-react";
 import {
   VULNERABILITY_SEVERITIES,
+  buildFindingAdvisoryUrl,
   type CandidateTagScanResult,
+  type GroupedSecurityAdvisory,
   type ImageTagsResult,
-  type SecurityFinding,
-  type SecurityFindingsPageResponse,
+  type SecurityAdvisoriesPageResponse,
+  type SecurityAdvisorySortField,
+  type SecuritySortDirection,
   type ServiceSecurityResponse,
   type VulnerabilitySeverity,
 } from "../shared/security.js";
 import type { Service } from "../shared/types.js";
 import { api, apiDownload, errorMessage } from "./api.js";
 import { FeatureModal } from "./feature-ui.js";
+import { SideDrawer } from "./SideDrawer.js";
 import { useI18n } from "./i18n.js";
 import { Skeleton } from "./Skeleton.js";
 import { useWindowVirtualRows } from "./useWindowVirtualRows.js";
@@ -88,12 +98,34 @@ function supportsNativeSwitch(): boolean {
   return typeof HTMLInputElement !== "undefined" && "switch" in HTMLInputElement.prototype;
 }
 
+function defaultSortDirForField(field: SecurityAdvisorySortField): SecuritySortDirection {
+  return field === "severity" || field === "cvss" || field === "cves" ? "desc" : "asc";
+}
+
 export function ServiceSecurityPanel({
   service,
   canWrite = false,
+  initialSeverity,
+  initialFixableOnly = false,
+  initialQuery = "",
+  initialSortBy = "severity",
+  initialSortDir = "desc",
+  onSecuritySearchChange,
 }: {
   service: Service;
   canWrite?: boolean;
+  initialSeverity?: VulnerabilitySeverity;
+  initialFixableOnly?: boolean;
+  initialQuery?: string;
+  initialSortBy?: SecurityAdvisorySortField;
+  initialSortDir?: SecuritySortDirection;
+  onSecuritySearchChange?: (patch: {
+    sev?: VulnerabilitySeverity;
+    fixable?: boolean;
+    q?: string;
+    sort?: SecurityAdvisorySortField;
+    dir?: SecuritySortDirection;
+  }) => void;
 }) {
   const client = useQueryClient();
   const { locale } = useI18n();
@@ -101,11 +133,18 @@ export function ServiceSecurityPanel({
   const tableCaptionId = useId();
   const nativeSwitch = useMemo(() => supportsNativeSwitch(), []);
 
-  const [severityFilter, setSeverityFilter] = useState<VulnerabilitySeverity | null>(null);
-  const [fixableOnly, setFixableOnly] = useState(false);
-  const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [selectedFinding, setSelectedFinding] = useState<SecurityFinding | null>(null);
+  const [severityFilter, setSeverityFilter] = useState<VulnerabilitySeverity | null>(initialSeverity ?? null);
+  const [fixableOnly, setFixableOnly] = useState(Boolean(initialFixableOnly));
+  const [search, setSearch] = useState(initialQuery);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialQuery);
+  const [sortBy, setSortBy] = useState<SecurityAdvisorySortField>(initialSortBy);
+  const [sortDir, setSortDir] = useState<SecuritySortDirection>(initialSortDir);
+  const [sortAnnouncement, setSortAnnouncement] = useState("");
+  const [selectedAdvisory, setSelectedAdvisory] = useState<GroupedSecurityAdvisory | null>(null);
+  const [copiedDetails, setCopiedDetails] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const onSearchChangeRef = useRef(onSecuritySearchChange);
+  onSearchChangeRef.current = onSecuritySearchChange;
   const [exportError, setExportError] = useState<string | null>(null);
   const [tagResults, setTagResults] = useState<ImageTagsResult | null>(null);
   const [scannedTags, setScannedTags] = useState<Record<string, CandidateTagScanResult>>({});
@@ -115,11 +154,69 @@ export function ServiceSecurityPanel({
   const [switchSuccess, setSwitchSuccess] = useState<string | null>(null);
   const isImageService = !service.source || service.source.type === "image";
   const isDeployedDatabase = Boolean(service.kind && service.kind !== "app" && service.deployedRevision !== null);
+  const isPg17Database = service.kind === "postgres" && service.image.startsWith("postgres:17");
 
   useEffect(() => {
-    const id = window.setTimeout(() => setDebouncedSearch(search), 180);
+    setSeverityFilter(initialSeverity ?? null);
+  }, [initialSeverity]);
+
+  useEffect(() => {
+    setFixableOnly(Boolean(initialFixableOnly));
+  }, [initialFixableOnly]);
+
+  useEffect(() => {
+    setSearch(initialQuery);
+    setDebouncedSearch(initialQuery);
+  }, [initialQuery]);
+
+  useEffect(() => {
+    setSortBy(initialSortBy);
+    setSortDir(initialSortDir);
+  }, [initialSortBy, initialSortDir]);
+
+  useEffect(() => {
+    setCopiedDetails(false);
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, [selectedAdvisory?.id]);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      setDebouncedSearch(search);
+      const trimmed = search.trim();
+      if (trimmed !== initialQuery.trim()) {
+        onSearchChangeRef.current?.({ q: trimmed || undefined });
+      }
+    }, 180);
     return () => window.clearTimeout(id);
-  }, [search]);
+  }, [search, initialQuery]);
+
+  const updateSeverityFilter = (next: VulnerabilitySeverity | null) => {
+    setSeverityFilter(next);
+    onSecuritySearchChange?.({ sev: next ?? undefined });
+  };
+
+  const updateFixableOnly = (next: boolean) => {
+    setFixableOnly(next);
+    onSecuritySearchChange?.({ fixable: next ? true : undefined });
+  };
+
+  const handleSort = (field: SecurityAdvisorySortField, label: string) => {
+    const nextDir: SecuritySortDirection =
+      sortBy === field ? (sortDir === "asc" ? "desc" : "asc") : defaultSortDirForField(field);
+    setSortBy(field);
+    setSortDir(nextDir);
+    setSortAnnouncement(`Sorted by ${label}, ${nextDir === "asc" ? "ascending" : "descending"}`);
+    if (field === "severity" && nextDir === "desc") {
+      onSecuritySearchChange?.({ sort: undefined, dir: undefined });
+    } else {
+      onSecuritySearchChange?.({ sort: field, dir: nextDir });
+    }
+  };
 
   const summaryQuery = useQuery({
     queryKey: ["service-security", service.id],
@@ -153,6 +250,8 @@ export function ServiceSecurityPanel({
       severityFilter ?? "",
       fixableOnly ? "1" : "0",
       effectiveQuery ?? "",
+      sortBy,
+      sortDir,
     ],
     queryFn: ({ pageParam }) => {
       const params = new URLSearchParams();
@@ -160,8 +259,10 @@ export function ServiceSecurityPanel({
       if (severityFilter) params.set("severity", severityFilter);
       if (fixableOnly) params.set("fixableOnly", "1");
       if (effectiveQuery) params.set("q", effectiveQuery);
+      params.set("sortBy", sortBy);
+      params.set("sortDir", sortDir);
       if (pageParam) params.set("cursor", pageParam);
-      return api<SecurityFindingsPageResponse>(`/services/${service.id}/security/findings?${params.toString()}`);
+      return api<SecurityAdvisoriesPageResponse>(`/services/${service.id}/security/advisories?${params.toString()}`);
     },
     enabled: Boolean(latestScanId),
     initialPageParam: undefined as string | undefined,
@@ -259,9 +360,9 @@ export function ServiceSecurityPanel({
     onError: (err) => setTagError(errorMessage(err)),
   });
 
-  const items = useMemo<SecurityFinding[]>(() => {
+  const items = useMemo<GroupedSecurityAdvisory[]>(() => {
     const seen = new Set<string>();
-    const flat: SecurityFinding[] = [];
+    const flat: GroupedSecurityAdvisory[] = [];
     for (const page of findingsQuery.data?.pages ?? []) {
       for (const item of page.items) {
         if (seen.has(item.id)) continue;
@@ -301,9 +402,11 @@ export function ServiceSecurityPanel({
   const activeScan = data?.activeScan ?? null;
   const isScanning = Boolean(activeScan) || triggerScan.isPending;
   const osLabel = scan ? formatOsLabel(scan.osFamily, scan.osName) : null;
-  const firstFindingsPage = findingsQuery.data?.pages[0];
-  const filteredTotal = firstFindingsPage?.total ?? scan?.totalCount ?? 0;
+  const firstAdvisoriesPage = findingsQuery.data?.pages[0];
   const totalAll = scan?.totalCount ?? 0;
+  const groupedTotalAll = firstAdvisoriesPage?.totalAll ?? totalAll;
+  const filteredTotal = firstAdvisoriesPage?.total ?? groupedTotalAll;
+  const rawTotal = firstAdvisoriesPage?.rawTotal ?? totalAll;
   const fixableCount = scan?.fixableCount ?? 0;
   const fixablePct = totalAll > 0 ? Math.round((fixableCount / totalAll) * 100) : null;
 
@@ -403,7 +506,8 @@ export function ServiceSecurityPanel({
             <div className="sv-audit-comp-meta">
               <strong className="sv-audit-total-num">{formatNum(totalAll)}</strong>
               <span className="sv-audit-total-label">
-                {totalAll === 1 ? "advisory detected" : "advisories detected"}
+                {totalAll === 1 ? "finding detected" : "findings detected"}
+                {groupedTotalAll > 0 && groupedTotalAll < totalAll ? ` · ${formatNum(groupedTotalAll)} grouped` : ""}
               </span>
               {activeScan ? (
                 <span className="sv-audit-live-note" role="status">
@@ -438,7 +542,7 @@ export function ServiceSecurityPanel({
               className={`sv-audit-sev-chip ${severityFilter === null ? "is-active" : ""}`}
               aria-pressed={severityFilter === null}
               disabled={!scan}
-              onClick={() => setSeverityFilter(null)}
+              onClick={() => updateSeverityFilter(null)}
             >
               <span>All</span>
               <strong>{formatNum(totalAll)}</strong>
@@ -453,7 +557,7 @@ export function ServiceSecurityPanel({
                   className={`sv-audit-sev-chip is-${sev.toLowerCase()} ${active ? "is-active" : ""}`}
                   aria-pressed={active}
                   disabled={!scan || count === 0}
-                  onClick={() => setSeverityFilter((prev) => (prev === sev ? null : sev))}
+                  onClick={() => updateSeverityFilter(severityFilter === sev ? null : sev)}
                 >
                   <span className={`sv-sev-dot is-${sev.toLowerCase()}`} aria-hidden="true" />
                   <span>{SEVERITY_LABELS[sev]}</span>
@@ -534,7 +638,7 @@ export function ServiceSecurityPanel({
               className="sv-switch-input"
               checked={fixableOnly}
               disabled={!scan || totalAll === 0}
-              onChange={(event) => setFixableOnly(event.target.checked)}
+              onChange={(event) => updateFixableOnly(event.target.checked)}
             />
             <span>Fix available only</span>
           </label>
@@ -670,10 +774,27 @@ export function ServiceSecurityPanel({
                               >
                                 Switch &amp; deploy
                               </button>
+                            ) : isPg17Database ? (
+                              <Link
+                                to="/services/$serviceId"
+                                params={{ serviceId: service.id }}
+                                search={{ tab: "overview" }}
+                                hash="db-migration"
+                                className="button button-small"
+                              >
+                                <span>Open DB migration</span>
+                                <ArrowRight size={12} aria-hidden="true" />
+                              </Link>
                             ) : (
-                              <span className="servus-help" title="Upgrade deployed managed databases via Database Migration">
-                                Migrate DB to upgrade
-                              </span>
+                              <Link
+                                to="/services/$serviceId"
+                                params={{ serviceId: service.id }}
+                                search={{ tab: "backups" }}
+                                className="button button-small"
+                              >
+                                <span>Open backups &amp; restore</span>
+                                <ArrowRight size={12} aria-hidden="true" />
+                              </Link>
                             )}
                           </>
                         ) : null}
@@ -694,10 +815,11 @@ export function ServiceSecurityPanel({
             <h2 id="svc-findings-heading">Advisories</h2>
             <span className="sv-findings-summary-text">
               {scan ? (
-                totalAll > 0 ? (
+                groupedTotalAll > 0 ? (
                   <>
                     <strong>{formatNum(filteredTotal)}</strong>
-                    {filteredTotal !== totalAll ? ` of ${formatNum(totalAll)}` : ""}
+                    {filteredTotal !== groupedTotalAll ? ` of ${formatNum(groupedTotalAll)}` : ""}
+                    {rawTotal > groupedTotalAll ? ` · ${formatNum(rawTotal)} findings` : ""}
                     {severityFilter ? ` · ${SEVERITY_LABELS[severityFilter]}` : ""}
                     {fixableOnly ? " · Patchable" : ""}
                   </>
@@ -728,7 +850,11 @@ export function ServiceSecurityPanel({
                 <button
                   type="button"
                   className="sv-activity-clear-btn"
-                  onClick={() => setSearch("")}
+                  onClick={() => {
+                    setSearch("");
+                    setDebouncedSearch("");
+                    onSecuritySearchChange?.({ q: undefined });
+                  }}
                   aria-label="Clear search"
                 >
                   <X size={12} aria-hidden="true" />
@@ -744,12 +870,18 @@ export function ServiceSecurityPanel({
                   setSeverityFilter(null);
                   setFixableOnly(false);
                   setSearch("");
+                  setDebouncedSearch("");
+                  onSecuritySearchChange?.({ sev: undefined, fixable: undefined, q: undefined });
                 }}
               >
                 Clear
               </button>
             ) : null}
           </div>
+        </div>
+
+        <div role="status" className="sr-only">
+          {sortAnnouncement}
         </div>
 
         {!scan ? (
@@ -777,6 +909,7 @@ export function ServiceSecurityPanel({
             ref={setContainerEl}
             className="sv-findings-table-wrap"
             role="region"
+            tabIndex={0}
             aria-labelledby={tableCaptionId}
           >
             <table className="sv-findings-table is-five-col" role="table">
@@ -785,11 +918,62 @@ export function ServiceSecurityPanel({
               </caption>
               <thead role="rowgroup">
                 <tr role="row">
-                  <th scope="col" role="columnheader" className="sv-col-advisory">ADVISORY</th>
-                  <th scope="col" role="columnheader" className="sv-col-cvss">CVSS</th>
-                  <th scope="col" role="columnheader" className="sv-col-pkg">PACKAGE</th>
+                  {(
+                    [
+                      ["severity", "ADVISORY", "sv-col-advisory"],
+                      ["cvss", "CVSS", "sv-col-cvss"],
+                      ["package", "PACKAGE", "sv-col-pkg"],
+                    ] as const
+                  ).map(([field, label, colClass]) => {
+                    const active = sortBy === field;
+                    const SortIcon = active ? (sortDir === "asc" ? ArrowUp : ArrowDown) : ArrowUpDown;
+                    return (
+                      <th
+                        key={field}
+                        scope="col"
+                        role="columnheader"
+                        className={colClass}
+                        aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : undefined}
+                      >
+                        <button
+                          type="button"
+                          className="sv-sort-btn"
+                          aria-description="Sortable"
+                          onClick={() => handleSort(field, label)}
+                        >
+                          <span>{label}</span>
+                          <span className="sv-sort-icon" aria-hidden="true">
+                            <SortIcon size={12} />
+                          </span>
+                        </button>
+                      </th>
+                    );
+                  })}
                   <th scope="col" role="columnheader" className="sv-col-installed">INSTALLED</th>
-                  <th scope="col" role="columnheader" className="sv-col-fixed">PATCH</th>
+                  {(() => {
+                    const active = sortBy === "patch";
+                    const SortIcon = active ? (sortDir === "asc" ? ArrowUp : ArrowDown) : ArrowUpDown;
+                    return (
+                      <th
+                        scope="col"
+                        role="columnheader"
+                        className="sv-col-fixed"
+                        aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : undefined}
+                      >
+                        <button
+                          type="button"
+                          className="sv-sort-btn"
+                          aria-description="Sortable"
+                          onClick={() => handleSort("patch", "PATCH")}
+                        >
+                          <span>PATCH</span>
+                          <span className="sv-sort-icon" aria-hidden="true">
+                            <SortIcon size={12} />
+                          </span>
+                        </button>
+                      </th>
+                    );
+                  })()}
                 </tr>
               </thead>
               <tbody ref={setBodyEl} role="rowgroup">
@@ -798,75 +982,96 @@ export function ServiceSecurityPanel({
                     <td colSpan={5} style={{ height: topSpacerHeight, padding: 0, border: 0 }} />
                   </tr>
                 ) : null}
-                {visibleItems.map((finding) => (
-                  <tr
-                    key={finding.id}
-                    role="row"
-                    className="sv-finding-row"
-                    style={{ height: rowHeight }}
-                    onClick={() => setSelectedFinding(finding)}
-                  >
-                    <th scope="row" role="rowheader" className="sv-finding-id-cell">
-                      <div className="sv-finding-advisory-wrap">
-                        <span className={`sv-sev-rail is-${finding.severity.toLowerCase()}`} aria-hidden="true" />
-                        <span className={`sv-sev-code is-${finding.severity.toLowerCase()}`}>
-                          {SEVERITY_SHORT[finding.severity]}
+                {visibleItems.map((advisory) => {
+                  const primaryUrl = advisory.primaryUrl || buildFindingAdvisoryUrl(advisory.primaryVulnerabilityId, null);
+                  const pkgSummary = advisory.pkgNames.join(", ");
+                  const extraCves = advisory.cves.length - 1;
+                  return (
+                    <tr
+                      key={advisory.id}
+                      role="row"
+                      className="sv-finding-row"
+                      style={{ height: rowHeight }}
+                      onClick={() => setSelectedAdvisory(advisory)}
+                    >
+                      <th scope="row" role="rowheader" className="sv-finding-id-cell">
+                        <div className="sv-finding-advisory-wrap">
+                          <span className={`sv-sev-rail is-${advisory.severity.toLowerCase()}`} aria-hidden="true" />
+                          <span className={`sv-sev-code is-${advisory.severity.toLowerCase()}`}>
+                            {SEVERITY_SHORT[advisory.severity]}
+                          </span>
+                          {primaryUrl ? (
+                            <a
+                              href={primaryUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="sv-finding-cve-link mono"
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              <span>{advisory.primaryVulnerabilityId}</span>
+                              <ExternalLink size={11} aria-hidden="true" />
+                            </a>
+                          ) : (
+                            <span className="sv-finding-cve-text mono">{advisory.primaryVulnerabilityId}</span>
+                          )}
+                          {extraCves > 0 ? (
+                            <button
+                              type="button"
+                              className="sv-finding-group-pill mono"
+                              aria-label={`Inspect +${extraCves} ${extraCves === 1 ? "CVE" : "CVEs"} merged into ${pkgSummary}`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setSelectedAdvisory(advisory);
+                              }}
+                            >
+                              +{extraCves} {extraCves === 1 ? "CVE" : "CVEs"}
+                            </button>
+                          ) : null}
+                        </div>
+                      </th>
+                      <td role="cell" className="sv-finding-cvss-cell" data-label="CVSS">
+                        <span className={`sv-cvss-chip mono ${cvssBand(advisory.maxCvssScore)}`}>
+                          {advisory.maxCvssScore !== null ? advisory.maxCvssScore.toFixed(1) : "-"}
                         </span>
-                        {finding.primaryUrl ? (
-                          <a
-                            href={finding.primaryUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="sv-finding-cve-link mono"
-                            onClick={(event) => event.stopPropagation()}
+                      </td>
+                      <td role="cell" className="sv-finding-pkg-cell" data-label="Package">
+                        <div className="sv-finding-pkg-wrap">
+                          <button
+                            type="button"
+                            className="sv-finding-pkg-trigger mono"
+                            title={pkgSummary}
+                            aria-label={`Inspect ${pkgSummary} (${advisory.primaryVulnerabilityId})`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setSelectedAdvisory(advisory);
+                            }}
                           >
-                            <span>{finding.vulnId}</span>
-                            <ExternalLink size={11} aria-hidden="true" />
-                          </a>
-                        ) : (
-                          <span className="sv-finding-cve-text mono">{finding.vulnId}</span>
-                        )}
-                      </div>
-                    </th>
-                    <td role="cell" className="sv-finding-cvss-cell">
-                      <span className={`sv-cvss-chip mono ${cvssBand(finding.cvssScore)}`}>
-                        {finding.cvssScore !== null ? finding.cvssScore.toFixed(1) : "—"}
-                      </span>
-                    </td>
-                    <td role="cell" className="sv-finding-pkg-cell">
-                      <div className="sv-finding-pkg-wrap">
-                        <button
-                          type="button"
-                          className="sv-finding-pkg-trigger mono"
-                          title={finding.pkgName}
-                          aria-label={`Inspect ${finding.vulnId} in ${finding.pkgName}`}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setSelectedFinding(finding);
-                          }}
-                        >
-                          {finding.pkgName}
-                        </button>
-                        <span className="sv-finding-pkg-type">{finding.pkgType}</span>
-                      </div>
-                    </td>
-                    <td role="cell" className="sv-finding-ver-cell">
-                      <span className="mono sv-finding-ver-text" title={finding.installedVersion}>
-                        {finding.installedVersion}
-                      </span>
-                    </td>
-                    <td role="cell" className="sv-finding-fix-cell">
-                      {finding.fixedVersion ? (
-                        <span className="sv-finding-patch-wrap" title={finding.fixedVersion}>
-                          <ArrowRight size={11} className="sv-finding-patch-arrow" aria-hidden="true" />
-                          <span className="mono sv-finding-ver-text is-fix">{finding.fixedVersion}</span>
+                            {pkgSummary}
+                          </button>
+                          {advisory.pkgNames.length > 2 ? (
+                            <span className="sv-finding-group-pill is-pkg mono">{advisory.pkgNames.length} pkgs</span>
+                          ) : null}
+                          <span className="sv-finding-pkg-type">{advisory.pkgType}</span>
+                        </div>
+                      </td>
+                      <td role="cell" className="sv-finding-ver-cell" data-label="Installed">
+                        <span className="mono sv-finding-ver-text" title={advisory.installedVersion}>
+                          {advisory.installedVersion}
                         </span>
-                      ) : (
-                        <span className="sv-finding-no-fix">Unpatched</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td role="cell" className="sv-finding-fix-cell" data-label="Patch">
+                        {advisory.fixedVersion ? (
+                          <span className="sv-finding-patch-wrap" title={advisory.fixedVersion}>
+                            <ArrowRight size={11} className="sv-finding-patch-arrow" aria-hidden="true" />
+                            <span className="mono sv-finding-ver-text is-fix">{advisory.fixedVersion}</span>
+                          </span>
+                        ) : (
+                          <span className="sv-finding-no-fix">Unpatched</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
                 {bottomSpacerHeight > 0 ? (
                   <tr className="sv-virtual-spacer" aria-hidden="true">
                     <td colSpan={5} style={{ height: bottomSpacerHeight, padding: 0, border: 0 }} />
@@ -947,68 +1152,180 @@ export function ServiceSecurityPanel({
         </FeatureModal>
       ) : null}
 
-      {selectedFinding ? (
-        <FeatureModal
-          title={`${selectedFinding.vulnId} · ${selectedFinding.pkgName}`}
-          description={selectedFinding.title || "Container image vulnerability advisory"}
-          onClose={() => setSelectedFinding(null)}
+      {selectedAdvisory ? (
+        <SideDrawer
+          size="md"
+          icon={<ShieldAlert size={17} />}
+          title={`${selectedAdvisory.primaryVulnerabilityId}${selectedAdvisory.cves.length > 1 ? ` (+${selectedAdvisory.cves.length - 1} ${selectedAdvisory.cves.length - 1 === 1 ? "CVE" : "CVEs"})` : ""} · ${selectedAdvisory.pkgNames.join(", ")}`}
+          description={
+            selectedAdvisory.cves.length > 1
+              ? `${selectedAdvisory.cves.length} advisories share ${selectedAdvisory.fixedVersion ? `patch ${selectedAdvisory.fixedVersion}` : "package metadata"} across ${selectedAdvisory.pkgNames.length} package${selectedAdvisory.pkgNames.length === 1 ? "" : "s"}.`
+              : selectedAdvisory.title || "Container image vulnerability advisory"
+          }
+          className="sv-finding-drawer"
+          onClose={() => setSelectedAdvisory(null)}
         >
-          <div className="sv-finding-modal-body">
+          <div className="sv-side-drawer-body">
             <div className="sv-finding-modal-badges">
-              <span className={`sv-sev-badge is-${selectedFinding.severity.toLowerCase()}`}>
-                {selectedFinding.severity}
+              <span className={`sv-sev-badge is-${selectedAdvisory.severity.toLowerCase()}`}>
+                {selectedAdvisory.severity}
               </span>
-              {selectedFinding.cvssScore !== null ? (
-                <span className={`sv-cvss-chip mono ${cvssBand(selectedFinding.cvssScore)}`}>
-                  CVSS {selectedFinding.cvssScore.toFixed(1)}
+              {selectedAdvisory.maxCvssScore !== null ? (
+                <span className={`sv-cvss-chip mono ${cvssBand(selectedAdvisory.maxCvssScore)}`}>
+                  CVSS {selectedAdvisory.maxCvssScore.toFixed(1)}
                 </span>
               ) : null}
-              <span className="sv-finding-pkg-type">{selectedFinding.pkgType}</span>
+              <span className="sv-finding-pkg-type">{selectedAdvisory.pkgType}</span>
+              {selectedAdvisory.findingCount > 1 ? (
+                <span className="sv-finding-group-pill mono">
+                  {selectedAdvisory.findingCount} raw findings
+                </span>
+              ) : null}
             </div>
 
-            <dl className="sv-finding-modal-grid">
-              <div>
-                <dt>Package</dt>
-                <dd className="mono">{selectedFinding.pkgName}</dd>
+            <div className="sv-side-drawer-block">
+              <div className="sv-side-drawer-block-head">
+                <span className="sv-side-drawer-block-label">Package &amp; patch</span>
+                <span className={`sv-side-drawer-block-pill${selectedAdvisory.hasFix ? " is-accent" : ""}`}>
+                  {selectedAdvisory.hasFix ? "Fix available" : "Unpatched"}
+                </span>
               </div>
-              <div>
-                <dt>Installed version</dt>
-                <dd className="mono">{selectedFinding.installedVersion}</dd>
-              </div>
-              <div>
-                <dt>Patched version</dt>
-                <dd className="mono">{selectedFinding.fixedVersion ?? "No upstream patch available yet"}</dd>
-              </div>
-              {selectedFinding.target ? (
+              <dl className="sv-finding-drawer-grid">
                 <div>
-                  <dt>Target</dt>
-                  <dd className="mono">{selectedFinding.target}</dd>
+                  <dt>{selectedAdvisory.pkgNames.length > 1 ? `Packages (${selectedAdvisory.pkgNames.length})` : "Package"}</dt>
+                  <dd>
+                    {selectedAdvisory.pkgNames.length > 1 ? (
+                      <ul className="sv-finding-chip-list">
+                        {selectedAdvisory.pkgNames.map((pkg) => (
+                          <li key={pkg} className="sv-finding-pkg-chip mono">
+                            {pkg}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <span className="mono">{selectedAdvisory.pkgNames[0]}</span>
+                    )}
+                  </dd>
                 </div>
-              ) : null}
-            </dl>
+                <div>
+                  <dt>Installed version</dt>
+                  <dd className="mono">{selectedAdvisory.installedVersion}</dd>
+                </div>
+                <div>
+                  <dt>Patched version</dt>
+                  <dd className={`mono${selectedAdvisory.fixedVersion ? " is-fix" : ""}`}>
+                    {selectedAdvisory.fixedVersion ?? "No upstream patch available yet"}
+                  </dd>
+                </div>
+              </dl>
+            </div>
 
-            <div className="sv-finding-modal-actions">
-              {selectedFinding.primaryUrl ? (
-                <a
-                  href={selectedFinding.primaryUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="button button-primary"
-                >
-                  <span>Open advisory</span>
-                  <ExternalLink size={14} aria-hidden="true" />
-                </a>
-              ) : null}
+            {selectedAdvisory.cves.length > 1 ? (
+              <div className="sv-side-drawer-block">
+                <div className="sv-side-drawer-block-head">
+                  <span className="sv-side-drawer-block-label">Included CVEs</span>
+                  <span className="sv-side-drawer-block-pill">{selectedAdvisory.cves.length}</span>
+                </div>
+                <ul className="sv-finding-cve-list sv-finding-drawer-cve-list">
+                  {selectedAdvisory.cves.map((cve) => {
+                    const url = cve.primaryUrl || buildFindingAdvisoryUrl(cve.vulnerabilityId, null);
+                    return (
+                      <li key={cve.vulnerabilityId} className="sv-finding-cve-item">
+                        <div className="sv-finding-cve-item-head">
+                          <span className={`sv-sev-code is-${cve.severity.toLowerCase()}`}>
+                            {SEVERITY_SHORT[cve.severity]}
+                          </span>
+                          {cve.cvssScore !== null ? (
+                            <span className={`sv-cvss-chip mono ${cvssBand(cve.cvssScore)}`}>
+                              {cve.cvssScore.toFixed(1)}
+                            </span>
+                          ) : null}
+                          {url ? (
+                            <a
+                              href={url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="sv-finding-cve-link mono"
+                            >
+                              <span>{cve.vulnerabilityId}</span>
+                              <ExternalLink size={11} aria-hidden="true" />
+                            </a>
+                          ) : (
+                            <span className="sv-finding-cve-text mono">{cve.vulnerabilityId}</span>
+                          )}
+                        </div>
+                        {cve.title ? <p className="sv-finding-cve-desc">{cve.title}</p> : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="sv-side-drawer-footer">
+            <small className="sv-side-drawer-footer-note">
+              {selectedAdvisory.findingCount > 1
+                ? `Grouped from ${formatNum(selectedAdvisory.findingCount)} scan findings.`
+                : `Detected in ${service.name}.`}
+            </small>
+            <div className="sv-side-drawer-footer-actions">
               <button
                 type="button"
                 className="button"
-                onClick={() => setSelectedFinding(null)}
+                onClick={() => {
+                  const primaryUrl =
+                    selectedAdvisory.primaryUrl || buildFindingAdvisoryUrl(selectedAdvisory.primaryVulnerabilityId, null);
+                  const details = [
+                    `Advisory: ${selectedAdvisory.primaryVulnerabilityId}`,
+                    `Service: ${service.name} (${service.image})`,
+                    `Severity: ${selectedAdvisory.severity}${selectedAdvisory.maxCvssScore !== null ? ` · CVSS ${selectedAdvisory.maxCvssScore.toFixed(1)}` : ""}`,
+                    `Packages (${selectedAdvisory.pkgType}): ${selectedAdvisory.pkgNames.join(", ")}`,
+                    `Installed: ${selectedAdvisory.installedVersion}`,
+                    `Patched: ${selectedAdvisory.fixedVersion ?? "No upstream patch available yet"}`,
+                    ...(selectedAdvisory.cves.length > 1
+                      ? [`Included CVEs (${selectedAdvisory.cves.length}): ${selectedAdvisory.cves.map((c) => c.vulnerabilityId).join(", ")}`]
+                      : []),
+                    ...(primaryUrl ? [`URL: ${primaryUrl}`] : []),
+                  ].join("\n");
+                  void navigator.clipboard?.writeText(details).then(() => {
+                    setCopiedDetails(true);
+                    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+                    copyTimerRef.current = window.setTimeout(() => {
+                      setCopiedDetails(false);
+                      copyTimerRef.current = null;
+                    }, 2000);
+                  }).catch(() => undefined);
+                }}
+              >
+                {copiedDetails ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                <span>{copiedDetails ? "Copied" : "Copy details"}</span>
+              </button>
+              <button
+                type="button"
+                className="button"
+                onClick={() => setSelectedAdvisory(null)}
               >
                 Close
               </button>
+              {(() => {
+                const primaryUrl =
+                  selectedAdvisory.primaryUrl || buildFindingAdvisoryUrl(selectedAdvisory.primaryVulnerabilityId, null);
+                return primaryUrl ? (
+                  <a
+                    href={primaryUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="button button-primary"
+                  >
+                    <span>Open advisory</span>
+                    <ExternalLink size={14} aria-hidden="true" />
+                  </a>
+                ) : null;
+              })()}
             </div>
           </div>
-        </FeatureModal>
+        </SideDrawer>
       ) : null}
     </div>
   );

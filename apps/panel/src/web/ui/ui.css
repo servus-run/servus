@@ -1,3 +1,4 @@
+@layer primitives {
 /* ==========================================================================
    Servus Shared UI Primitives (ui/*)
    Flat, hairline-bordered, Low Tide-accented custom form and layout controls.
@@ -1362,7 +1363,8 @@ input.sv-ui-switch.switch:checked {
   }
 
   .sv-ui-input[data-size="sm"],
-  .sv-ui-select[data-size="sm"] {
+  .sv-ui-select[data-size="sm"],
+  .sv-ui-search-select-search input {
     min-height: 44px;
     font-size: max(1rem, 16px);
   }
@@ -1447,4 +1449,238 @@ input.sv-ui-switch.switch:checked {
   .sv-ui-checkbox-tile:has(input:checked) {
     border-color: Highlight;
   }
+}
+
+/* ---- Shared Top-Layer ConfirmDialog ---- */
+
+dialog.sv-ui-confirm-dialog {
+  margin: auto;
+  width: min(440px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  padding: 0;
+  border: 1px solid var(--sv-border-strong);
+  border-radius: 16px;
+  background: var(--sv-card-bg);
+  color: var(--sv-ink);
+  box-shadow: var(--sv-shadow-dock);
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 180ms;
+  transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.sv-ui-confirm-dialog {
+    transform: translateY(8px) scale(0.985);
+  }
+}
+
+dialog.sv-ui-confirm-dialog[open] {
+  display: block;
+}
+
+dialog.sv-ui-confirm-dialog[open]:where(:not([data-closing])) {
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateY(0) scale(1);
+
+    @starting-style {
+      transform: translateY(8px) scale(0.985);
+    }
+  }
+}
+
+dialog.sv-ui-confirm-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.sv-ui-confirm-dialog::backdrop {
+  background-color: transparent;
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+  transition-property: background-color, display, overlay;
+  transition-duration: 180ms;
+  transition-behavior: allow-discrete;
+}
+
+dialog.sv-ui-confirm-dialog[open]:where(:not([data-closing]))::backdrop {
+  background-color: light-dark(rgba(15, 23, 42, 0.36), rgba(1, 4, 9, 0.68));
+
+  @starting-style {
+    background-color: transparent;
+  }
+}
+
+.sv-ui-confirm-card {
+  display: grid;
+  gap: 18px;
+  padding: 20px 22px;
+}
+
+.sv-ui-confirm-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.sv-ui-confirm-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  background: var(--sv-danger-soft);
+  border: 1px solid var(--sv-danger-border);
+  color: var(--sv-danger);
+}
+
+dialog.sv-ui-confirm-dialog[data-variant="primary"] .sv-ui-confirm-icon {
+  background: var(--sv-primary-soft);
+  border-color: var(--sv-primary-border);
+  color: var(--sv-primary-ink-soft);
+}
+
+.sv-ui-confirm-copy {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.sv-ui-confirm-copy h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--sv-ink);
+}
+
+.sv-ui-confirm-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--sv-muted);
+}
+
+.sv-ui-confirm-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sv-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sv-ui-confirm-close:hover:not(:disabled) {
+  background: var(--sv-hover);
+  color: var(--sv-ink);
+}
+
+.sv-ui-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* ---- Shared CronScheduleField ---- */
+
+.sv-cron-field {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sv-cron-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sv-cron-preset-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--sv-border);
+  border-radius: 8px;
+  background: var(--sv-card-subtle);
+  color: var(--sv-ink-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.sv-cron-preset-btn:hover:not(:disabled) {
+  background: var(--sv-hover);
+  border-color: var(--sv-border-strong);
+  color: var(--sv-ink);
+}
+
+.sv-cron-preset-btn[aria-pressed="true"] {
+  border-color: var(--sv-primary);
+  background: var(--sv-primary-soft);
+  color: var(--sv-primary-ink-soft);
+}
+
+.sv-cron-runs {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--sv-border);
+  border-radius: 10px;
+  background: var(--sv-card-subtle);
+  font-size: 12px;
+}
+
+.sv-cron-runs[data-invalid="true"] {
+  border-color: var(--sv-danger-border);
+  background: var(--sv-danger-soft);
+  color: var(--sv-danger);
+}
+
+.sv-cron-runs-summary {
+  font-weight: 600;
+  color: var(--sv-ink);
+}
+
+.sv-cron-runs-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--sv-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Shared ANSI Log Colors (Theme-Aware) ---- */
+
+.sv-ansi-bold { font-weight: 700; }
+.sv-ansi-dim { opacity: 0.7; }
+.sv-ansi-fg-black { color: light-dark(#334155, #6e7681); }
+.sv-ansi-fg-red { color: light-dark(#be123c, #ff7b72); }
+.sv-ansi-fg-green { color: light-dark(#047857, #3fb950); }
+.sv-ansi-fg-yellow { color: light-dark(#b45309, #d29922); }
+.sv-ansi-fg-blue { color: light-dark(#1d4ed8, #58a6ff); }
+.sv-ansi-fg-magenta { color: light-dark(#9333ea, #bc8cff); }
+.sv-ansi-fg-cyan { color: light-dark(#0e7490, #39c5cf); }
+.sv-ansi-fg-white { color: light-dark(#0f172a, #e6edf3); }
 }

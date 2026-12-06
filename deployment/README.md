@@ -80,13 +80,16 @@ rerun, including when the first administrator has not been created yet.
 ## First administrator
 
 Open the server-IP URL printed by the installer, such as
-`http://YOUR_SERVER_IPV4` (or `http://YOUR_SERVER_IPV4:4180` as a fallback). Create the first administrator with your email
-address and a password of at least 8 characters. On a rerun, sign in with your
-existing account. Allow port 80 (and 443 for HTTPS) through your VPS firewall.
+`http://YOUR_SERVER_IPV4` (or `http://YOUR_SERVER_IPV4:4180` as a fallback). Connect
+your Servus account via `https://app.servus.run` to claim administrator access,
+provision your automatic `*.host.servus.run` wildcard HTTPS domain, and activate
+signed licensing. For offline or standalone local installs where `SERVUS_REQUIRE_ACCOUNT=false`,
+you can create the administrator directly with email and password instead. On a
+rerun, sign in with your linked account. Allow port 80 (and 443 for HTTPS)
+through your VPS firewall.
 
-Anyone who can reach an unconfigured instance can create its first administrator
-account. Complete setup promptly. Configure HTTPS before entering credentials
-over an untrusted network.
+Anyone who can reach an unconfigured instance can claim initial setup. Complete
+linking promptly after installation finishes.
 
 For access through an SSH tunnel or a reverse proxy on the VPS, choose a local
 listener when installing:

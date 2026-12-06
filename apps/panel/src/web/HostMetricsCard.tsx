@@ -2,26 +2,15 @@ import { useQuery } from "@tanstack/react-query";
 import { HardDrive } from "lucide-react";
 import type { HostMetrics } from "../shared/types.js";
 import { api } from "./api.js";
+import { formatBinaryBytes, formatUptime } from "./HostSparklines.js";
 import { DetailList, DetailRow, SettingsSection } from "./ui/index.js";
-
-function formatGiB(bytes: number): string {
-  return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
-}
-
-function formatUptime(seconds: number): string {
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  if (days > 0) return `${days}d ${hours}h`;
-  if (hours > 0) return `${hours}h ${minutes}m`;
-  return `${minutes}m`;
-}
 
 export function HostMetricsCard() {
   const query = useQuery({
     queryKey: ["host-metrics"],
     queryFn: ({ signal }) => api<HostMetrics>("/host/metrics", { signal }),
-    refetchInterval: 30_000,
+    refetchInterval: 10_000,
+    refetchIntervalInBackground: false,
     retry: false,
   });
 
@@ -49,14 +38,14 @@ export function HostMetricsCard() {
         <DetailRow
           label="Memory used"
           mono
-          value={`${formatGiB(data.memoryUsedBytes)} / ${formatGiB(data.memoryTotalBytes)} (${memoryPct}%)`}
+          value={`${formatBinaryBytes(data.memoryUsedBytes)} / ${formatBinaryBytes(data.memoryTotalBytes)} (${memoryPct}%)`}
         />
         <DetailRow
           label="Data disk used"
           mono
-          value={`${formatGiB(data.diskUsedBytes)} / ${formatGiB(data.diskTotalBytes)} (${diskPct}%)`}
+          value={`${formatBinaryBytes(data.diskUsedBytes)} / ${formatBinaryBytes(data.diskTotalBytes)} (${diskPct}%)`}
         />
-        <DetailRow label="Disk available" mono value={formatGiB(data.diskAvailableBytes)} />
+        <DetailRow label="Disk available" mono value={formatBinaryBytes(data.diskAvailableBytes)} />
         <DetailRow label="Uptime" mono value={formatUptime(data.uptimeSeconds)} />
       </DetailList>
     </SettingsSection>

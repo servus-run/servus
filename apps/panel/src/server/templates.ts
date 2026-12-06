@@ -17,6 +17,10 @@ import {
   parseBlueprintText,
   type BlueprintCompileContext,
 } from './blueprint-compiler.js';
+import {
+  compileBlueprintToServices,
+  detectManagedDatabaseKind,
+} from './blueprint-services.js';
 import { composeDomainSchema, composeName, type ComposeConfiguration } from '../shared/compose.js';
 import type { User } from '../shared/types.js';
 import type { registerCompose } from './compose.js';
@@ -40,6 +44,7 @@ export const templateInputSchema = z
       .optional(),
     autoDomain: z.boolean().optional(),
     profile: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/).optional(),
+    deployMode: z.enum(['services', 'compose']).optional(),
     inputs: z
       .record(
         z.string().regex(/^[a-z][a-zA-Z0-9_]{0,63}$/),
@@ -122,6 +127,22 @@ interface TemplateOptions {
   templatesCatalog?: TemplateCatalogOptions;
 }
 
+function toPublicTemplateWithResources(
+  blueprint: ServusBlueprintV1,
+  source: Parameters<typeof toPublicTemplateSummary>[1],
+  digest?: string,
+) {
+  return {
+    ...toPublicTemplateSummary(blueprint, source, digest),
+    volumesCount: blueprint.volumes.length,
+    serviceSummaries: blueprint.services.map(service => ({
+      name: service.name,
+      image: service.image,
+      isDatabase: detectManagedDatabaseKind(service.image) !== null,
+    })),
+  };
+}
+
 export function registerTemplates(app: FastifyInstance, options: TemplateOptions) {
   const catalogManager = new TemplateCatalogManager(options.templatesCatalog);
 
@@ -130,7 +151,7 @@ export function registerTemplates(app: FastifyInstance, options: TemplateOptions
     const resolved = await catalogManager.getCatalog(false);
     return {
       templates: resolved.blueprints.map(blueprint =>
-        toPublicTemplateSummary(blueprint, resolved.sources.get(blueprint.id) ?? 'bundled'),
+        toPublicTemplateWithResources(blueprint, resolved.sources.get(blueprint.id) ?? 'bundled'),
       ),
       catalog: resolved.status,
     };
@@ -151,7 +172,7 @@ export function registerTemplates(app: FastifyInstance, options: TemplateOptions
       const resolved = await catalogManager.getCatalog(true);
       return {
         templates: resolved.blueprints.map(blueprint =>
-          toPublicTemplateSummary(blueprint, resolved.sources.get(blueprint.id) ?? 'bundled'),
+          toPublicTemplateWithResources(blueprint, resolved.sources.get(blueprint.id) ?? 'bundled'),
         ),
         catalog: resolved.status,
       };
@@ -174,18 +195,11 @@ export function registerTemplates(app: FastifyInstance, options: TemplateOptions
   ) {
     const project = options.store?.getProject(projectId);
     const hostStatus = options.hostDomains?.status();
-    const configuration = templateConfiguration(blueprint, input, {
+    const compileContext: BlueprintCompileContext = {
       projectName: project?.name,
       hostDomain: hostStatus ? { ready: hostStatus.ready, hostname: hostStatus.hostname } : undefined,
       generateHostname: generatedApplicationHostname,
-    });
-
-    if (options.store && configuration.domains.length > 0) {
-      assertHostDomainOwnership(options.store, {
-        hostname: configuration.domains[0]!.hostname,
-        domains: configuration.domains.map(domain => ({ hostname: domain.hostname, port: domain.port })),
-      });
-    }
+    };
 
     const requestHash = createHash('sha256')
       .update(
@@ -200,14 +214,55 @@ export function registerTemplates(app: FastifyInstance, options: TemplateOptions
       )
       .digest('hex');
 
-    return options.createWorkload({
-      projectId,
-      user,
-      name: input.name,
-      configuration,
-      key,
-      requestHash,
-    });
+    if (input.deployMode !== 'compose' && options.store) {
+      let compiled;
+      try {
+        compiled = compileBlueprintToServices(blueprint, input, compileContext);
+      } catch (error) {
+        if (error instanceof BlueprintCompilationError) {
+          throw new AppError(error.code, error.message, error.status);
+        }
+        throw error;
+      }
+
+      for (const item of compiled.items) {
+        const itemDomains = item.input.domains ?? [];
+        if (itemDomains.length > 0) {
+          assertHostDomainOwnership(options.store, {
+            hostname: itemDomains[0]!.hostname,
+            domains: itemDomains,
+          });
+        }
+      }
+
+      return options.store.createServiceStack(projectId, compiled.items, user.id, {
+        idempotencyKey: key,
+        requestHash,
+        primaryKey: compiled.primaryKey,
+        auditOperation: operation,
+      });
+    }
+
+    const configuration = templateConfiguration(blueprint, input, compileContext);
+
+    if (options.store && configuration.domains.length > 0) {
+      assertHostDomainOwnership(options.store, {
+        hostname: configuration.domains[0]!.hostname,
+        domains: configuration.domains.map(domain => ({ hostname: domain.hostname, port: domain.port })),
+      });
+    }
+
+    return {
+      mode: 'compose' as const,
+      ...options.createWorkload({
+        projectId,
+        user,
+        name: input.name,
+        configuration,
+        key,
+        requestHash,
+      }),
+    };
   }
 
   app.post('/api/v1/templates/parse', async request => {
@@ -215,7 +270,7 @@ export function registerTemplates(app: FastifyInstance, options: TemplateOptions
     const { content } = blueprintParseSchema.parse(request.body);
     const blueprint = parseBlueprintOrThrow(content);
     return {
-      template: toPublicTemplateSummary(blueprint, 'custom', computeBlueprintDigest(blueprint)),
+      template: toPublicTemplateWithResources(blueprint, 'custom', computeBlueprintDigest(blueprint)),
     };
   });
 

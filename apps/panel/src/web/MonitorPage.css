@@ -2,6 +2,111 @@
    Monitor Page: Flat Page-Level Lists (Services, Docker Events, Storage)
    ========================================================================== */
 
+/* Telemetry skeleton, error card, and inline trend sparklines */
+.sv-telemetry-skeleton,
+.sv-telemetry-error {
+  min-height: 76px;
+}
+
+.sv-telemetry-skel-label {
+  display: inline-block;
+  width: 64px;
+  height: 12px;
+  border-radius: 6px;
+}
+
+.sv-telemetry-skel-value {
+  display: inline-block;
+  width: 40px;
+  height: 16px;
+  border-radius: 6px;
+}
+
+.sv-telemetry-skel-bar {
+  display: inline-block;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+}
+
+.sv-telemetry-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 14px 18px;
+  border-radius: 16px;
+  background: var(--sv-card-bg);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-muted);
+  font-size: 13px;
+}
+
+.sv-telemetry-error-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sv-telemetry-error-copy svg {
+  flex: none;
+  color: var(--sv-warn);
+}
+
+.sv-telemetry-trend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.sv-telemetry-sparkline {
+  display: block;
+  flex: none;
+  width: 80px;
+  height: 20px;
+  overflow: visible;
+}
+
+.sv-telemetry-spark-line {
+  fill: none;
+  stroke: var(--sv-primary);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sv-telemetry-spark-area {
+  fill: color-mix(in oklab, var(--sv-primary) 12%, transparent);
+  stroke: none;
+}
+
+.sv-telemetry-sparkline.is-warn .sv-telemetry-spark-line {
+  stroke: var(--sv-warn);
+}
+
+.sv-telemetry-sparkline.is-warn .sv-telemetry-spark-area {
+  fill: color-mix(in oklab, var(--sv-warn) 14%, transparent);
+}
+
+.sv-telemetry-sparkline.is-crit .sv-telemetry-spark-line {
+  stroke: var(--sv-danger);
+}
+
+.sv-telemetry-sparkline.is-crit .sv-telemetry-spark-area {
+  fill: color-mix(in oklab, var(--sv-danger) 14%, transparent);
+}
+
+.sv-telemetry-delta {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--sv-muted);
+  white-space: nowrap;
+}
+
 .sv-monitor-section {
   display: flex;
   flex-direction: column;
@@ -192,17 +297,6 @@
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  --label-1: "Time";
-  --label-2: "Type";
-  --label-3: "Service";
-  --label-4: "Action";
-}
-
-.sv-storage-table {
-  --label-1: "Project";
-  --label-2: "Service";
-  --label-3: "Size";
-  --label-4: "Path";
 }
 
 .sv-events-table thead th,
@@ -685,7 +779,9 @@
     box-shadow: inset 3px 0 0 var(--sv-warn);
   }
 
-  .sv-storage-table .sv-storage-tr td::before {
+  .sv-events-table .sv-event-tr td[data-label]::before,
+  .sv-storage-table .sv-storage-tr td[data-label]::before {
+    content: attr(data-label);
     display: block;
     font-size: 10.5px;
     font-weight: 650;
@@ -693,19 +789,6 @@
     letter-spacing: 0.05em;
     color: var(--sv-muted);
     margin-bottom: 2px;
-  }
-
-  .sv-storage-table .sv-storage-tr td:nth-child(1)::before {
-    content: var(--label-1);
-  }
-  .sv-storage-table .sv-storage-tr td:nth-child(2)::before {
-    content: var(--label-2);
-  }
-  .sv-storage-table .sv-storage-tr td:nth-child(3)::before {
-    content: var(--label-3);
-  }
-  .sv-storage-table .sv-storage-tr td:nth-child(4)::before {
-    content: var(--label-4);
   }
 
   .sv-storage-size-cell {

@@ -17,6 +17,7 @@ import type {
   WorkspaceOrderScope,
 } from '../shared/workspace-extras.js';
 import { AppError } from './errors.js';
+import type { EntitlementChecker } from './servus-account.js';
 import type { Store } from './store.js';
 
 const EXTRAS_SCHEMA_SQL = `
@@ -544,6 +545,7 @@ export interface WorkspaceExtrasOptions {
   agentRequest?: typeof defaultAgentRequest;
   agentConnection?: AgentRequestOptions;
   startScheduler?: boolean;
+  entitlements?: EntitlementChecker;
 }
 
 export function registerWorkspaceExtras(app: FastifyInstance, options: WorkspaceExtrasOptions) {
@@ -599,12 +601,20 @@ export function registerWorkspaceExtras(app: FastifyInstance, options: Workspace
     const { user } = options.session(req, true);
     const projectId = entityIdSchema.parse(req.params.id);
     options.projectAccess(user, projectId, true);
+    const body = req.body as { cronExpression?: unknown; scheduleEnabled?: unknown } | undefined;
+    if (body && (Boolean(body.cronExpression) || Boolean(body.scheduleEnabled))) {
+      options.entitlements?.requireFeature('cron_scripts');
+    }
     return reply.code(201).send({ script: extras.createScript(projectId, user.id, req.body) });
   });
   app.put<{ Params: { id: string; scriptId: string } }>('/api/v1/projects/:id/scripts/:scriptId', async req => {
     const { user } = options.session(req, true);
     const projectId = entityIdSchema.parse(req.params.id);
     options.projectAccess(user, projectId, true);
+    const body = req.body as { cronExpression?: unknown; scheduleEnabled?: unknown } | undefined;
+    if (body && (Boolean(body.cronExpression) || Boolean(body.scheduleEnabled))) {
+      options.entitlements?.requireFeature('cron_scripts');
+    }
     return { script: extras.updateScript(projectId, req.params.scriptId, user.id, req.body) };
   });
   app.delete<{ Params: { id: string; scriptId: string } }>('/api/v1/projects/:id/scripts/:scriptId', async req => {

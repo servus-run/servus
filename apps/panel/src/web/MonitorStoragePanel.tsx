@@ -1,34 +1,16 @@
-import { Fragment, useId, useMemo, useState } from "react";
+import { Fragment, useEffect, useId, useMemo, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Check, ChevronDown, ChevronRight, Copy, HardDrive, Layers, Search, X } from "lucide-react";
 import type { MonitorServiceStorageItem, MonitorStorageResponse } from "../shared/host-admin.js";
 import type { ServiceKind, ServiceState } from "../shared/types.js";
 import { api, errorMessage } from "./api.js";
+import { formatBinaryBytes } from "./HostSparklines.js";
 import { useI18n } from "./i18n.js";
 import { ServiceBrandIcon } from "./ServiceIcon.js";
 
-type StorageSortKey = "project" | "service" | "size" | "path";
+export type StorageSortKey = "project" | "service" | "size" | "path";
 type SortDir = "ascending" | "descending";
-
-const SORT_LABELS: Record<StorageSortKey, string> = {
-  project: "Project",
-  service: "Service",
-  size: "Size",
-  path: "Path",
-};
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let value = bytes;
-  let idx = 0;
-  while (value >= 1024 && idx < units.length - 1) {
-    value /= 1024;
-    idx++;
-  }
-  return `${value.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
-}
 
 function compareStorageItems(
   a: MonitorServiceStorageItem,
@@ -53,16 +35,60 @@ function compareStorageItems(
   return dir === "ascending" ? diff : -diff;
 }
 
-export function MonitorStoragePanel() {
-  const { locale } = useI18n();
+export function MonitorStoragePanel({
+  search: controlledSearch,
+  onSearchChange,
+  showUnmanaged: controlledShowUnmanaged,
+  onShowUnmanagedChange,
+  sortKey: controlledSortKey,
+  sortDir: controlledSortDir,
+  onSortChange,
+}: {
+  search?: string;
+  onSearchChange?: (next: string) => void;
+  showUnmanaged?: boolean;
+  onShowUnmanagedChange?: (next: boolean) => void;
+  sortKey?: StorageSortKey;
+  sortDir?: SortDir;
+  onSortChange?: (key: StorageSortKey, dir: SortDir) => void;
+} = {}) {
+  const { t, locale } = useI18n();
   const captionId = useId();
-  const [search, setSearch] = useState("");
-  const [showUnmanaged, setShowUnmanaged] = useState(true);
-  const [sortKey, setSortKey] = useState<StorageSortKey>("size");
-  const [sortDir, setSortDir] = useState<SortDir>("descending");
+  const [localSearch, setLocalSearch] = useState(controlledSearch ?? "");
+  const [localShowUnmanaged, setLocalShowUnmanaged] = useState(true);
+  const [localSortKey, setLocalSortKey] = useState<StorageSortKey>("size");
+  const [localSortDir, setLocalSortDir] = useState<SortDir>("descending");
   const [sortAnnouncement, setSortAnnouncement] = useState("");
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (controlledSearch !== undefined) {
+      setLocalSearch((prev) => (prev.trim() === controlledSearch.trim() ? prev : controlledSearch));
+    }
+  }, [controlledSearch]);
+
+  const search = localSearch;
+  const showUnmanaged = controlledShowUnmanaged ?? localShowUnmanaged;
+  const sortKey = controlledSortKey ?? localSortKey;
+  const sortDir = controlledSortDir ?? localSortDir;
+
+  const updateSearch = (next: string) => {
+    setLocalSearch(next);
+    onSearchChange?.(next);
+  };
+
+  const setShowUnmanaged = (next: boolean) => {
+    setLocalShowUnmanaged(next);
+    onShowUnmanagedChange?.(next);
+  };
+
+  const sortLabels: Record<StorageSortKey, string> = {
+    project: t("monitor.storage.colProject", "Project"),
+    service: t("monitor.storage.colService", "Service"),
+    size: t("monitor.storage.colSize", "Size"),
+    path: t("monitor.storage.colPath", "Path"),
+  };
 
   const collator = useMemo(() => new Intl.Collator(locale, { numeric: true, sensitivity: "base" }), [locale]);
 
@@ -107,9 +133,10 @@ export function MonitorStoragePanel() {
     } else {
       nextDir = nextKey === "size" ? "descending" : "ascending";
     }
-    setSortKey(nextKey);
-    setSortDir(nextDir);
-    setSortAnnouncement(`Sorted by ${SORT_LABELS[nextKey]}, ${nextDir}, ${sortedRows.length} rows.`);
+    setLocalSortKey(nextKey);
+    setLocalSortDir(nextDir);
+    onSortChange?.(nextKey, nextDir);
+    setSortAnnouncement(`Sorted by ${sortLabels[nextKey]}, ${nextDir}, ${sortedRows.length} rows.`);
   };
 
   const toggleExpand = (id: string) => {
@@ -138,7 +165,7 @@ export function MonitorStoragePanel() {
           aria-description="Sortable"
           onClick={() => toggleSort(key)}
         >
-          <span>{SORT_LABELS[key]}</span>
+          <span>{sortLabels[key]}</span>
           <span className="sv-sort-indicator" aria-hidden="true">▲</span>
         </button>
       </th>
@@ -159,7 +186,7 @@ export function MonitorStoragePanel() {
     return (
       <div className="sv-empty-inline">
         <HardDrive size={20} aria-hidden="true" />
-        <span>Loading Docker storage usage…</span>
+        <span>{t("monitor.storage.loading", "Loading Docker storage usage...")}</span>
       </div>
     );
   }
@@ -168,24 +195,39 @@ export function MonitorStoragePanel() {
     <div className="sv-monitor-storage">
       <div className="host-storage-kpis">
         <div className="host-storage-kpi">
-          <span>Images ({usage.images.count})</span>
-          <strong className="mono">{formatBytes(usage.images.totalSizeBytes)}</strong>
-          <small>{formatBytes(usage.images.reclaimableBytes)} reclaimable</small>
+          <span>
+            {t("monitor.storage.images", "Images")} ({usage.images.count})
+          </span>
+          <strong className="mono">{formatBinaryBytes(usage.images.totalSizeBytes)}</strong>
+          <small>
+            {formatBinaryBytes(usage.images.reclaimableBytes)} {t("monitor.storage.reclaimable", "reclaimable")}
+          </small>
         </div>
         <div className="host-storage-kpi">
-          <span>Containers</span>
-          <strong className="mono">{formatBytes(usage.containers.totalSizeBytes)}</strong>
-          <small>{usage.containers.runningCount} running · {usage.containers.stoppedCount} stopped</small>
+          <span>{t("monitor.containers", "Containers")}</span>
+          <strong className="mono">{formatBinaryBytes(usage.containers.totalSizeBytes)}</strong>
+          <small>
+            {usage.containers.runningCount} {t("monitor.storage.running", "running")} · {usage.containers.stoppedCount}{" "}
+            {t("monitor.storage.stopped", "stopped")}
+          </small>
         </div>
         <div className="host-storage-kpi">
-          <span>Volumes ({usage.volumes.count})</span>
-          <strong className="mono">{formatBytes(usage.volumes.totalSizeBytes)}</strong>
-          <small>{usage.volumes.activeCount} active (protected)</small>
+          <span>
+            {t("monitor.volumes", "Volumes")} ({usage.volumes.count})
+          </span>
+          <strong className="mono">{formatBinaryBytes(usage.volumes.totalSizeBytes)}</strong>
+          <small>
+            {usage.volumes.activeCount} {t("monitor.storage.activeProtected", "active (protected)")}
+          </small>
         </div>
         <div className="host-storage-kpi">
-          <span>Build cache ({usage.buildCache.count})</span>
-          <strong className="mono">{formatBytes(usage.buildCache.totalSizeBytes)}</strong>
-          <small>{formatBytes(usage.buildCache.reclaimableBytes)} reclaimable</small>
+          <span>
+            {t("monitor.storage.buildCache", "Build cache")} ({usage.buildCache.count})
+          </span>
+          <strong className="mono">{formatBinaryBytes(usage.buildCache.totalSizeBytes)}</strong>
+          <small>
+            {formatBinaryBytes(usage.buildCache.reclaimableBytes)} {t("monitor.storage.reclaimable", "reclaimable")}
+          </small>
         </div>
       </div>
 
@@ -195,16 +237,16 @@ export function MonitorStoragePanel() {
           <input
             type="search"
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Filter by project, service, or path…"
-            aria-label="Filter service storage"
+            onChange={(event) => updateSearch(event.target.value)}
+            placeholder={t("monitor.storage.filterPlaceholder", "Filter by project, service, or path...")}
+            aria-label={t("monitor.storage.filterAria", "Filter service storage")}
           />
           {search ? (
             <button
               type="button"
               className="sv-activity-clear-btn"
-              onClick={() => setSearch("")}
-              aria-label="Clear filter"
+              onClick={() => updateSearch("")}
+              aria-label={t("monitor.clearFilter", "Clear filter")}
             >
               <X size={13} aria-hidden="true" />
             </button>
@@ -219,11 +261,12 @@ export function MonitorStoragePanel() {
                 checked={showUnmanaged}
                 onChange={(event) => setShowUnmanaged(event.target.checked)}
               />
-              Show host / external
+              {t("monitor.storage.showUnmanaged", "Show host / external")}
             </label>
           ) : null}
           <span className="sv-monitor-summary mono">
-            {sortedRows.length} {sortedRows.length === 1 ? "item" : "items"} · {formatBytes(filteredTotalBytes)}
+            {sortedRows.length} {sortedRows.length === 1 ? t("monitor.storage.itemSingular", "item") : t("monitor.storage.itemPlural", "items")} ·{" "}
+            {formatBinaryBytes(filteredTotalBytes)}
           </span>
         </div>
       </div>
@@ -237,8 +280,8 @@ export function MonitorStoragePanel() {
           <HardDrive size={20} aria-hidden="true" />
           <span>
             {rawServices.length === 0
-              ? "No service volumes or container layers recorded yet."
-              : `No storage entries match "${search.trim()}".`}
+              ? t("monitor.storage.empty", "No service volumes or container layers recorded yet.")
+              : `${t("monitor.storage.noMatch", "No storage entries match")} "${search.trim()}".`}
           </span>
         </div>
       ) : (
@@ -246,7 +289,7 @@ export function MonitorStoragePanel() {
           <div className="sv-table-region sv-storage-region" role="region" aria-labelledby={captionId} tabIndex={0}>
             <table className="sv-data-table sv-storage-table">
               <caption id={captionId} className="sv-sr-only">
-                Service storage usage breakdown
+                {t("monitor.storage.caption", "Service storage usage breakdown")}
               </caption>
               <thead>
                 <tr>
@@ -259,21 +302,23 @@ export function MonitorStoragePanel() {
               <tbody>
                 {sortedRows.map((item) => {
                   const isExpanded = Boolean(expandedIds[item.id]);
-                  const canExpand = item.paths.length > 0 && item.primaryPath !== "—";
+                  const isEmptyPath = !item.primaryPath || item.primaryPath === "-" || item.primaryPath === "\u2014";
+                  const displayPrimaryPath = isEmptyPath ? "-" : item.primaryPath;
+                  const canExpand = item.paths.length > 0 && !isEmptyPath;
                   const sharePct =
                     maxTotalBytes > 0 && item.totalBytes > 0
                       ? Math.max(2, Math.round((item.totalBytes / maxTotalBytes) * 100))
                       : 0;
                   const breakdownParts: string[] = [];
-                  if (item.volumesBytes > 0) breakdownParts.push(`vol ${formatBytes(item.volumesBytes)}`);
-                  if (item.bindBytes > 0) breakdownParts.push(`bind ${formatBytes(item.bindBytes)}`);
-                  if (item.containersBytes > 0) breakdownParts.push(`rw ${formatBytes(item.containersBytes)}`);
+                  if (item.volumesBytes > 0) breakdownParts.push(`vol ${formatBinaryBytes(item.volumesBytes)}`);
+                  if (item.bindBytes > 0) breakdownParts.push(`bind ${formatBinaryBytes(item.bindBytes)}`);
+                  if (item.containersBytes > 0) breakdownParts.push(`rw ${formatBinaryBytes(item.containersBytes)}`);
                   const showBreakdown = breakdownParts.length > 1;
 
                   return (
                     <Fragment key={item.id}>
                       <tr className={`sv-storage-tr ${item.kind === "unmanaged" ? "is-unmanaged" : ""} ${isExpanded ? "is-expanded" : ""}`}>
-                        <td className="sv-col-project">
+                        <td className="sv-col-project" data-label={sortLabels.project}>
                           {item.projectId ? (
                             <Link
                               to="/projects/$projectId"
@@ -289,7 +334,7 @@ export function MonitorStoragePanel() {
                             </span>
                           )}
                         </td>
-                        <td className="sv-col-service">
+                        <td className="sv-col-service" data-label={sortLabels.service}>
                           {item.kind === "service" ? (
                             <Link
                               to="/services/$serviceId"
@@ -314,6 +359,7 @@ export function MonitorStoragePanel() {
                             <Link
                               to="/projects/$projectId"
                               params={{ projectId: item.projectId }}
+                              search={{ tab: "compose", workload: item.id }}
                               className="sv-monitor-service-link sv-table-entity-link"
                             >
                               <span className="sv-monitor-service-icon" aria-hidden="true">
@@ -332,9 +378,9 @@ export function MonitorStoragePanel() {
                             </span>
                           )}
                         </td>
-                        <td className="sv-col-size is-numeric">
+                        <td className="sv-col-size is-numeric" data-label={sortLabels.size}>
                           <div className="sv-storage-size-cell">
-                            <strong className="mono">{formatBytes(item.totalBytes)}</strong>
+                            <strong className="mono">{formatBinaryBytes(item.totalBytes)}</strong>
                             {sharePct > 0 ? (
                               <div className="sv-share-track" aria-hidden="true">
                                 <div
@@ -348,13 +394,13 @@ export function MonitorStoragePanel() {
                             ) : null}
                           </div>
                         </td>
-                        <td className="sv-col-path">
+                        <td className="sv-col-path" data-label={sortLabels.path}>
                           <div className="sv-storage-path-cell">
                             <span
-                              className={`sv-single-line-text mono ${item.primaryPath === "—" ? "sv-storage-muted" : ""}`}
-                              title={item.primaryPath}
+                              className={`sv-single-line-text mono ${isEmptyPath ? "sv-storage-muted" : ""}`}
+                              title={displayPrimaryPath}
                             >
-                              {item.primaryPath}
+                              {displayPrimaryPath}
                             </span>
                             {item.paths.length > 1 ? (
                               <span className="sv-mini-chip">+{item.paths.length - 1}</span>
@@ -397,13 +443,13 @@ export function MonitorStoragePanel() {
                                     {entry.path}
                                   </span>
                                   <strong className="mono sv-storage-item-bytes">
-                                    {formatBytes(entry.sizeBytes)}
+                                    {formatBinaryBytes(entry.sizeBytes)}
                                   </strong>
                                   <button
                                     type="button"
                                     className="sv-copy-icon-btn"
                                     aria-label={`Copy path ${entry.path}`}
-                                    title="Copy path"
+                                    title={t("monitor.storage.copyPath", "Copy path")}
                                     onClick={() => void copyPath(entry.path)}
                                   >
                                     {copiedPath === entry.path ? (

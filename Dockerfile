@@ -27,7 +27,7 @@ COPY --from=build /app/apps/panel/dist ./dist
 COPY deployment/lifecycle-gate.sh /app/lifecycle-gate.sh
 COPY deployment/maintenance/maintenance.html /app/maintenance.html
 COPY package.json ./
-COPY scripts/servus-client.mjs scripts/servus.mjs scripts/servus-mcp.mjs ./scripts/
+COPY scripts/servus-client.mjs scripts/servus.mjs scripts/servus-mcp.mjs scripts/break-glass-login.mjs ./scripts/
 COPY LICENSE ./
 RUN mkdir -p /var/lib/panel && chown -R node:node /var/lib/panel
 USER node

@@ -19,6 +19,10 @@ const METRICS_CACHE_SCHEMA_SQL = `
     cpu_percent REAL,
     memory_bytes INTEGER,
     memory_limit_bytes INTEGER,
+    net_rx_bytes REAL,
+    net_tx_bytes REAL,
+    block_read_bytes REAL,
+    block_write_bytes REAL,
     containers INTEGER,
     generation TEXT,
     deployed_revision INTEGER
@@ -37,12 +41,14 @@ const metricSampleSchema = z.object({
   memoryLimitBytes: z.number().finite().min(0),
   networkRxBytes: z.number().finite().min(0),
   networkTxBytes: z.number().finite().min(0),
+  blockReadBytes: z.number().finite().min(0).nullable().optional(),
+  blockWriteBytes: z.number().finite().min(0).nullable().optional(),
   containers: z.number().int().min(0),
   sampledAt: z.string().datetime().optional(),
   generation: z.string().min(1).max(64).nullable().optional(),
 });
 
-const windowSchema = z.enum(['1h', '6h', '24h']).default('1h');
+const windowSchema = z.enum(['1h', '6h', '24h', '7d']).default('1h');
 
 interface SampleRow {
   sampled_at: number;
@@ -50,6 +56,10 @@ interface SampleRow {
   cpu_percent: number | null;
   memory_bytes: number | null;
   memory_limit_bytes: number | null;
+  net_rx_bytes: number | null;
+  net_tx_bytes: number | null;
+  block_read_bytes: number | null;
+  block_write_bytes: number | null;
   containers: number | null;
   generation: string | null;
 }
@@ -94,11 +104,30 @@ export class MetricsHistory {
     this.db.pragma('busy_timeout = 5000');
     this.db.pragma('journal_mode = WAL');
     this.db.exec(METRICS_CACHE_SCHEMA_SQL);
+    this.ensureIoColumns();
     this.intervalMs = options.intervalMs ?? 60_000;
-    this.retentionMs = options.retentionMs ?? 24 * 60 * 60_000;
-    this.maxRows = options.maxRows ?? 50_000;
+    this.retentionMs = options.retentionMs ?? 7 * 24 * 60 * 60_000;
+    this.maxRows = options.maxRows ?? 150_000;
     this.maxConcurrency = Math.max(1, options.maxConcurrency ?? 4);
     this.requestTimeoutMs = options.requestTimeoutMs ?? 5_000;
+  }
+
+  private ensureIoColumns() {
+    const cols = new Set(
+      (this.db.prepare('PRAGMA table_info(service_metrics_samples)').all() as Array<{ name: string }>).map(
+        col => col.name,
+      ),
+    );
+    for (const [column, type] of [
+      ['net_rx_bytes', 'REAL'],
+      ['net_tx_bytes', 'REAL'],
+      ['block_read_bytes', 'REAL'],
+      ['block_write_bytes', 'REAL'],
+    ] as const) {
+      if (!cols.has(column)) {
+        this.db.exec(`ALTER TABLE service_metrics_samples ADD COLUMN ${column} ${type}`);
+      }
+    }
   }
 
   private now(): Date {
@@ -113,14 +142,18 @@ export class MetricsHistory {
     cpuPercent: number | null;
     memoryBytes: number | null;
     memoryLimitBytes: number | null;
+    networkRxBytes: number | null;
+    networkTxBytes: number | null;
+    blockReadBytes: number | null;
+    blockWriteBytes: number | null;
     containers: number | null;
     generation: string | null;
     deployedRevision: number | null;
   }) {
     this.db.prepare(
       `INSERT INTO service_metrics_samples
-       (service_id, project_id, sampled_at, status, cpu_percent, memory_bytes, memory_limit_bytes, containers, generation, deployed_revision)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (service_id, project_id, sampled_at, status, cpu_percent, memory_bytes, memory_limit_bytes, net_rx_bytes, net_tx_bytes, block_read_bytes, block_write_bytes, containers, generation, deployed_revision)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       sample.serviceId,
       sample.projectId,
@@ -129,6 +162,10 @@ export class MetricsHistory {
       sample.cpuPercent,
       sample.memoryBytes,
       sample.memoryLimitBytes,
+      sample.networkRxBytes,
+      sample.networkTxBytes,
+      sample.blockReadBytes,
+      sample.blockWriteBytes,
       sample.containers,
       sample.generation,
       sample.deployedRevision,
@@ -163,12 +200,16 @@ export class MetricsHistory {
   private async sampleService(captured: Service, sampledAtMs: number): Promise<void> {
     if (this.closing || this.options.maintenance?.isDraining) return;
     const request = this.options.agentRequest ?? defaultAgentRequest;
-    let metrics: ServiceMetrics | null = null;
+    let metrics: z.infer<typeof metricSampleSchema> | null = null;
     try {
-      const raw = await request<ServiceMetrics>(`/services/${captured.id}/metrics`, undefined, {
-        ...this.options.agentConnection,
-        timeoutMs: this.requestTimeoutMs,
-      });
+      const raw = await request<ServiceMetrics & { blockReadBytes?: number | null; blockWriteBytes?: number | null }>(
+        `/services/${captured.id}/metrics`,
+        undefined,
+        {
+          ...this.options.agentConnection,
+          timeoutMs: this.requestTimeoutMs,
+        },
+      );
       metrics = metricSampleSchema.parse(raw);
     } catch {
       metrics = null;
@@ -188,6 +229,10 @@ export class MetricsHistory {
         cpuPercent: metrics.cpuPercent,
         memoryBytes: Math.round(metrics.memoryBytes),
         memoryLimitBytes: Math.round(metrics.memoryLimitBytes),
+        networkRxBytes: Math.round(metrics.networkRxBytes),
+        networkTxBytes: Math.round(metrics.networkTxBytes),
+        blockReadBytes: metrics.blockReadBytes != null ? Math.round(metrics.blockReadBytes) : null,
+        blockWriteBytes: metrics.blockWriteBytes != null ? Math.round(metrics.blockWriteBytes) : null,
         containers: metrics.containers,
         generation: metrics.generation ?? null,
         deployedRevision: latest.deployedRevision,
@@ -201,6 +246,10 @@ export class MetricsHistory {
         cpuPercent: null,
         memoryBytes: null,
         memoryLimitBytes: null,
+        networkRxBytes: null,
+        networkTxBytes: null,
+        blockReadBytes: null,
+        blockWriteBytes: null,
         containers: null,
         generation: null,
         deployedRevision: latest.deployedRevision,
@@ -245,7 +294,7 @@ export class MetricsHistory {
     const windowMs = METRICS_WINDOW_MS[window];
     const sinceMs = Math.max(nowMs - windowMs, nowMs - this.retentionMs);
     const rows = this.db.prepare(
-      `SELECT sampled_at, status, cpu_percent, memory_bytes, memory_limit_bytes, containers, generation
+      `SELECT sampled_at, status, cpu_percent, memory_bytes, memory_limit_bytes, net_rx_bytes, net_tx_bytes, block_read_bytes, block_write_bytes, containers, generation
        FROM service_metrics_samples
        WHERE service_id = ? AND project_id = ? AND sampled_at >= ?
        ORDER BY sampled_at ASC, id ASC`,
@@ -262,6 +311,10 @@ export class MetricsHistory {
       cpuPercent: row.cpu_percent,
       memoryBytes: row.memory_bytes,
       memoryLimitBytes: row.memory_limit_bytes,
+      networkRxBytes: row.net_rx_bytes,
+      networkTxBytes: row.net_tx_bytes,
+      blockReadBytes: row.block_read_bytes,
+      blockWriteBytes: row.block_write_bytes,
       containers: row.containers,
       generation: row.generation,
     }));

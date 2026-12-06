@@ -7,6 +7,7 @@ import { BUILD_INFO } from './generated-build-info.js';
 import { nameSchema, normalizeServiceInput } from './configuration.js';
 import { AppError } from './errors.js';
 import { withAutomaticHostDomain } from './host-domain.js';
+import type { EntitlementChecker } from './servus-account.js';
 import type { Store } from './store.js';
 import { readProjectEnvironment, WorkspaceExtras } from './workspace-extras.js';
 import type { registerCompose } from './compose.js';
@@ -76,6 +77,7 @@ export function registerProjectTransfer(
     projectAccess: (user: User, id: string, write?: boolean) => void;
     administrator: (req: FastifyRequest, mutation?: boolean) => User;
     createComposeWorkload: ReturnType<typeof registerCompose>['createWorkload'];
+    entitlements?: EntitlementChecker;
   },
 ) {
   const { store, session, projectAccess, administrator } = options;
@@ -191,6 +193,8 @@ export function registerProjectTransfer(
 
   app.post('/api/v1/projects/import', async (req, reply) => {
     const actor = administrator(req, true);
+    options.entitlements?.requireFeature('project_transfer');
+    options.entitlements?.checkProjectQuota(store.listProjects(actor).length);
     const parsed = importBodySchema.parse(req.body ?? {});
     const { bundle, useAutomaticDomains } = parsed;
     const projectName = parsed.targetProjectName ?? bundle.project.name;

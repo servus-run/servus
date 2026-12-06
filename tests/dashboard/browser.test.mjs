@@ -121,6 +121,32 @@ try {
   await expect(page.locator('.dashboard-project-heading h3').first()).toHaveText('Production');
   await page.screenshot({ path: `${output}/unavailable.png`, fullPage: true });
   fixture.unavailableProject = null;
+  fixture.composeWorkloads = [
+    {
+      id: 'compose-wp-1',
+      projectId: 'production',
+      name: 'wp-stack',
+      revision: 1,
+      deployedRevision: 1,
+      state: 'running',
+      sourceType: 'inline',
+      domains: [{ hostname: 'wp-stack.example.test', service: 'app', port: 80, https: true }],
+      services: [
+        { name: 'app', image: 'wordpress:7.1.4-php8.4-apache', kind: 'app' },
+        { name: 'database', image: 'mariadb:11.4.13', kind: 'mariadb' },
+      ],
+      createdAt: '2026-12-03T01:00:00Z',
+      updatedAt: '2026-12-03T01:00:00Z',
+      lastError: null,
+    },
+  ];
+  await page.reload();
+  const composeCard = page.locator('#project-services-production .dashboard-service-card', { hasText: 'wp-stack' });
+  await expect(composeCard).toBeVisible();
+  await expect(composeCard).toContainText('+MariaDB');
+  const composeHeights = await page.locator('.dashboard-service-entry').evaluateAll(cards => cards.map(card => card.getBoundingClientRect().height));
+  assert.equal(new Set(composeHeights).size, 1, 'compose cards preserve equal height on dashboard grid');
+  fixture.composeWorkloads = [];
   fixture.projects = [];
   fixture.services = [];
   await page.reload();

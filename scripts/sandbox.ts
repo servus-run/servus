@@ -1709,6 +1709,7 @@ const env = {
   PANEL_PORT: '4180',
   PANEL_ALLOWED_ORIGINS: 'http://127.0.0.1:4181,http://localhost:4181,http://127.0.0.1:4180,http://localhost:4180',
   PANEL_SECURE_COOKIES: 'false',
+  PANEL_SERVUS_ACCOUNT_REQUIRED: 'false',
   ...(localCatalog ? { PANEL_TEMPLATES_CATALOG_URL: localCatalog.url } : {}),
 };
 

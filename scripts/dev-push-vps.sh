@@ -7,12 +7,23 @@ umask 077
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/.." && pwd)
 DEV_UPDATE_SCRIPT="$SCRIPT_DIR/dev-update.sh"
+BUILD_INFO_FILE="$REPO_ROOT/apps/panel/src/server/generated-build-info.ts"
+BUILD_INFO_BACKUP=
 TEMP_TAR=
 
 fail() { printf 'dev:vps: %s\n' "$*" >&2; return 1; }
 log() { printf 'dev:vps: %s\n' "$*"; }
 
+restore_build_info() {
+  if [[ -n ${BUILD_INFO_BACKUP:-} && -f $BUILD_INFO_BACKUP ]]; then
+    cp "$BUILD_INFO_BACKUP" "$BUILD_INFO_FILE" || true
+    rm -f -- "$BUILD_INFO_BACKUP" || true
+    BUILD_INFO_BACKUP=
+  fi
+}
+
 cleanup() {
+  restore_build_info
   if [[ -n ${TEMP_TAR:-} && -f $TEMP_TAR ]]; then
     rm -f -- "$TEMP_TAR" || true
   fi
@@ -93,6 +104,45 @@ default_revision_and_label() {
   printf '%s %s\n' "$rev" "$label"
 }
 
+fast_dist_source_sha() {
+  python3 - "$REPO_ROOT" <<'PY'
+import hashlib, os, sys
+root = sys.argv[1]
+panel = os.path.join(root, 'apps', 'panel')
+h = hashlib.sha256()
+candidates = [
+    os.path.join(panel, 'package.json'),
+    os.path.join(panel, 'index.html'),
+    os.path.join(panel, 'vite.config.ts'),
+    os.path.join(panel, 'tsconfig.json'),
+    os.path.join(panel, 'tsconfig.server.json'),
+    os.path.join(panel, 'tsconfig.web.json'),
+]
+src_root = os.path.join(panel, 'src')
+for dirpath, dirnames, filenames in os.walk(src_root):
+    dirnames.sort()
+    for name in sorted(filenames):
+        p = os.path.join(dirpath, name)
+        if name == 'generated-build-info.ts':
+            continue
+        candidates.append(p)
+for path in candidates:
+    if not os.path.isfile(path):
+        continue
+    rel = os.path.relpath(path, root).replace(os.sep, '/')
+    h.update(rel.encode('utf-8'))
+    h.update(b'\0')
+    with open(path, 'rb') as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    h.update(b'\0')
+print(h.hexdigest())
+PY
+}
+
 usage() {
   cat <<'USAGE'
 Usage: npm run dev:vps -- [OPTIONS]
@@ -105,6 +155,8 @@ Connection (required unless --pack-only):
   --port <num>            SSH port (or env SERVUS_DEV_VPS_PORT)
 
 Actions (default when --host is set: pack local repo, upload via SSH, build & start dev panel):
+  --fast-dist             Build panel dist locally, layer onto running VPS image (~5s), and restart
+                          (requires unchanged node_modules and system tools in the base VPS image)
   --url <http(s)://...>   Tell the VPS to pull a dev build archive from an HTTP(S) URL
   --image <ref>           Tell the VPS to deploy an existing/pullable dev Docker image ref
   --pack-only <file>      Pack a clean local tarball without SSH and print its SHA-256 + remote command
@@ -142,6 +194,7 @@ parse_args() {
       --host) (( $# >= 2 )) || fail 'Missing value for --host'; OPT_HOST=$2; shift 2 ;;
       --key) (( $# >= 2 )) || fail 'Missing value for --key'; OPT_KEY=$2; shift 2 ;;
       --port) (( $# >= 2 )) || fail 'Missing value for --port'; [[ $2 =~ ^[0-9]+$ ]] || fail 'Invalid SSH port.'; OPT_PORT=$2; shift 2 ;;
+      --fast-dist) OPT_MODE=fast-dist; action_set=$((action_set + 1)); shift ;;
       --url) (( $# >= 2 )) || fail 'Missing value for --url'; OPT_MODE=url; OPT_URL=$2; action_set=$((action_set + 1)); shift 2 ;;
       --image) (( $# >= 2 )) || fail 'Missing value for --image'; OPT_MODE=image; OPT_IMAGE=$2; action_set=$((action_set + 1)); shift 2 ;;
       --pack-only) (( $# >= 2 )) || fail 'Missing path for --pack-only'; OPT_MODE=pack; OPT_PACK_ONLY=$2; action_set=$((action_set + 1)); shift 2 ;;
@@ -157,7 +210,7 @@ parse_args() {
   done
 
   if (( action_set > 1 )); then
-    fail 'Specify at most one action: --url, --image, --pack-only, --status, or --restore-signed.'
+    fail 'Specify at most one action: --fast-dist, --url, --image, --pack-only, --status, or --restore-signed.'
   fi
   if [[ -n $OPT_SHA256 && ! $OPT_SHA256 =~ ^[0-9a-f]{64}$ ]]; then
     fail 'SHA-256 must be 64 hexadecimal characters.'
@@ -262,6 +315,75 @@ main() {
       local escaped
       escaped=$(printf '%q ' "${remote_args[@]}")
       ssh_cmd "SUDO=''; [ \"\$(id -u)\" -ne 0 ] && SUDO='sudo '; \${SUDO}/usr/local/sbin/servus-dev-update $escaped"
+      ;;
+    fast-dist)
+      command -v node >/dev/null 2>&1 || fail 'node is required for --fast-dist.'
+      command -v npm >/dev/null 2>&1 || fail 'npm is required for --fast-dist.'
+      local pkg_version fast_sha rev label
+      pkg_version=$(python3 - "$REPO_ROOT/apps/panel/package.json" <<'PY'
+import json, sys
+with open(sys.argv[1], 'r', encoding='utf-8') as fh:
+    print(json.load(fh)['version'])
+PY
+)
+      fast_sha=$(fast_dist_source_sha)
+      read -r rev label <<< "$(default_revision_and_label "$fast_sha")"
+      if [[ -n $OPT_REVISION ]]; then rev=$OPT_REVISION; fi
+      if [[ -n $OPT_LABEL ]]; then label=$OPT_LABEL; fi
+
+      BUILD_INFO_BACKUP=$(mktemp "${TMPDIR:-/tmp}/servus-build-info.XXXXXXXX")
+      cp "$BUILD_INFO_FILE" "$BUILD_INFO_BACKUP"
+      log "Building local @servus/panel dist (version=$pkg_version, revision=$rev, label=$label)."
+      (
+        cd "$REPO_ROOT"
+        SERVUS_BUILD_VERSION="$pkg_version" SERVUS_BUILD_REVISION="$rev" \
+          node apps/panel/src/server/write-build-info.mjs apps/panel/package.json apps/panel/src/server/generated-build-info.ts
+        npm run build --workspace=@servus/panel
+      )
+      restore_build_info
+
+      TEMP_TAR=$(mktemp "${TMPDIR:-/tmp}/servus-fast-dist.XXXXXXXX.tar.gz")
+      [[ -d $REPO_ROOT/apps/panel/dist ]] || fail "Missing built dist directory at $REPO_ROOT/apps/panel/dist"
+      COPYFILE_DISABLE=1 tar -C "$REPO_ROOT/apps/panel" -czf "$TEMP_TAR" dist
+
+      local tag
+      tag="servus-dev:$(date -u +%Y%m%d%H%M%S)-${rev:0:12}"
+      log "Uploading dist archive to $OPT_HOST and layering $tag."
+      local q_version q_rev q_label q_tag
+      q_version=$(printf '%q' "$pkg_version")
+      q_rev=$(printf '%q' "$rev")
+      q_label=$(printf '%q' "$label")
+      q_tag=$(printf '%q' "$tag")
+      ssh_cmd "
+        set -eu
+        SUDO=''
+        if [ \"\$(id -u)\" -ne 0 ]; then SUDO='sudo '; fi
+        tmpdir=\$(mktemp -d /tmp/servus-fast-dist.XXXXXXXX)
+        trap 'rm -rf \"\$tmpdir\"' EXIT
+        tar -xzf - -C \"\$tmpdir\"
+        chmod -R u+rwX,go+rX \"\$tmpdir/dist\"
+        base_image=\$(\${SUDO}docker inspect servus-api-1 --format '{{.Config.Image}}' 2>/dev/null || true)
+        if [ -z \"\$base_image\" ]; then
+          cid=\$(\${SUDO}docker ps -q --filter label=com.docker.compose.service=api | head -n1 || true)
+          if [ -n \"\$cid\" ]; then
+            base_image=\$(\${SUDO}docker inspect \"\$cid\" --format '{{.Config.Image}}' 2>/dev/null || true)
+          fi
+        fi
+        [ -n \"\$base_image\" ] || { echo 'dev:vps: Could not determine running Servus API base image on VPS; run default push once first.' >&2; exit 1; }
+        cat > \"\$tmpdir/Dockerfile\" <<DOCKER
+FROM \$base_image
+USER root
+RUN rm -rf /app/dist
+COPY --chown=node:node dist /app/dist
+USER node
+LABEL io.servus.dev=\"true\" \\
+      org.opencontainers.image.version=\"v\"$q_version \\
+      org.opencontainers.image.revision=$q_rev \\
+      io.servus.dev.label=$q_label
+DOCKER
+        \${SUDO}docker build -t $q_tag \"\$tmpdir\"
+        \${SUDO}/usr/local/sbin/servus-dev-update --image $q_tag --no-pull --label $q_label
+      " < "$TEMP_TAR"
       ;;
     push)
       TEMP_TAR=$(mktemp "${TMPDIR:-/tmp}/servus-dev-push.XXXXXXXX.tar.gz")

@@ -131,6 +131,11 @@ export async function createDashboardPreviewServer({ port = 0, fixture = dashboa
         const send = (value, status = 200) => { res.statusCode = status; res.end(JSON.stringify(value)); };
         if (req.method !== 'GET') return send({ error: { code: 'READ_ONLY_PREVIEW', message: 'This preview is read-only. No service changes were made.' } }, 403);
         if (path === '/auth/session') return send({ user: { id: 'preview', email: 'demo@example.test', role: fixture.member ? 'member' : 'admin', createdAt: at }, csrfToken: 'sample-data-preview' });
+        if (path === '/setup') return send({ required: false, mode: 'local' });
+        if (path === '/platform/branding') return send({ brandName: 'Servus', logoUrl: '', accentColor: '', defaultLocale: 'en', hidePoweredBy: false });
+        if (path === '/ordering') return send({ projects: [], services: {} });
+        if (path === '/host-domain') return send({ enabled: false, hostname: '', ready: false });
+        if (path === '/updates/discovery') return send({ discovery: { status: 'current' } });
         if (path === '/projects') return send(fixture.projects);
         if (path === '/updates') return send({ applyAvailable: false });
         if (path === '/runtime') return send({ online: true, cpus: 4, memoryBytes: 8589934592, swarmState: 'active', ingressPort: 18080 });
@@ -285,6 +290,8 @@ export async function createDashboardPreviewServer({ port = 0, fixture = dashboa
           });
         }
         if (path === '/actions' || path.endsWith('/actions')) return send([]);
+        const composeProjectId = path.match(/^\/projects\/([^/]+)\/compose$/)?.[1];
+        if (composeProjectId) return composeProjectId === fixture.unavailableProject ? send({ error: { code: 'SAMPLE_UNAVAILABLE', message: 'Service data unavailable.' } }, 503) : send((fixture.composeWorkloads ?? []).filter(workload => workload.projectId === composeProjectId));
         const projectId = path.match(/^\/projects\/([^/]+)\/services$/)?.[1];
         if (projectId) return projectId === fixture.unavailableProject ? send({ error: { code: 'SAMPLE_UNAVAILABLE', message: 'Service data unavailable.' } }, 503) : send(fixture.services.filter(service => service.projectId === projectId));
         const match = path.match(/^\/services\/([^/]+)(.*)$/);
@@ -297,6 +304,7 @@ export async function createDashboardPreviewServer({ port = 0, fixture = dashboa
           if (match[2] === '/metrics/history') return send({ samples: [] });
           if (match[2] === '/security') return send({ serviceId: service.id, latestScan: null, scans: [] });
           if (match[2] === '/configuration-changes') return send({ status: 'available', sections: ['Environment'], deployedPrimaryDomain: null });
+          if (match[2] === '/configuration-diffs') return send({ status: 'available', diffs: [] });
           if (match[2] === '/containers') return send([]);
         }
         return send({ error: { code: 'PREVIEW_UNAVAILABLE', message: 'This section is unavailable in the dashboard preview.' } }, 404);

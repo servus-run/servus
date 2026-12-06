@@ -16,6 +16,7 @@ import type { User } from '../shared/types.js';
 import { AppError } from './errors.js';
 import type { MaintenanceGate } from './maintenance.js';
 import type { MetricsHistory } from './metrics-history.js';
+import type { EntitlementChecker } from './servus-account.js';
 import type { Store } from './store.js';
 
 const ALERTS_SCHEMA_SQL = `
@@ -107,6 +108,19 @@ const channelInputSchema = z.discriminatedUnion('type', [
 
 type ChannelConfig = z.infer<typeof channelInputSchema>;
 
+export interface AlertChannelTestResult {
+  ok: boolean;
+  status: 'sent' | 'failed';
+  httpStatus: number | null;
+  timestamp: string;
+  error: string | null;
+  attempts: number;
+}
+
+export interface AlertChannelWithTest extends AlertChannelSummary {
+  lastTestResult?: AlertChannelTestResult | null;
+}
+
 const ruleCreateSchema = z.object({
   name: z.string().trim().min(1).max(100).refine(noHeaderBreaks),
   enabled: z.boolean().default(true),
@@ -121,10 +135,29 @@ const ruleCreateSchema = z.object({
 const rulePatchSchema = z.object({
   name: z.string().trim().min(1).max(100).refine(noHeaderBreaks).optional(),
   enabled: z.boolean().optional(),
+  metric: z.enum(['service_cpu_percent', 'service_memory_percent', 'service_down', 'host_disk_percent', 'host_memory_percent', 'app_deploy_failed', 'compose_deploy_failed']).optional(),
+  serviceId: entityIdSchema.nullable().optional(),
   threshold: z.number().finite().min(0).max(10000).optional(),
   cooldownMinutes: z.number().int().min(1).max(1440).optional(),
   maxPerHour: z.number().int().min(1).max(60).optional(),
   channelIds: z.array(entityIdSchema).min(1).max(10).optional(),
+}).strict();
+
+const channelPatchSchema = z.object({
+  name: z.string().trim().min(1).max(80).refine(noHeaderBreaks).optional(),
+  enabled: z.boolean().optional(),
+  url: z.string().url().max(1000).optional(),
+  secret: z.union([z.string().min(8).max(512).refine(noHeaderBreaks), z.literal(''), z.null()]).optional(),
+  webhookUrl: z.string().url().max(1000).optional(),
+  botToken: z.string().min(10).max(256).refine(noHeaderBreaks).optional(),
+  chatId: z.string().trim().min(1).max(64).regex(/^-?[0-9A-Za-z_@]+$/).optional(),
+  host: z.string().trim().min(1).max(253).regex(/^[A-Za-z0-9.-]+$/).optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  secure: z.boolean().optional(),
+  username: z.union([z.string().max(254).refine(noHeaderBreaks), z.null()]).optional(),
+  password: z.union([z.string().max(512).refine(noHeaderBreaks), z.null()]).optional(),
+  from: z.string().email().max(254).refine(noHeaderBreaks).optional(),
+  to: z.string().email().max(254).refine(noHeaderBreaks).optional(),
 }).strict();
 
 interface ChannelRow {
@@ -135,6 +168,7 @@ interface ChannelRow {
   target_summary: string;
   has_secret: number;
   config_sealed: string;
+  last_test_result_json?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -185,6 +219,7 @@ export interface AlertsManagerOptions {
 
 export interface AlertsOptions extends AlertsManagerOptions {
   administrator: (req: FastifyRequest, mutation?: boolean) => User;
+  entitlements?: EntitlementChecker;
 }
 
 async function assertSafeOutboundHost(hostname: string): Promise<void> {
@@ -323,6 +358,10 @@ export class AlertsManager {
     this.db.pragma('busy_timeout = 5000');
     this.db.pragma('journal_mode = WAL');
     this.db.exec(ALERTS_SCHEMA_SQL);
+    const channelCols = this.db.prepare("PRAGMA table_info(alert_channels)").all() as Array<{ name: string }>;
+    if (!channelCols.some((c) => c.name === 'last_test_result_json')) {
+      this.db.exec('ALTER TABLE alert_channels ADD COLUMN last_test_result_json TEXT');
+    }
     // Migrate existing alert_rules tables that lack deploy-failure metrics in their CHECK constraint.
     const rulesTableSql = (this.db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='alert_rules'").get() as { sql?: string } | undefined)?.sql ?? '';
     if (rulesTableSql && !rulesTableSql.includes('app_deploy_failed')) {
@@ -354,7 +393,15 @@ export class AlertsManager {
 
   private now(): Date { return (this.options.now ?? (() => new Date()))(); }
 
-  private toChannelSummary(row: ChannelRow): AlertChannelSummary {
+  private toChannelSummary(row: ChannelRow): AlertChannelWithTest {
+    let lastTestResult: AlertChannelTestResult | null = null;
+    if (row.last_test_result_json) {
+      try {
+        lastTestResult = JSON.parse(row.last_test_result_json) as AlertChannelTestResult;
+      } catch {
+        lastTestResult = null;
+      }
+    }
     return {
       id: row.id,
       name: row.name,
@@ -362,6 +409,7 @@ export class AlertsManager {
       enabled: Boolean(row.enabled),
       targetSummary: row.target_summary,
       hasSecret: Boolean(row.has_secret),
+      ...(lastTestResult ? { lastTestResult } : {}),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -401,11 +449,11 @@ export class AlertsManager {
     };
   }
 
-  listChannels(): AlertChannelSummary[] {
+  listChannels(): AlertChannelWithTest[] {
     return (this.db.prepare('SELECT * FROM alert_channels ORDER BY created_at DESC').all() as ChannelRow[]).map(r => this.toChannelSummary(r));
   }
 
-  async createChannel(raw: unknown, actorId: string): Promise<AlertChannelSummary> {
+  async createChannel(raw: unknown, actorId: string): Promise<AlertChannelWithTest> {
     const input = channelInputSchema.parse(raw);
     if (input.type === 'webhook') await assertSafeOutboundUrl(input.url);
     else if (input.type === 'discord' || input.type === 'slack') await assertSafeOutboundUrl(input.webhookUrl);
@@ -418,6 +466,72 @@ export class AlertsManager {
       'INSERT INTO alert_channels (id, name, type, enabled, target_summary, has_secret, config_sealed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(id, input.name, input.type, input.enabled ? 1 : 0, targetSummary, hasSecret ? 1 : 0, sealed, ts, ts);
     this.options.store.recordAudit(actorId, 'alert.channel.create', id);
+    return this.toChannelSummary(this.db.prepare('SELECT * FROM alert_channels WHERE id = ?').get(id) as ChannelRow);
+  }
+
+  async updateChannel(id: string, raw: unknown, actorId: string): Promise<AlertChannelWithTest> {
+    entityIdSchema.parse(id);
+    const row = this.db.prepare('SELECT * FROM alert_channels WHERE id = ?').get(id) as ChannelRow | undefined;
+    if (!row) throw new AppError('NOT_FOUND', 'Notification channel not found', 404);
+    const patch = channelPatchSchema.parse(raw);
+    const prev = channelInputSchema.parse(JSON.parse(this.options.store.vault.open(row.config_sealed)));
+    let nextConfig: ChannelConfig;
+    if (prev.type === 'webhook') {
+      const nextSecret =
+        patch.secret === undefined ? prev.secret : patch.secret === null || patch.secret === '' ? undefined : patch.secret;
+      const webhookConfig = {
+        type: 'webhook' as const,
+        name: patch.name ?? prev.name,
+        enabled: patch.enabled ?? prev.enabled,
+        url: patch.url ?? prev.url,
+        ...(nextSecret ? { secret: nextSecret } : {}),
+      };
+      nextConfig = channelInputSchema.parse(webhookConfig);
+      await assertSafeOutboundUrl(webhookConfig.url);
+    } else if (prev.type === 'discord' || prev.type === 'slack') {
+      const hookConfig = {
+        type: prev.type,
+        name: patch.name ?? prev.name,
+        enabled: patch.enabled ?? prev.enabled,
+        webhookUrl: patch.webhookUrl ?? prev.webhookUrl,
+      };
+      nextConfig = channelInputSchema.parse(hookConfig);
+      await assertSafeOutboundUrl(hookConfig.webhookUrl);
+    } else if (prev.type === 'telegram') {
+      nextConfig = channelInputSchema.parse({
+        type: 'telegram',
+        name: patch.name ?? prev.name,
+        enabled: patch.enabled ?? prev.enabled,
+        botToken: patch.botToken ?? prev.botToken,
+        chatId: patch.chatId ?? prev.chatId,
+      });
+    } else {
+      const nextUser =
+        patch.username === undefined ? prev.username : patch.username === null || patch.username === '' ? undefined : patch.username;
+      const nextPass =
+        patch.password === undefined ? prev.password : patch.password === null || patch.password === '' ? undefined : patch.password;
+      const smtpConfig = {
+        type: 'smtp' as const,
+        name: patch.name ?? prev.name,
+        enabled: patch.enabled ?? prev.enabled,
+        host: patch.host ?? prev.host,
+        port: patch.port ?? prev.port,
+        secure: patch.secure ?? prev.secure,
+        ...(nextUser ? { username: nextUser } : {}),
+        ...(nextPass ? { password: nextPass } : {}),
+        from: patch.from ?? prev.from,
+        to: patch.to ?? prev.to,
+      };
+      nextConfig = channelInputSchema.parse(smtpConfig);
+      await assertSafeOutboundHost(smtpConfig.host);
+    }
+    const { targetSummary, hasSecret } = summarizeTarget(nextConfig);
+    const ts = this.now().toISOString();
+    const sealed = this.options.store.vault.seal(JSON.stringify(nextConfig));
+    this.db.prepare(
+      'UPDATE alert_channels SET name = ?, enabled = ?, target_summary = ?, has_secret = ?, config_sealed = ?, updated_at = ? WHERE id = ?',
+    ).run(nextConfig.name, nextConfig.enabled ? 1 : 0, targetSummary, hasSecret ? 1 : 0, sealed, ts, id);
+    this.options.store.recordAudit(actorId, 'alert.channel.update', id);
     return this.toChannelSummary(this.db.prepare('SELECT * FROM alert_channels WHERE id = ?').get(id) as ChannelRow);
   }
 
@@ -461,6 +575,19 @@ export class AlertsManager {
     const existing = this.db.prepare('SELECT * FROM alert_rules WHERE id = ?').get(id) as RuleRow | undefined;
     if (!existing) throw new AppError('NOT_FOUND', 'Alert rule not found', 404);
     const patch = rulePatchSchema.parse(raw);
+    const nextMetric = patch.metric ?? existing.metric;
+    const needsService = nextMetric.startsWith('service_');
+    const nextServiceId =
+      patch.serviceId !== undefined ? patch.serviceId : needsService ? existing.service_id : null;
+    if (needsService && !nextServiceId) {
+      throw new AppError('INVALID_ALERT_RULE', 'Service alert rules require a target service.', 400);
+    }
+    if (!needsService && nextServiceId) {
+      throw new AppError('INVALID_ALERT_RULE', 'Host alert rules cannot target a specific service.', 400);
+    }
+    if (nextServiceId && !this.options.store.getService(nextServiceId)) {
+      throw new AppError('NOT_FOUND', 'Target service not found.', 404);
+    }
     if (patch.channelIds) {
       for (const channelId of patch.channelIds) {
         if (!this.db.prepare('SELECT 1 FROM alert_channels WHERE id = ?').get(channelId)) {
@@ -470,10 +597,12 @@ export class AlertsManager {
     }
     const ts = this.now().toISOString();
     this.db.prepare(
-      'UPDATE alert_rules SET name = ?, enabled = ?, threshold = ?, cooldown_minutes = ?, max_per_hour = ?, channel_ids_json = ?, updated_at = ? WHERE id = ?',
+      'UPDATE alert_rules SET name = ?, enabled = ?, metric = ?, service_id = ?, threshold = ?, cooldown_minutes = ?, max_per_hour = ?, channel_ids_json = ?, updated_at = ? WHERE id = ?',
     ).run(
       patch.name ?? existing.name,
       patch.enabled === undefined ? existing.enabled : patch.enabled ? 1 : 0,
+      nextMetric,
+      nextServiceId,
       patch.threshold ?? existing.threshold,
       patch.cooldownMinutes ?? existing.cooldown_minutes,
       patch.maxPerHour ?? existing.max_per_hour,
@@ -497,11 +626,11 @@ export class AlertsManager {
     return (this.db.prepare('SELECT * FROM alert_deliveries ORDER BY created_at DESC LIMIT ?').all(safeLimit) as DeliveryRow[]).map(r => this.toDelivery(r));
   }
 
-  private async deliverOnce(config: ChannelConfig, deliveryId: string, payload: { ruleName: string; metric: AlertMetric | 'test'; severity: 'info' | 'warning' | 'critical'; message: string; timestamp: string }): Promise<void> {
+  private async deliverOnce(config: ChannelConfig, deliveryId: string, payload: { ruleName: string; metric: AlertMetric | 'test'; severity: 'info' | 'warning' | 'critical'; message: string; timestamp: string }): Promise<{ httpStatus?: number }> {
     const httpFetch = this.options.fetch ?? fetch;
     if (config.type === 'smtp') {
       await sendSmtpMessage(config, `[Servus ${payload.severity.toUpperCase()}] ${payload.ruleName}`, `${payload.message}\n\nTimestamp: ${payload.timestamp}\nDelivery ID: ${deliveryId}`);
-      return;
+      return {};
     }
     let url: string;
     let body: string;
@@ -535,17 +664,21 @@ export class AlertsManager {
     timer.unref();
     try {
       const response = await httpFetch(url, { method: 'POST', headers, body, redirect: 'error', signal: controller.signal });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) {
+        throw Object.assign(new Error(`HTTP ${response.status}`), { httpStatus: response.status });
+      }
+      return { httpStatus: response.status };
     } finally {
       clearTimeout(timer);
     }
   }
 
-  private async dispatch(channel: ChannelRow, info: { ruleId: string | null; ruleName: string; metric: AlertMetric | 'test'; severity: 'info' | 'warning' | 'critical'; message: string }): Promise<AlertDelivery> {
+  private async dispatch(channel: ChannelRow, info: { ruleId: string | null; ruleName: string; metric: AlertMetric | 'test'; severity: 'info' | 'warning' | 'critical'; message: string }): Promise<AlertDelivery & { httpStatus?: number | null }> {
     const deliveryId = snowflakeId();
     const ts = this.now().toISOString();
     let attempts = 0;
     let lastError: string | null = null;
+    let lastHttpStatus: number | null = null;
     let config: ChannelConfig | null = null;
     try {
       config = channelInputSchema.parse(JSON.parse(this.options.store.vault.open(channel.config_sealed)));
@@ -556,10 +689,14 @@ export class AlertsManager {
       for (let attempt = 1; attempt <= 3; attempt++) {
         attempts = attempt;
         try {
-          await this.deliverOnce(config, deliveryId, { ruleName: info.ruleName, metric: info.metric, severity: info.severity, message: info.message, timestamp: ts });
+          const outcome = await this.deliverOnce(config, deliveryId, { ruleName: info.ruleName, metric: info.metric, severity: info.severity, message: info.message, timestamp: ts });
+          lastHttpStatus = outcome.httpStatus ?? null;
           lastError = null;
           break;
         } catch (error) {
+          if (error && typeof error === 'object' && 'httpStatus' in error && typeof (error as { httpStatus?: unknown }).httpStatus === 'number') {
+            lastHttpStatus = (error as { httpStatus: number }).httpStatus;
+          }
           lastError = this.options.store.vault.redact(error instanceof Error ? error.message : 'Delivery failed').slice(0, 400);
           if (attempt < 3 && this.retryDelayMs > 0) {
             await new Promise(resolve => setTimeout(resolve, this.retryDelayMs * attempt));
@@ -575,7 +712,10 @@ export class AlertsManager {
         ).run(deliveryId, info.ruleId, info.ruleName, channel.id, channel.name, info.metric, info.severity, info.message, status, attempts, lastError, ts);
         // Keep delivery history bounded
         this.db.prepare('DELETE FROM alert_deliveries WHERE id NOT IN (SELECT id FROM alert_deliveries ORDER BY created_at DESC LIMIT 2000)').run();
-        return this.toDelivery(this.db.prepare('SELECT * FROM alert_deliveries WHERE id = ?').get(deliveryId) as DeliveryRow);
+        return {
+          ...this.toDelivery(this.db.prepare('SELECT * FROM alert_deliveries WHERE id = ?').get(deliveryId) as DeliveryRow),
+          httpStatus: lastHttpStatus,
+        };
       }
     } catch { /* Never let delivery logging crash the panel. */ }
     return {
@@ -591,6 +731,7 @@ export class AlertsManager {
       attempts,
       error: lastError,
       createdAt: ts,
+      httpStatus: lastHttpStatus,
     };
   }
 
@@ -665,18 +806,31 @@ export class AlertsManager {
     try { await task; } finally { this.activeNotifications.delete(task); }
   }
 
-  async testChannel(id: string, actorId: string): Promise<AlertDelivery> {
+  async testChannel(id: string, actorId: string): Promise<AlertDelivery & { lastTestResult: AlertChannelTestResult }> {
     entityIdSchema.parse(id);
     const channel = this.db.prepare('SELECT * FROM alert_channels WHERE id = ?').get(id) as ChannelRow | undefined;
     if (!channel) throw new AppError('NOT_FOUND', 'Notification channel not found', 404);
     this.options.store.recordAudit(actorId, 'alert.channel.test', id);
-    return this.dispatch(channel, {
+    const outcome = await this.dispatch(channel, {
       ruleId: null,
       ruleName: 'Test notification',
       metric: 'test',
       severity: 'info',
       message: `Test notification from Servus for channel "${channel.name}".`,
     });
+    const lastTestResult: AlertChannelTestResult = {
+      ok: outcome.status === 'sent',
+      status: outcome.status === 'sent' ? 'sent' : 'failed',
+      httpStatus: outcome.httpStatus ?? null,
+      timestamp: outcome.createdAt,
+      error: outcome.error,
+      attempts: outcome.attempts,
+    };
+    if (!this.closed) {
+      this.db.prepare('UPDATE alert_channels SET last_test_result_json = ? WHERE id = ?').run(JSON.stringify(lastTestResult), id);
+    }
+    const { httpStatus: _httpStatus, ...delivery } = outcome;
+    return { ...delivery, lastTestResult };
   }
 
   async evaluate(overrideHostMetrics?: HostMetrics): Promise<void> {
@@ -825,8 +979,19 @@ export function registerAlerts(app: FastifyInstance, options: AlertsOptions) {
   app.get('/api/v1/alerts/channels', async req => { options.administrator(req); return { channels: manager.listChannels() }; });
   app.post('/api/v1/alerts/channels', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req, reply) => {
     const actor = options.administrator(req, true);
+    options.entitlements?.requireFeature('alerts');
     const channel = await manager.createChannel(req.body, actor.id);
     return reply.code(201).send({ channel });
+  });
+  app.patch<{ Params: { id: string } }>('/api/v1/alerts/channels/:id', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async req => {
+    const actor = options.administrator(req, true);
+    const channel = await manager.updateChannel(req.params.id, req.body, actor.id);
+    return { channel };
+  });
+  app.put<{ Params: { id: string } }>('/api/v1/alerts/channels/:id', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async req => {
+    const actor = options.administrator(req, true);
+    const channel = await manager.updateChannel(req.params.id, req.body, actor.id);
+    return { channel };
   });
   app.delete<{ Params: { id: string } }>('/api/v1/alerts/channels/:id', async req => {
     const actor = options.administrator(req, true);
@@ -835,8 +1000,9 @@ export function registerAlerts(app: FastifyInstance, options: AlertsOptions) {
   });
   app.post<{ Params: { id: string } }>('/api/v1/alerts/channels/:id/test', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async req => {
     const actor = options.administrator(req, true);
-    const delivery = await manager.testChannel(req.params.id, actor.id);
-    return { delivery };
+    const result = await manager.testChannel(req.params.id, actor.id);
+    const { lastTestResult, ...delivery } = result;
+    return { delivery, lastTestResult };
   });
   app.get('/api/v1/alerts/rules', async req => { options.administrator(req); return { rules: manager.listRules() }; });
   app.post('/api/v1/alerts/rules', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req, reply) => {

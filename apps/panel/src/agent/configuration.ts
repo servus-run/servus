@@ -18,7 +18,7 @@ export const postgresScramVersion = 'scram-v1';
 const postgresHba = 'local all all scram-sha-256\nhost all all 0.0.0.0/0 scram-sha-256\nhost all all ::/0 scram-sha-256\n';
 
 export async function compileConfiguration(docker: Docker, service: Service, vault: SecretVault, dataDir: string, options: { postgresScram?: boolean; freshPostgres?: boolean; restoreBinding?:RestoreVolumeBinding; volumeBindings?:VolumeRestoreBinding[] } = {}): Promise<{
-  mounts: Docker.MountSettings[]; environment: string[]; secrets: NonNullable<Docker.ContainerSpec['Secrets']>; command?: string[]; args?: string[]; postgresReservation?: string;
+  mounts: Docker.MountSettings[]; environment: string[]; secrets: NonNullable<Docker.ContainerSpec['Secrets']>; command?: string[]; args?: string[]; user?: string; workingDir?: string; readOnly?: boolean; postgresReservation?: string;
 }> {
   if (stateful(service) && service.replicas !== 1) throw new Error('Writable storage and databases require a single replica.');
   const mounts: Docker.MountSettings[] = [];
@@ -58,7 +58,14 @@ export async function compileConfiguration(docker: Docker, service: Service, vau
       mounts.push({ Type: 'bind', Source: source, Target: mount.target, ReadOnly: mount.readOnly || false });
     }
   }
-  let command: string[] | undefined, args: string[] | undefined, postgresReservation: string | undefined;
+  let command: string[] | undefined, args: string[] | undefined, user: string | undefined, workingDir: string | undefined, readOnly: boolean | undefined, postgresReservation: string | undefined;
+  if (!databaseKind(service)) {
+    if (service.entrypoint?.length) command = [...service.entrypoint];
+    if (service.command?.length) args = [...service.command];
+    if (service.user) user = service.user;
+    if (service.workingDir) workingDir = service.workingDir;
+    if (service.readOnly) readOnly = true;
+  }
   if (databaseKind(service)) {
     const kind = service.kind as keyof typeof databasePaths;
     if (!service.database?.passwordSecretRef) throw new Error('The database password secret is missing.');
@@ -104,7 +111,7 @@ export async function compileConfiguration(docker: Docker, service: Service, vau
     }
     if (kind === 'redis') { command = ['/bin/sh']; args = ['-c', 'exec docker-entrypoint.sh redis-server --appendonly yes --requirepass "$(cat /run/secrets/panel-db-password)"']; }
   }
-  return { mounts, environment, secrets, command, args, postgresReservation };
+  return { mounts, environment, secrets, command, args, user, workingDir, readOnly, postgresReservation };
 }
 
 export async function verifyRestoredVolume(docker:Docker,binding:RestoreVolumeBinding):Promise<false> {

@@ -17,12 +17,20 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { describeBackupCron, parseBackupCron } from "../shared/backups.js";
 import type { Service } from "../shared/types.js";
 import type { ProjectScript, ScriptExecutionResult } from "../shared/workspace-extras.js";
 import { api } from "./api.js";
+import {
+  CronScheduleField,
+  formatUtcRun,
+  inspectCronSchedule,
+  nextCronRuns,
+  type CronPresetOption,
+} from "./CronScheduleField.js";
 import { FeatureError, FeatureLoading } from "./feature-ui.js";
+import { useTopLayerDrawer } from "./SideDrawer.js";
 import { SegmentedControl } from "./ui/ChoiceGroup.js";
+import { ConfirmDialog } from "./ui/ConfirmDialog.js";
 import { Switch } from "./ui/Switch.js";
 import "./ServiceScriptsPanel.css";
 
@@ -39,13 +47,13 @@ interface ScriptDraft {
 
 type ScriptFilter = "all" | "manual" | "scheduled";
 
-const CRON_PRESETS = [
+const SCRIPT_CRON_PRESETS: readonly CronPresetOption[] = [
   { label: "Every 5 min", expr: "*/5 * * * *" },
   { label: "Hourly", expr: "0 * * * *" },
   { label: "Daily 03:00", expr: "0 3 * * *" },
   { label: "Weekly Sun", expr: "0 3 * * 0" },
   { label: "Monthly 1st", expr: "0 3 1 * *" },
-] as const;
+];
 
 interface StarterRecipe {
   id: string;
@@ -101,64 +109,6 @@ const STARTER_RECIPES: readonly StarterRecipe[] = [
   },
 ];
 
-/* --------------------------------------------------------------------------
-   Cron Preview & Next Upcoming UTC Runs
-   -------------------------------------------------------------------------- */
-function nextCronRuns(expression: string, count = 3, from = new Date()): Date[] {
-  const [minutes, hours, days, months, weekdays] = parseBackupCron(expression);
-  const fields = expression.trim().split(/\s+/);
-  const domAny = fields[2] === "*";
-  const dowAny = fields[4] === "*";
-  const results: Date[] = [];
-  const cursor = new Date(from.getTime());
-  cursor.setUTCSeconds(0, 0);
-  cursor.setUTCMinutes(cursor.getUTCMinutes() + 1);
-  const limit = from.getTime() + 366 * 24 * 60 * 60 * 1000;
-  let guard = 0;
-
-  while (results.length < count && cursor.getTime() <= limit && guard < 100_000) {
-    guard++;
-    if (!months!.has(cursor.getUTCMonth() + 1)) {
-      cursor.setUTCMonth(cursor.getUTCMonth() + 1, 1);
-      cursor.setUTCHours(0, 0, 0, 0);
-      continue;
-    }
-    const dayOk = days!.has(cursor.getUTCDate());
-    const dow = cursor.getUTCDay();
-    const dowOk = weekdays!.has(dow) || (dow === 0 && weekdays!.has(7));
-    const dateOk = domAny ? dowOk : dowAny ? dayOk : dayOk || dowOk;
-    if (!dateOk) {
-      cursor.setUTCDate(cursor.getUTCDate() + 1);
-      cursor.setUTCHours(0, 0, 0, 0);
-      continue;
-    }
-    if (!hours!.has(cursor.getUTCHours())) {
-      cursor.setUTCHours(cursor.getUTCHours() + 1, 0, 0, 0);
-      continue;
-    }
-    if (!minutes!.has(cursor.getUTCMinutes())) {
-      cursor.setUTCMinutes(cursor.getUTCMinutes() + 1, 0, 0);
-      continue;
-    }
-    results.push(new Date(cursor.getTime()));
-    cursor.setUTCMinutes(cursor.getUTCMinutes() + 1, 0, 0);
-  }
-  return results;
-}
-
-function formatUtcRun(date: Date): string {
-  return (
-    new Intl.DateTimeFormat("en", {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-      timeZone: "UTC",
-    }).format(date) + " UTC"
-  );
-}
-
 function formatRelativeTime(iso: string): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
   if (diffSec < 60) return "just now";
@@ -167,105 +117,6 @@ function formatRelativeTime(iso: string): string {
   const hrs = Math.floor(mins / 60);
   if (hrs < 24) return `${hrs}h ago`;
   return `${Math.floor(hrs / 24)}d ago`;
-}
-
-function previewCron(expr: string): { ok: boolean; text: string; nextRuns: Date[] } | null {
-  const trimmed = expr.trim();
-  if (!trimmed) return null;
-  try {
-    return {
-      ok: true,
-      text: describeBackupCron(trimmed),
-      nextRuns: nextCronRuns(trimmed, 3),
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      text: error instanceof Error ? error.message : "Invalid cron expression",
-      nextRuns: [],
-    };
-  }
-}
-
-/* --------------------------------------------------------------------------
-   Top-layer <dialog> slide-over helper (animate-to-from-top-layer)
-   -------------------------------------------------------------------------- */
-let cachedDisplayTransition: boolean | undefined;
-function canTransitionDisplay(): boolean {
-  if (cachedDisplayTransition !== undefined) return cachedDisplayTransition;
-  if (typeof window === "undefined" || !window.CSS?.supports?.("transition-behavior", "allow-discrete") || !document.body) {
-    return false;
-  }
-  const probe = document.createElement("div");
-  probe.style.cssText = "transition: display 1s allow-discrete !important; display: block;";
-  document.body.appendChild(probe);
-  getComputedStyle(probe).display;
-  probe.style.display = "none";
-  cachedDisplayTransition = getComputedStyle(probe).display === "block";
-  probe.remove();
-  return cachedDisplayTransition;
-}
-
-function supportsTopLayerExit(): boolean {
-  return typeof window !== "undefined" && Boolean(window.CSS?.supports?.("overlay", "auto")) && canTransitionDisplay();
-}
-
-function useTopLayerDrawer(onClose: () => void, dismissible: boolean) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const closingRef = useRef(false);
-
-  const requestClose = () => {
-    if (!dismissible || closingRef.current) return;
-    const dialog = dialogRef.current;
-    if (!dialog || !dialog.open) {
-      onClose();
-      return;
-    }
-    if (supportsTopLayerExit()) {
-      dialog.close();
-      onClose();
-      return;
-    }
-    closingRef.current = true;
-    dialog.setAttribute("data-closing", "");
-    const animations = dialog.getAnimations ? dialog.getAnimations({ subtree: true }) : [];
-    const finish = () => {
-      if (dialog.hasAttribute("data-closing")) {
-        dialog.removeAttribute("data-closing");
-        if (dialog.open) dialog.close();
-        closingRef.current = false;
-        onClose();
-      }
-    };
-    if (animations.length > 0) {
-      void Promise.race([
-        Promise.allSettled(animations.map((a) => a.finished)),
-        new Promise((resolve) => window.setTimeout(resolve, 400)),
-      ]).then(finish);
-    } else {
-      finish();
-    }
-  };
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (!dialog.open) dialog.showModal();
-    return () => {
-      if (dialog.open) dialog.close();
-    };
-  }, []);
-
-  const onCancel = (event: React.SyntheticEvent<HTMLDialogElement>) => {
-    event.preventDefault();
-    requestClose();
-  };
-
-  const onBackdropClick = (event: React.MouseEvent<HTMLDialogElement>) => {
-    if (event.target === dialogRef.current) requestClose();
-  };
-
-  return { dialogRef, requestClose, onCancel, onBackdropClick };
 }
 
 /* --------------------------------------------------------------------------
@@ -358,17 +209,18 @@ function ScriptEditorDrawer({
   error: unknown;
 }) {
   const id = useId();
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
-  const { dialogRef, requestClose, onCancel, onBackdropClick } = useTopLayerDrawer(onClose, !saving);
+  const { requestClose, onCancel, onBackdropClick } = useTopLayerDrawer({
+    dialogRef,
+    open: true,
+    onClose,
+    dismissible: !saving,
+  });
   usePostInteractionValidation(formRef);
 
-  const cronPreview = useMemo(
-    () => (draft.mode === "cron" ? previewCron(draft.cronExpression) : null),
-    [draft.mode, draft.cronExpression],
-  );
   const cronInvalid = Boolean(
-    draft.mode === "cron" &&
-      (!draft.cronExpression.trim() || (cronPreview && !cronPreview.ok)),
+    draft.mode === "cron" && !inspectCronSchedule(draft.cronExpression).ok,
   );
 
   return (
@@ -486,76 +338,14 @@ function ScriptEditorDrawer({
                   On-demand command triggered from this tab, the API, or MCP. Switch to Recurring cron to automate runs in UTC.
                 </p>
               ) : (
-                <>
-                  <div className="sv-cron-presets" role="group" aria-label="Cron presets">
-                    {CRON_PRESETS.map((preset) => (
-                      <button
-                        key={preset.expr}
-                        type="button"
-                        className="sv-cron-preset-btn"
-                        aria-pressed={draft.cronExpression.trim() === preset.expr}
-                        onClick={() =>
-                          onChange({
-                            ...draft,
-                            cronExpression: preset.expr,
-                            scheduleEnabled: true,
-                          })
-                        }
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="sv-scr-field">
-                    <div className="sv-scr-field-label-row">
-                      <label htmlFor={`${id}-cron`}>Cron expression (UTC)</label>
-                      <span id={`${id}-cron-hint`} className="sv-cron-fields-hint">
-                        min · hour · day · month · weekday
-                      </span>
-                    </div>
-                    <input
-                      id={`${id}-cron`}
-                      className="mono"
-                      required
-                      value={draft.cronExpression}
-                      placeholder="0 3 * * *"
-                      aria-describedby={`${id}-cron-hint`}
-                      data-error={`${id}-cron-err`}
-                      onChange={(e) => onChange({ ...draft, cronExpression: e.target.value })}
-                    />
-                    <div id={`${id}-cron-err`} className="sv-scr-field-error">
-                      <AlertCircle size={13} aria-hidden="true" />
-                      <span>Enter a valid 5-field cron expression, for example 0 3 * * *.</span>
-                    </div>
-                  </div>
-
-                  {cronPreview ? (
-                    <div
-                      className={`sv-cron-preview-box ${cronPreview.ok ? "" : "is-invalid"}`}
-                      role="status"
-                    >
-                      <div className="sv-cron-preview-head">
-                        {cronPreview.ok ? (
-                          <CalendarClock size={14} aria-hidden="true" />
-                        ) : (
-                          <AlertCircle size={14} aria-hidden="true" />
-                        )}
-                        <span>{cronPreview.text}</span>
-                      </div>
-                      {cronPreview.ok && cronPreview.nextRuns.length > 0 ? (
-                        <div className="sv-cron-next-list">
-                          <span>Next runs:</span>
-                          {cronPreview.nextRuns.map((run) => (
-                            <span key={run.toISOString()} className="sv-cron-next-chip">
-                              {formatUtcRun(run)}
-                            </span>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </>
+                <CronScheduleField
+                  id={`${id}-cron`}
+                  label="Cron expression (UTC)"
+                  value={draft.cronExpression}
+                  disabled={saving}
+                  presets={SCRIPT_CRON_PRESETS}
+                  onChange={(cronExpression) => onChange({ ...draft, cronExpression })}
+                />
               )}
             </div>
           </fieldset>
@@ -612,8 +402,14 @@ function ScriptOutputDrawer({
   onClose: () => void;
 }) {
   const id = useId();
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const [copied, setCopied] = useState(false);
-  const { dialogRef, requestClose, onCancel, onBackdropClick } = useTopLayerDrawer(onClose, true);
+  const { requestClose, onCancel, onBackdropClick } = useTopLayerDrawer({
+    dialogRef,
+    open: true,
+    onClose,
+    dismissible: true,
+  });
 
   return (
     <dialog
@@ -707,6 +503,7 @@ export function ServiceScriptsPanel({ service, canWrite }: { service: Service; c
   const [runningId, setRunningId] = useState<string | null>(null);
   const [expandedOutputId, setExpandedOutputId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [pendingDeleteScript, setPendingDeleteScript] = useState<ProjectScript | null>(null);
 
   const invalidate = () => {
     void client.invalidateQueries({ queryKey: ["service-scripts", service.id] });
@@ -754,7 +551,10 @@ export function ServiceScriptsPanel({ service, canWrite }: { service: Service; c
   const deleteScript = useMutation({
     mutationFn: (scriptId: string) =>
       api(`/projects/${encodeURIComponent(service.projectId)}/scripts/${encodeURIComponent(scriptId)}`, { method: "DELETE" }),
-    onSuccess: invalidate,
+    onSuccess: () => {
+      setPendingDeleteScript(null);
+      invalidate();
+    },
   });
 
   const runScript = useMutation({
@@ -894,7 +694,7 @@ export function ServiceScriptsPanel({ service, canWrite }: { service: Service; c
                               type="button"
                               className={`sv-scr-pill sv-scr-pill-btn ${script.lastExitCode === 0 ? "is-ok" : "is-fail"}`}
                               aria-expanded={outputOpen}
-                              title={`Last run ${new Date(script.lastRunAt).toLocaleString()} — click to toggle saved output`}
+                              title={`Last run ${new Date(script.lastRunAt).toLocaleString()} - click to toggle saved output`}
                               onClick={() => setExpandedOutputId(outputOpen ? null : script.id)}
                             >
                               <span>
@@ -1001,7 +801,7 @@ export function ServiceScriptsPanel({ service, canWrite }: { service: Service; c
                           disabled={deleteScript.isPending}
                           aria-label={`Delete ${script.name}`}
                           title="Delete"
-                          onClick={() => deleteScript.mutate(script.id)}
+                          onClick={() => setPendingDeleteScript(script)}
                         >
                           <Trash2 size={14} aria-hidden="true" />
                         </button>
@@ -1107,6 +907,27 @@ export function ServiceScriptsPanel({ service, canWrite }: { service: Service; c
           onClose={() => setRunResult(null)}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteScript)}
+        title="Delete script"
+        description={
+          pendingDeleteScript
+            ? `Delete script "${pendingDeleteScript.name}"?${
+                pendingDeleteScript.cronExpression ? " Its scheduled cron job will also stop." : ""
+              }`
+            : ""
+        }
+        confirmLabel="Delete script"
+        variant="danger"
+        busy={deleteScript.isPending}
+        onConfirm={() => {
+          if (pendingDeleteScript) {
+            deleteScript.mutate(pendingDeleteScript.id);
+          }
+        }}
+        onClose={() => setPendingDeleteScript(null)}
+      />
     </section>
   );
 }

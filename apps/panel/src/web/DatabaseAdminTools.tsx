@@ -1,10 +1,12 @@
 import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ArrowUpRight, Database, ShieldCheck, Square, Wrench } from "lucide-react";
+import { ArrowUpRight, Check, Copy, Database, ShieldCheck, Square, Wrench } from "lucide-react";
 import type { EphemeralDbToolSession, PostgresMigrationResult } from "../shared/db-admin.js";
 import type { Service } from "../shared/types.js";
 import { api, errorMessage } from "./api.js";
+import { useCopyFeedback } from "./clipboard.js";
+import { ConfirmDialog } from "./ui/index.js";
 
 export function DatabaseAdminTools({ service, canWrite }: { service: Service; canWrite: boolean }) {
   const id = useId();
@@ -13,6 +15,8 @@ export function DatabaseAdminTools({ service, canWrite }: { service: Service; ca
   const [credentials, setCredentials] = useState<{ url: string; username: string; password: string } | null>(null);
   const [targetName, setTargetName] = useState(`${service.name}-pg18`.slice(0, 63));
   const [migrationResult, setMigrationResult] = useState<PostgresMigrationResult | null>(null);
+  const [confirmUpgrade, setConfirmUpgrade] = useState(false);
+  const { copiedKey, announcement: copyAnnouncement, copyValue } = useCopyFeedback();
 
   const isDatabase = Boolean(service.kind && service.kind !== "app");
   const isPg17 = service.kind === "postgres" && service.image.startsWith("postgres:17");
@@ -64,9 +68,21 @@ export function DatabaseAdminTools({ service, canWrite }: { service: Service; ca
   const toolName =
     service.kind === "mongodb" ? "Mongo Express" : service.kind === "redis" ? "Redis Commander" : "Adminer";
   const active = statusQuery.data?.active === true;
+  const activeCredentials = active
+    ? statusQuery.data?.username && statusQuery.data?.password
+      ? {
+          url: statusQuery.data.url ?? credentials?.url ?? "",
+          username: statusQuery.data.username,
+          password: statusQuery.data.password,
+        }
+      : credentials
+    : null;
 
   return (
     <>
+      <span className="sr-only" role="status" aria-live="polite">
+        {copyAnnouncement}
+      </span>
       <section className="surface details-card" aria-label="Temporary database admin tool">
         <div className="settings-card-header" style={{ marginBlockEnd: 12 }}>
           <div className="settings-card-intro">
@@ -87,16 +103,44 @@ export function DatabaseAdminTools({ service, canWrite }: { service: Service; ca
             {statusQuery.data.url ? (
               <div className="detail-row">
                 <span>URL</span>
-                <a className="mono" href={statusQuery.data.url} target="_blank" rel="noreferrer">
-                  {statusQuery.data.url} <ArrowUpRight size={13} aria-hidden="true" />
-                </a>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <a className="mono" href={statusQuery.data.url} target="_blank" rel="noreferrer">
+                    {statusQuery.data.url} <ArrowUpRight size={13} aria-hidden="true" />
+                  </a>
+                  <button
+                    type="button"
+                    className="button button-small"
+                    onClick={() => void copyValue("db-tool-url", statusQuery.data.url!, "Admin tool URL")}
+                  >
+                    {copiedKey === "db-tool-url" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                    {copiedKey === "db-tool-url" ? "Copied" : "Copy URL"}
+                  </button>
+                </span>
               </div>
             ) : null}
-            {credentials ? (
-              <div className="info-notice" role="status" style={{ margin: 0 }}>
+            {activeCredentials ? (
+              <div className="info-notice" role="status" style={{ margin: 0, flexWrap: "wrap", gap: 10 }}>
                 <ShieldCheck size={16} aria-hidden="true" />
-                <span className="mono">
-                  One-time Basic Auth credentials - user: <strong>{credentials.username}</strong> / password: <strong>{credentials.password}</strong>
+                <span className="mono" style={{ flex: "1 1 240px" }}>
+                  Basic Auth - user: <strong>{activeCredentials.username}</strong> / password: <strong>{activeCredentials.password}</strong>
+                </span>
+                <span style={{ display: "inline-flex", gap: 6, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="button button-small"
+                    onClick={() => void copyValue("db-tool-user", activeCredentials.username, "Basic Auth username")}
+                  >
+                    {copiedKey === "db-tool-user" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                    {copiedKey === "db-tool-user" ? "Copied" : "Copy user"}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-small"
+                    onClick={() => void copyValue("db-tool-pass", activeCredentials.password, "Basic Auth password")}
+                  >
+                    {copiedKey === "db-tool-pass" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                    {copiedKey === "db-tool-pass" ? "Copied" : "Copy password"}
+                  </button>
                 </span>
               </div>
             ) : null}
@@ -138,15 +182,15 @@ export function DatabaseAdminTools({ service, canWrite }: { service: Service; ca
       </section>
 
       {isPg17 ? (
-        <section className="surface details-card" aria-label="PostgreSQL 17 to 18 migration">
+        <section id="db-migration" className="surface details-card" aria-label="PostgreSQL 17 to 18 migration">
           <div className="settings-card-header" style={{ marginBlockEnd: 12 }}>
             <div className="settings-card-intro">
               <div className="card-heading">
                 <Database size={18} aria-hidden="true" />
-                <h3>Migrate to PostgreSQL 18</h3>
+                <h3>Upgrade to PostgreSQL 18</h3>
               </div>
               <p>
-                Creates a new PostgreSQL 18 service, transfers a verified logical dump (<code>pg_dump</code> → <code>pg_restore</code>), and leaves this PostgreSQL 17 service intact as fallback.
+                Creates a new PostgreSQL 18 service, transfers a verified logical dump (<code>pg_dump</code> to <code>pg_restore</code>), and leaves this PostgreSQL 17 service intact as fallback.
               </p>
             </div>
           </div>
@@ -168,9 +212,9 @@ export function DatabaseAdminTools({ service, canWrite }: { service: Service; ca
               type="button"
               className="button button-primary"
               disabled={!isRunning || migrateMutation.isPending || !targetName.trim()}
-              onClick={() => migrateMutation.mutate()}
+              onClick={() => setConfirmUpgrade(true)}
             >
-              {migrateMutation.isPending ? "Migrating to PostgreSQL 18..." : "Migrate to PostgreSQL 18"}
+              {migrateMutation.isPending ? "Upgrading to PostgreSQL 18..." : "Upgrade to PostgreSQL 18"}
             </button>
           </div>
 
@@ -187,6 +231,20 @@ export function DatabaseAdminTools({ service, canWrite }: { service: Service; ca
               </span>
             </div>
           ) : null}
+
+          <ConfirmDialog
+            open={confirmUpgrade}
+            variant="danger"
+            title="Upgrade to PostgreSQL 18"
+            description={`Provision new service "${targetName.trim() || `${service.name}-pg18`}" (postgres:18-alpine) and transfer a full logical dump from "${service.name}"? This can take several minutes on large databases; your PostgreSQL 17 service stays untouched as fallback.`}
+            confirmLabel="Start PostgreSQL 18 upgrade"
+            busy={migrateMutation.isPending}
+            onConfirm={() => {
+              setConfirmUpgrade(false);
+              migrateMutation.mutate();
+            }}
+            onClose={() => setConfirmUpgrade(false)}
+          />
         </section>
       ) : null}
     </>

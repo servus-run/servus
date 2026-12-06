@@ -93,7 +93,7 @@ export interface CompiledBlueprintOutput {
 
 const emailValueSchema = z.string().email().max(254);
 
-function resolveInputs(
+export function resolveInputs(
   blueprint: ServusBlueprintV1,
   submitted: Record<string, string | number | boolean> | undefined,
 ): Record<string, string | number | boolean> {
@@ -156,13 +156,13 @@ function resolveInputs(
   return resolved;
 }
 
-interface DomainBinding {
+export interface DomainBinding {
   slot: BlueprintDomainSlot;
   hostname: string;
   https: boolean;
 }
 
-function resolveDomains(
+export function resolveDomains(
   blueprint: ServusBlueprintV1,
   request: BlueprintCompileRequest,
   context: BlueprintCompileContext,
@@ -258,7 +258,7 @@ function lookupTemplatePath(
   return undefined;
 }
 
-function renderTemplateString(
+export function renderTemplateString(
   template: string,
   workloadName: string,
   projectName: string,

@@ -1,9 +1,11 @@
 import { Toaster, toast } from "@yusufceng1z/ding-react";
+import { useTheme } from "./theme.js";
 
 toast.configure({ sound: true });
 
 export function PanelNotifications() {
-  return <Toaster position="top-right" theme="system" />;
+  const { resolved } = useTheme();
+  return <Toaster position="top-right" theme={resolved} />;
 }
 
 export function notifyProjectCreated() {

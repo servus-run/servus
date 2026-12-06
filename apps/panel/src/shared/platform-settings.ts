@@ -74,22 +74,3 @@ export interface ProjectImportResult {
   importedScriptCount: number;
   warnings: string[];
 }
-
-export type BoxRuntimePreset = 'node-22' | 'python-3.12' | 'alpine-tools' | 'ubuntu-24';
-
-export interface DedicatedWordPressResult {
-  databaseServiceId: string;
-  databaseServiceName: string;
-  appServiceId: string;
-  appServiceName: string;
-  hostname: string;
-  actionIds: string[];
-}
-
-export interface DedicatedBoxResult {
-  serviceId: string;
-  serviceName: string;
-  preset: BoxRuntimePreset;
-  hostname: string;
-  actionId: string;
-}

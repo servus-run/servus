@@ -297,3 +297,183 @@ dialog.sv-service-create-drawer .info-notice {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Shared SaveFooter status & action layout */
+.configuration-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sv-save-footer-status {
+  font-size: 12.5px;
+  color: var(--sv-muted);
+}
+
+.sv-save-footer-status.is-dirty {
+  color: var(--sv-warn, #b45309);
+  font-weight: 560;
+}
+
+.sv-save-footer-status.is-saved {
+  color: var(--sv-emerald-ink, #047857);
+  font-weight: 560;
+}
+
+.sv-save-footer-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+/* Inherited project environment & lock toggles */
+.sv-inherited-env-panel {
+  border: 1px solid var(--sv-border);
+  border-radius: 10px;
+  background: var(--sv-card-subtle);
+  overflow: hidden;
+}
+
+.sv-inherited-env-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sv-ink);
+  cursor: pointer;
+}
+
+.sv-inherited-env-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--sv-muted);
+}
+
+.sv-inherited-env-body {
+  padding: 12px 14px;
+  border-top: 1px solid var(--sv-border);
+  background: var(--sv-card-bg);
+  display: grid;
+  gap: 10px;
+}
+
+.sv-inherited-env-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.sv-inherited-env-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+}
+
+.sv-inherited-env-key {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sv-ink);
+}
+
+.sv-inherited-env-val {
+  font-size: 12px;
+  color: var(--sv-muted);
+  margin-inline-end: auto;
+  overflow-wrap: anywhere;
+}
+
+.sv-inherited-env-footer {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.sv-env-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sv-ink);
+}
+
+.sv-plain-lock-bar {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px dashed var(--sv-border-strong);
+  background: var(--sv-card-subtle);
+}
+
+.sv-plain-lock-title {
+  font-size: 12px;
+  color: var(--sv-muted);
+}
+
+.sv-plain-lock-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sv-plain-lock-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--sv-border-strong);
+  background: var(--sv-card-bg);
+  color: var(--sv-ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .sv-plain-lock-chip:hover:not(:disabled) {
+    background: var(--sv-hover);
+    border-color: var(--sv-primary);
+  }
+}
+
+/* Database connection copy buttons */
+.sv-detail-copy-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  justify-content: flex-end;
+}
+
+.sv-connection-string-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-block: 12px;
+}
+
+.sv-connection-string-row > .database-connection-string {
+  flex: 1 1 auto;
+  margin-block: 0;
+  min-width: 0;
+}
+
+.sv-connection-string-row > .button {
+  flex-shrink: 0;
+}

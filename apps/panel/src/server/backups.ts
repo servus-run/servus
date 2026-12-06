@@ -9,9 +9,10 @@ import type { Service, SessionResponse, User } from '../shared/types.js';
 import { entityIdSchema, snowflakeId } from '../shared/snowflake.js';
 import { AppError } from './errors.js';
 import type { MaintenanceGate } from './maintenance.js';
+import type { EntitlementChecker } from './servus-account.js';
 import type { Store } from './store.js';
-import { loadBackupDestination, registerBackupProviders } from './backup-providers.js';
-import { destinationPrefix } from '../shared/storage-target.js';
+import { loadBackupDestination, registerBackupProviders, resolveActiveProfileDestination } from './backup-providers.js';
+import { destinationPrefix, type RemoteBackupDestination } from '../shared/storage-target.js';
 import { backupEncryptionOverhead, encryptDatabaseBackup, decryptDatabaseBackup } from './backup-encryption.js';
 import { readS3Backup, removeS3Backup, uploadS3Backup } from '../agent/s3-storage.js';
 
@@ -20,7 +21,7 @@ interface BackupRow {
   idempotency_key:string; request_hash:string; created_at:string; finished_at:string|null; size:number|null; sha256:string|null;
   extension:BackupExtension|null; error:string|null; owner_id:string|null; lease_until:string|null; destination_ref:string|null; object_key:string|null; encrypted:number; plaintext_size:number|null;
 }
-interface SettingsRow {service_id:string; actor_id:string; enabled:number; cron:string; retention:number; last_tick:string|null; updated_at:string;destination_ref:string|null;encrypted:number;retention_policy:string|null}
+interface SettingsRow {service_id:string; actor_id:string; enabled:number; cron:string; retention:number; last_tick:string|null; updated_at:string;destination_ref:string|null;profile_id:string|null;encrypted:number;retention_policy:string|null}
 export interface BackupOptions {
   store: Store;
   session?:(req:FastifyRequest,mutation?:boolean)=>SessionResponse;
@@ -30,6 +31,7 @@ export interface BackupOptions {
   maintenance?: MaintenanceGate;
   now?:()=>Date;
   startScheduler?:boolean;
+  entitlements?: EntitlementChecker;
 }
 const retentionPolicySchema=z.discriminatedUnion('mode',[z.object({mode:z.literal('count')}).strict(),z.object({mode:z.literal('age'),days:z.number().int().min(1).max(3650)}).strict(),z.object({mode:z.literal('gfs'),hourly:z.number().int().min(0).max(168).default(0),yearly:z.number().int().min(0).max(10).default(0),daily:z.number().int().min(1).max(365),weekly:z.number().int().min(0).max(52),monthly:z.number().int().min(0).max(120)}).strict()]);
 const settingsSchema = z.object({enabled:z.boolean(),cron:z.string().trim().min(1).max(128),retention:z.number().int().min(1).max(100),encrypted:z.boolean().optional(),retentionPolicy:retentionPolicySchema.optional()}).strict();
@@ -86,8 +88,16 @@ export class DatabaseBackups {
         return toBackup(existing);
       }
       if(this.options.store.db.prepare("SELECT 1 FROM database_backups WHERE service_id=? AND status IN ('queued','running')").get(service.id)) throw new AppError('BACKUP_BUSY','A database backup is already queued or running.',409);
-      const id=snowflakeId(),now=this.now().toISOString(),name=value.name ?? `Backup ${now}`,reference=this.settingsRow(service.id)?.destination_ref??null;
-      const destination=reference?loadBackupDestination(this.options.store,service.id,reference):null;
+      const id=snowflakeId(),now=this.now().toISOString(),name=value.name ?? `Backup ${now}`,setting=this.settingsRow(service.id);
+      const activeProfileDestination=setting?.profile_id?resolveActiveProfileDestination(this.options.store,setting.profile_id):undefined;
+      let reference=setting?.destination_ref??null;
+      let destination:RemoteBackupDestination|null=null;
+      if(activeProfileDestination!==undefined){
+        destination=activeProfileDestination;
+        reference=destination?this.options.store.putBackupDestinationSecret(service.id,JSON.stringify({kind:'backup-storage-v1',serviceId:service.id,destination})):null;
+      }else{
+        destination=reference?loadBackupDestination(this.options.store,service.id,reference):null;
+      }
       const extension={postgres:'dump',mariadb:'sql',mysql:'sql',redis:'rdb',mongodb:'archive'}[service.kind as 'postgres'|'mariadb'|'mysql'|'redis'|'mongodb'];
       const objectKey=destination?`${destinationPrefix(destination)?`${destinationPrefix(destination)}/`:''}servus/${service.id}/${id}.${extension}`:null;
       this.options.store.db.prepare(`INSERT INTO database_backups (id,service_id,actor_id,name,status,trigger,idempotency_key,request_hash,created_at,destination_ref,object_key) VALUES (?,?,?,?,'queued',?,?,?,?,?,?)`)

@@ -4,6 +4,7 @@ import { AgentRequestError, agentRequest, type AgentRequestOptions } from '../ag
 import type { Store } from '../server/store.js';
 import type { ClaimedSecurityScan, SecurityStore } from '../server/security-store.js';
 import type { AgentSecurityDbRefreshResult, AgentSecurityScanResult } from '../shared/security.js';
+import { isHostUnderPressure } from '../agent/host-resources.js';
 
 const DB_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const OFFLINE_BACKOFF_MS = 5 * 60 * 1000;
@@ -13,6 +14,7 @@ const SCAN_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 
 export interface SecurityScanWorkerOptions {
   allowWork?: () => boolean;
+  isHostPressured?: () => boolean;
   concurrency?: number;
   leaseMs?: number;
   pollMs?: number;
@@ -38,6 +40,7 @@ export class SecurityScanWorker {
   private readonly leaseMs: number;
   private readonly pollMs: number;
   private readonly allowWork: () => boolean;
+  private readonly isHostPressured: () => boolean;
   private readonly refreshDbFn: (signal?: AbortSignal) => Promise<AgentSecurityDbRefreshResult>;
   private readonly scanImageFn: (
     input: {
@@ -65,6 +68,7 @@ export class SecurityScanWorker {
     this.leaseMs = options.leaseMs ?? 240_000;
     this.pollMs = options.pollMs ?? 800;
     this.allowWork = options.allowWork ?? (() => true);
+    this.isHostPressured = options.isHostPressured ?? (() => isHostUnderPressure());
     this.wait = options.wait ?? delay;
     this.refreshDbFn = options.refreshDb ?? ((signal) =>
       agentRequest<AgentSecurityDbRefreshResult>('/security/refresh-db', {}, {
@@ -119,7 +123,7 @@ export class SecurityScanWorker {
   }
 
   async once(): Promise<boolean> {
-    if (this.stopping || this.draining || !this.allowWork()) return false;
+    if (this.stopping || this.draining || !this.allowWork() || this.isHostPressured()) return false;
     if (this.activeScans.size >= this.concurrency) return false;
     const claimed = this.securityStore.claimNextScan(this.id, this.leaseMs);
     if (!claimed) return false;
@@ -239,7 +243,7 @@ export class SecurityScanWorker {
       while (!this.stopping) {
         try {
           while (!this.stopping && !this.draining && this.activeScans.size < this.concurrency) {
-            if (!this.allowWork()) break;
+            if (!this.allowWork() || this.isHostPressured()) break;
             const claimed = this.securityStore.claimNextScan(this.id, this.leaseMs);
             if (!claimed) break;
             const slot = this.executeClaimed(claimed);

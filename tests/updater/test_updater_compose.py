@@ -108,5 +108,27 @@ class UpdateSocketComposeTest(unittest.TestCase):
         without_config = dict(env); del without_config['SERVUS_UPDATER_SOCKET_DIR']
         self.assertNotEqual(self.check(without_config, document).returncode, 0)
 
+    def test_resource_protection_fields_are_validated(self):
+        env, document = fixture(True)
+        document['services']['api'].update(cpu_shares=2048, oom_score_adj=-500)
+        document['services']['worker'].update(cpu_shares=1024, oom_score_adj=-300, pids_limit=512)
+        document['services']['agent'].update(cpu_shares=2048, oom_score_adj=-500)
+        self.assertEqual(self.check(env, document).returncode, 0)
+
+        for field, bad_value in [
+            ('cpu_shares', 1),
+            ('cpu_shares', True),
+            ('cpu_shares', 999999),
+            ('oom_score_adj', -1001),
+            ('oom_score_adj', 1001),
+            ('oom_score_adj', 'high'),
+            ('pids_limit', 8),
+            ('pids_limit', False),
+            ('unknown_resource_key', 123),
+        ]:
+            broken = copy.deepcopy(document)
+            broken['services']['api'][field] = bad_value
+            self.assertNotEqual(self.check(env, broken).returncode, 0, f'Expected rejection for {field}={bad_value!r}')
+
 
 if __name__ == '__main__': unittest.main()

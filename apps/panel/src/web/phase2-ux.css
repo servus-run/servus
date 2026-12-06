@@ -1,3 +1,4 @@
+@layer polish {
 /* Modal scroll containment (modern-web-guidance: dialog) */
 dialog:modal {
   overscroll-behavior: contain;
@@ -243,4 +244,5 @@ html.sv-dragging * {
   .sv-sort-indicator {
     transition: none;
   }
+}
 }

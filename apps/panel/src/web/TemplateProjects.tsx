@@ -1,6 +1,21 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ClipboardPaste, Eye, EyeOff, FileCode2, Globe, Layers, RefreshCw, Rocket, Search, X } from 'lucide-react';
+import {
+  ArrowUpCircle,
+  ClipboardPaste,
+  Database,
+  Eye,
+  EyeOff,
+  FileCode2,
+  GitCompare,
+  Globe,
+  HardDrive,
+  Layers,
+  RefreshCw,
+  Rocket,
+  Search,
+  X,
+} from 'lucide-react';
 import type { HostDomainStatus } from '../shared/host-domain.js';
 import type {
   ApplicationTemplate,
@@ -9,9 +24,47 @@ import type {
   TemplateCatalogStatus,
 } from '../shared/templates.js';
 import type { ComposeAction, ComposeWorkload } from '../shared/compose.js';
+import type { Action, Service } from '../shared/types.js';
+import {
+  appendBlueprintStackMarker,
+  canonicalImageRepository,
+  compareBlueprintStackImages,
+  parseBlueprintStackMeta,
+  type BlueprintStackComparison,
+  type BlueprintStackMeta,
+} from '../shared/blueprint-stack.js';
 import { api } from './api.js';
 import { FeatureError, FeatureLoading } from './feature-ui.js';
 import { ServiceBrandIcon } from './ServiceIcon.js';
+
+type PublicTemplateItem = ApplicationTemplate & {
+  volumesCount?: number;
+  filesCount?: number;
+  serviceSummaries?: Array<{ name: string; image: string; isDatabase?: boolean }>;
+};
+
+const DATABASE_REPOS = new Set(['postgres', 'postgresql', 'mariadb', 'mysql', 'mongo', 'mongodb', 'redis']);
+
+function computePlannedResources(template: PublicTemplateItem, slots: BlueprintDomainSlot[]) {
+  const summaries = Array.isArray(template.serviceSummaries) ? template.serviceSummaries : null;
+  const totalServices = summaries
+    ? summaries.length
+    : typeof template.servicesCount === 'number' && template.servicesCount > 0
+      ? template.servicesCount
+      : template.images.length;
+  const databasesCount = summaries
+    ? summaries.filter(item => item.isDatabase).length
+    : template.images.filter(img => DATABASE_REPOS.has(canonicalImageRepository(img))).length;
+  const appServicesCount = Math.max(0, totalServices - databasesCount);
+  const volumesCount = typeof template.volumesCount === 'number' ? template.volumesCount : 0;
+  const domainsCount = slots.length;
+  const filesCount = Array.isArray(template.files)
+    ? template.files.length
+    : typeof template.filesCount === 'number'
+      ? template.filesCount
+      : 0;
+  return { totalServices, appServicesCount, databasesCount, volumesCount, domainsCount, filesCount };
+}
 
 function formatCategoryLabel(category: string): string {
   if (category === 'cms') return 'CMS';
@@ -137,7 +190,7 @@ const SAMPLE_BLUEPRINT_JSON = JSON.stringify(
   2,
 );
 
-function buildDefaultInputs(template: ApplicationTemplate | undefined): Record<string, string | number | boolean> {
+export function buildDefaultInputs(template: ApplicationTemplate | undefined): Record<string, string | number | boolean> {
   const values: Record<string, string | number | boolean> = {};
   for (const field of template?.inputs ?? []) {
     if (field.default !== undefined) {
@@ -153,6 +206,27 @@ function buildDefaultInputs(template: ApplicationTemplate | undefined): Record<s
   return values;
 }
 
+export function buildTemplateInputsPayload(
+  fields: readonly BlueprintInputField[] | undefined,
+  inputValues: Record<string, string | number | boolean>,
+  touchedInputs: ReadonlySet<string>,
+): Record<string, string | number | boolean> {
+  const payload: Record<string, string | number | boolean> = {};
+  for (const field of fields ?? []) {
+    const raw = inputValues[field.key];
+    if (raw === undefined) continue;
+    if (field.type !== 'boolean' && raw === '') continue;
+    if (touchedInputs.has(field.key) || field.type === 'select' || Boolean(field.required)) {
+      payload[field.key] = raw;
+    }
+  }
+  return payload;
+}
+
+export type TemplateCreateResult =
+  | { mode: 'services'; primaryServiceId: string; services: Service[]; actions: Action[] }
+  | { mode?: 'compose'; workload: ComposeWorkload; action: ComposeAction };
+
 export function TemplateProjects({
   projectId,
   projectName,
@@ -164,13 +238,13 @@ export function TemplateProjects({
   projectName?: string;
   canWrite?: boolean;
   isAdmin?: boolean;
-  onCreated?: (result: { workload: ComposeWorkload; action: ComposeAction }) => void;
+  onCreated?: (result: TemplateCreateResult) => void;
 }) {
   const id = useId();
   const client = useQueryClient();
   const [mode, setMode] = useState<'catalog' | 'paste'>('catalog');
   const [blueprintText, setBlueprintText] = useState('');
-  const [parsedBlueprint, setParsedBlueprint] = useState<ApplicationTemplate | null>(null);
+  const [parsedBlueprint, setParsedBlueprint] = useState<PublicTemplateItem | null>(null);
   const [parsedSource, setParsedSource] = useState('');
   const catalogTabRef = useRef<HTMLButtonElement>(null);
   const pasteTabRef = useRef<HTMLButtonElement>(null);
@@ -184,12 +258,14 @@ export function TemplateProjects({
   const [inputValues, setInputValues] = useState<Record<string, string | number | boolean>>({});
   const [touchedInputs, setTouchedInputs] = useState<Set<string>>(() => new Set());
   const [revealedSecrets, setRevealedSecrets] = useState<Set<string>>(() => new Set());
+  const [expandedCompareStack, setExpandedCompareStack] = useState<string | null>(null);
+  const [stackUpgradeMessage, setStackUpgradeMessage] = useState<string | null>(null);
   const isPasteStale = Boolean(parsedBlueprint && blueprintText !== parsedSource);
 
   const catalog = useQuery({
     queryKey: ['application-templates'],
     queryFn: async () => {
-      const result = await api<{ templates: ApplicationTemplate[]; catalog?: TemplateCatalogStatus }>('/templates');
+      const result = await api<{ templates: PublicTemplateItem[]; catalog?: TemplateCatalogStatus }>('/templates');
       if (
         !Array.isArray(result?.templates) ||
         !result.templates.every(
@@ -206,6 +282,18 @@ export function TemplateProjects({
       }
       return result;
     },
+  });
+
+  const projectServicesQuery = useQuery({
+    queryKey: ['services', projectId],
+    queryFn: async () => {
+      try {
+        return await api<Service[]>(`/projects/${encodeURIComponent(projectId)}/services`);
+      } catch {
+        return [] as Service[];
+      }
+    },
+    enabled: Boolean(projectId),
   });
 
   const hostDomainQuery = useQuery({
@@ -264,7 +352,7 @@ export function TemplateProjects({
 
   const syncCatalog = useMutation({
     mutationFn: () =>
-      api<{ templates: ApplicationTemplate[]; catalog?: TemplateCatalogStatus }>('/templates/sync', {
+      api<{ templates: PublicTemplateItem[]; catalog?: TemplateCatalogStatus }>('/templates/sync', {
         method: 'POST',
         idempotent: true,
         body: {},
@@ -276,7 +364,7 @@ export function TemplateProjects({
 
   const parseBlueprint = useMutation({
     mutationFn: (content: string) =>
-      api<{ template: ApplicationTemplate }>('/templates/parse', {
+      api<{ template: PublicTemplateItem }>('/templates/parse', {
         method: 'POST',
         body: { content },
       }),
@@ -286,6 +374,85 @@ export function TemplateProjects({
       create.reset();
     },
   });
+
+  const deployedStackComparisons = useMemo(() => {
+    const projectServices = Array.isArray(projectServicesQuery.data) ? projectServicesQuery.data : [];
+    if (!projectServices.length || !templates.length) return [];
+
+    const byKey = new Map<string, { meta: BlueprintStackMeta; services: Service[] }>();
+    for (const svc of projectServices) {
+      const meta = parseBlueprintStackMeta(svc.notes);
+      if (!meta) continue;
+      const key = `${meta.blueprintId}::${meta.stackId}`;
+      const existing = byKey.get(key);
+      if (existing) existing.services.push(svc);
+      else byKey.set(key, { meta, services: [svc] });
+    }
+
+    const templateById = new Map(templates.map(item => [item.id, item]));
+    const items: Array<{ key: string; meta: BlueprintStackMeta; services: Service[]; comparison: BlueprintStackComparison }> = [];
+    for (const [key, entry] of byKey) {
+      const cat = templateById.get(entry.meta.blueprintId);
+      if (!cat) continue;
+      const catalogImages = cat.serviceSummaries?.length
+        ? cat.serviceSummaries.map(s => s.image)
+        : cat.images;
+      const comparison = compareBlueprintStackImages(
+        entry.services,
+        { id: cat.id, name: cat.name, version: cat.version, images: catalogImages },
+        entry.meta,
+      );
+      items.push({ key, meta: entry.meta, services: entry.services, comparison });
+    }
+    return items.sort((a, b) => {
+      const aSel = a.meta.blueprintId === activeTemplateId ? 0 : 1;
+      const bSel = b.meta.blueprintId === activeTemplateId ? 0 : 1;
+      return aSel - bSel;
+    });
+  }, [projectServicesQuery.data, templates, activeTemplateId]);
+
+  const upgradeStackMutation = useMutation({
+    mutationFn: async (entry: { meta: BlueprintStackMeta; services: Service[]; comparison: BlueprintStackComparison }) => {
+      const byId = new Map(entry.services.map(s => [s.id, s]));
+      let updated = 0;
+      for (const diff of entry.comparison.diffs) {
+        const svc = byId.get(diff.serviceId);
+        if (!svc) continue;
+        const patchImage = diff.changed && diff.upgradeSupported;
+        const patchVersion = entry.comparison.versionChanged;
+        if (!patchImage && !patchVersion) continue;
+        const nextNotes = appendBlueprintStackMarker(svc.notes ?? undefined, {
+          ...entry.meta,
+          blueprintName: entry.comparison.blueprintName,
+          version: entry.comparison.catalogVersion,
+        });
+        await api<Service>(`/services/${encodeURIComponent(svc.id)}`, {
+          method: 'PATCH',
+          body: {
+            expectedRevision: svc.revision,
+            ...(patchImage ? { image: diff.targetImage } : {}),
+            notes: nextNotes,
+          },
+        });
+        updated += 1;
+      }
+      return { updated, stackId: entry.meta.stackId, version: entry.comparison.catalogVersion };
+    },
+    onSuccess: result => {
+      setStackUpgradeMessage(
+        result.updated > 0
+          ? `Upgraded ${result.updated} service(s) in stack "${result.stackId}" to catalog v${result.version}. Deploy updated services to apply new images.`
+          : `Stack "${result.stackId}" images are already up to date.`,
+      );
+      void client.invalidateQueries({ queryKey: ['services', projectId] });
+      void client.invalidateQueries({ queryKey: ['project', projectId] });
+    },
+  });
+
+  const plannedResources = useMemo(
+    () => (template ? computePlannedResources(template, domainSlots) : null),
+    [template, domainSlots],
+  );
 
   const create = useMutation({
     mutationFn: () => {
@@ -303,14 +470,7 @@ export function TemplateProjects({
         if (val) extraDomains[slot.key] = val;
       }
 
-      const inputsPayload: Record<string, string | number | boolean> = {};
-      for (const field of template?.inputs ?? []) {
-        if (!touchedInputs.has(field.key)) continue;
-        const raw = inputValues[field.key];
-        if (raw === undefined) continue;
-        if (field.type !== 'boolean' && raw === '') continue;
-        inputsPayload[field.key] = raw;
-      }
+      const inputsPayload = buildTemplateInputsPayload(template?.inputs, inputValues, touchedInputs);
 
       const body: Record<string, unknown> = { name };
       if (primaryHost) body.hostname = primaryHost;
@@ -332,7 +492,7 @@ export function TemplateProjects({
           ? `/projects/${encodeURIComponent(projectId)}/templates/custom`
           : `/projects/${encodeURIComponent(projectId)}/templates/${encodeURIComponent(activeTemplateId)}`;
 
-      return api<{ workload: ComposeWorkload; action: ComposeAction }>(targetPath, {
+      return api<TemplateCreateResult>(targetPath, {
         method: 'POST',
         idempotent: true,
         body,
@@ -341,6 +501,8 @@ export function TemplateProjects({
     onSuccess: result => {
       void client.invalidateQueries({ queryKey: ['compose-project', projectId] });
       void client.invalidateQueries({ queryKey: ['compose-workloads', projectId] });
+      void client.invalidateQueries({ queryKey: ['projects'] });
+      void client.invalidateQueries({ queryKey: ['services', projectId] });
       setName('');
       onCreated?.(result);
     },
@@ -826,6 +988,39 @@ export function TemplateProjects({
               <div className="template-selected-meta">
                 <strong>{template.name}</strong>
                 <span>{template.description}</span>
+                {plannedResources ? (
+                  <div
+                    className="template-resources-preview"
+                    aria-label="Resources to be created"
+                    style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBlock: '4px' }}
+                  >
+                    <span style={{ fontWeight: 600, color: 'var(--sv-ink, inherit)' }}>
+                      Resources to be created:
+                    </span>
+                    <span className="badge">
+                      <Layers size={12} aria-hidden="true" style={{ marginRight: 4 }} />
+                      {plannedResources.totalServices} {plannedResources.totalServices === 1 ? 'service' : 'services'}
+                    </span>
+                    <span className="badge">
+                      <Database size={12} aria-hidden="true" style={{ marginRight: 4 }} />
+                      {plannedResources.databasesCount} {plannedResources.databasesCount === 1 ? 'database' : 'databases'}
+                    </span>
+                    <span className="badge">
+                      <HardDrive size={12} aria-hidden="true" style={{ marginRight: 4 }} />
+                      {plannedResources.volumesCount} {plannedResources.volumesCount === 1 ? 'volume' : 'volumes'}
+                    </span>
+                    <span className="badge">
+                      <Globe size={12} aria-hidden="true" style={{ marginRight: 4 }} />
+                      {plannedResources.domainsCount} {plannedResources.domainsCount === 1 ? 'domain' : 'domains'}
+                    </span>
+                    {plannedResources.filesCount > 0 ? (
+                      <span className="badge">
+                        <FileCode2 size={12} aria-hidden="true" style={{ marginRight: 4 }} />
+                        {plannedResources.filesCount} {plannedResources.filesCount === 1 ? 'config file' : 'config files'}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
                 <span className="mono">Images: {template.images.join(', ')}</span>
                 {template.files?.length ? (
                   <span className="template-files-meta">
@@ -971,7 +1166,7 @@ export function TemplateProjects({
                   {slot.key === 'primary' ? (
                     <small id={`${id}-domain-help`}>
                       {slot.label !== 'Application domain' ? `${slot.label}. ` : ''}
-                      Leave empty to keep the workload private or configure HTTPS in Compose settings after deploy.
+                      Leave empty to keep the service private or configure HTTPS and managed database backups after deploy.
                     </small>
                   ) : slot.description ? (
                     <small>{slot.description}</small>
@@ -983,7 +1178,12 @@ export function TemplateProjects({
             {basicInputs.map(renderInputField)}
 
             {advancedInputs.length > 0 ? (
-              <details className="template-advanced-fields">
+              <details
+                className="template-advanced-fields"
+                onInvalidCapture={event => {
+                  event.currentTarget.open = true;
+                }}
+              >
                 <summary>Advanced blueprint options ({advancedInputs.length})</summary>
                 <div className="template-advanced-body">{advancedInputs.map(renderInputField)}</div>
               </details>
@@ -1003,11 +1203,93 @@ export function TemplateProjects({
 
             {create.isSuccess ? (
               <div className="success-notice" role="status" style={{ margin: 0 }}>
-                Deployment queued. Follow its progress in Compose workloads.
+                Deployment queued as project services.
               </div>
             ) : null}
           </form>
           )}
+        </div>
+      ) : null}
+
+      {deployedStackComparisons.length > 0 ? (
+        <div className="template-deployed-stacks" style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid var(--sv-border, var(--border))', display: 'grid', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <strong style={{ fontSize: 13 }}>Deployed blueprint stacks in this project</strong>
+          </div>
+          <FeatureError error={upgradeStackMutation.error} />
+          {stackUpgradeMessage ? (
+            <div className="info-notice" role="status" style={{ margin: 0 }}>
+              {stackUpgradeMessage}
+            </div>
+          ) : null}
+          {deployedStackComparisons.map(entry => {
+            const isExpanded = expandedCompareStack === entry.key;
+            const { comparison } = entry;
+            return (
+              <div
+                key={entry.key}
+                className="template-selected-meta"
+                style={{ gap: 8 }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <strong>{comparison.blueprintName} ({comparison.stackId})</strong>
+                    <span className="badge mono">
+                      {comparison.deployedVersion ? `v${comparison.deployedVersion}` : 'custom'} -&gt; v{comparison.catalogVersion}
+                    </span>
+                    {comparison.hasImageChanges || comparison.versionChanged ? (
+                      <span className="badge">Updates available</span>
+                    ) : (
+                      <span className="badge">Up to date</span>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="button button-small"
+                      onClick={() => setExpandedCompareStack(isExpanded ? null : entry.key)}
+                    >
+                      <GitCompare size={13} aria-hidden="true" />
+                      {isExpanded ? 'Hide comparison' : 'Compare blueprint version'}
+                    </button>
+                    {canWrite && (comparison.hasUpgradableChanges || comparison.versionChanged) ? (
+                      <button
+                        type="button"
+                        className="button button-primary button-small"
+                        disabled={upgradeStackMutation.isPending}
+                        onClick={() => {
+                          setStackUpgradeMessage(null);
+                          upgradeStackMutation.mutate(entry);
+                        }}
+                      >
+                        <ArrowUpCircle size={13} aria-hidden="true" />
+                        {upgradeStackMutation.isPending ? 'Upgrading...' : 'Upgrade stack images'}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+                {isExpanded ? (
+                  <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 4 }}>
+                    {comparison.diffs.map(diff => (
+                      <li key={diff.serviceId} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                        <strong className="mono">{diff.serviceName}</strong>
+                        <span className="mono">{diff.currentImage}</span>
+                        <span>-&gt;</span>
+                        <span className="mono">{diff.targetImage}</span>
+                        {!diff.changed ? (
+                          <span className="badge">Unchanged</span>
+                        ) : diff.upgradeSupported ? (
+                          <span className="badge">Upgradable</span>
+                        ) : (
+                          <span className="badge">Database upgrade requires migration</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            );
+          })}
         </div>
       ) : null}
     </section>

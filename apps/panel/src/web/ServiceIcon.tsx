@@ -115,6 +115,7 @@ import {
   siUmami,
   siUptimekuma,
   siVaultwarden,
+  siVikunja,
   siVite,
   siVuedotjs,
   siWordpress,
@@ -126,6 +127,33 @@ interface BrandEntry {
   icon: SimpleIcon;
   aliases: readonly string[];
 }
+
+const CUSTOM_DOCMOST_ICON: SimpleIcon = {
+  title: "Docmost",
+  slug: "docmost",
+  hex: "2563EB",
+  source: "https://docmost.com",
+  svg: "",
+  path: "M5 2h9l5 5v15a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2V3a1 1 0 0 1 1-1Zm8 1.5V8h4.5L13 3.5ZM7 11h10v2H7v-2Zm0 4h10v2H7v-2Zm0 4h6v2H7v-2Z",
+};
+
+const CUSTOM_NOCODB_ICON: SimpleIcon = {
+  title: "NocoDB",
+  slug: "nocodb",
+  hex: "4F46E5",
+  source: "https://nocodb.com",
+  svg: "",
+  path: "M4 3h16a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm0 4v3h7V7H4Zm9 0v3h7V7h-7Zm-9 5v3h7v-3H4Zm9 0v3h7v-3h-7Zm-9 5v2h7v-2H4Zm9 0v2h7v-2h-7Z",
+};
+
+const CUSTOM_PLANKA_ICON: SimpleIcon = {
+  title: "Planka",
+  slug: "planka",
+  hex: "0284C7",
+  source: "https://planka.app",
+  svg: "",
+  path: "M4 3h16a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm1.5 3v12h3.5V6H5.5Zm5 0v8h3.5V6h-3.5Zm5 0v10h3.5V6h-3.5Z",
+};
 
 const BRAND_CATALOG: readonly BrandEntry[] = [
   // Databases & data engines
@@ -162,6 +190,10 @@ const BRAND_CATALOG: readonly BrandEntry[] = [
   { icon: siMinio, aliases: ["minio"] },
   { icon: siUmami, aliases: ["umami", "umami-software"] },
   { icon: siPlausibleanalytics, aliases: ["plausible", "plausibleanalytics"] },
+  { icon: CUSTOM_DOCMOST_ICON, aliases: ["docmost"] },
+  { icon: CUSTOM_NOCODB_ICON, aliases: ["nocodb"] },
+  { icon: CUSTOM_PLANKA_ICON, aliases: ["planka"] },
+  { icon: siVikunja, aliases: ["vikunja"] },
   { icon: siVaultwarden, aliases: ["vaultwarden"] },
   { icon: siBitwarden, aliases: ["bitwarden"] },
   { icon: siGitea, aliases: ["gitea"] },
@@ -199,7 +231,7 @@ const BRAND_CATALOG: readonly BrandEntry[] = [
   { icon: siJupyter, aliases: ["jupyter", "jupyterlab"] },
 
   // Proxies, brokers & infrastructure
-  { icon: siNginx, aliases: ["nginx", "openresty"] },
+  { icon: siNginx, aliases: ["nginx", "nginx-site", "openresty"] },
   { icon: siCaddy, aliases: ["caddy"] },
   { icon: siTraefikproxy, aliases: ["traefik"] },
   { icon: siApache, aliases: ["httpd", "apache", "apache2"] },
@@ -313,7 +345,7 @@ function matchTokens(raw: string): SimpleIcon | null {
 }
 
 export function resolveServiceBrandIcon(input: {
-  kind?: ServiceKind;
+  kind?: ServiceKind | "database";
   image?: string;
   name?: string;
   repository?: string;
@@ -323,7 +355,7 @@ export function resolveServiceBrandIcon(input: {
     const byTemplate = ALIAS_MAP.get(input.templateId.toLowerCase());
     if (byTemplate) return byTemplate;
   }
-  if (input.kind && KIND_MAP[input.kind]) {
+  if (input.kind && input.kind !== "database" && KIND_MAP[input.kind]) {
     return KIND_MAP[input.kind]!;
   }
   if (input.image) {
@@ -358,7 +390,7 @@ export function ServiceBrandIcon({
   title,
 }: {
   service?: Pick<Service, "kind" | "image" | "name" | "source" | "state">;
-  kind?: ServiceKind;
+  kind?: ServiceKind | "database";
   image?: string;
   name?: string;
   templateId?: string;

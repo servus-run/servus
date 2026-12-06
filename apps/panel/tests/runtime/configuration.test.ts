@@ -123,7 +123,7 @@ describe('service configuration and protected storage',()=>{
     expect(spec.TaskTemplate.Networks[0].Aliases).toContain('web');
     expect(spec.UpdateConfig.Order).toBe('stop-first');expect(spec.TaskTemplate.Placement.Constraints).toEqual(['node.id==local-node']);
     expect(spec.TaskTemplate.RestartPolicy.Condition).toBe('any');
-    expect(spec.TaskTemplate.Resources.Limits).toEqual({MemoryBytes:384*1024*1024,NanoCPUs:500000000});
+    expect(spec.TaskTemplate.Resources.Limits).toEqual({MemoryBytes:384*1024*1024,NanoCPUs:500000000,Pids:512});
     expect(JSON.stringify(spec)).not.toContain(password);
     expect(spec.TaskTemplate.ContainerSpec.Secrets.length).toBe(kind==='mariadb'||kind==='postgres'?2:1);
     expect(spec.TaskTemplate.ContainerSpec.Secrets.every((secret:any)=>typeof secret.SecretID==='string' && secret.SecretID.length>0)).toBe(true);

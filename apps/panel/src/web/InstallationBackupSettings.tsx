@@ -1,9 +1,12 @@
 import { randomUuid } from "./random-uuid.js";
 import { useEffect, useId, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Archive } from "lucide-react";
+import { Archive, Check, Copy } from "lucide-react";
 import { api, apiDownload, RequestError } from "./api.js";
-import { Field, InlineActions, SettingsSection, TextInput } from "./ui/index.js";
+import { computeFileSha256 } from "./BackupSettings.js";
+import { useCopyFeedback } from "./clipboard.js";
+import { formatDateTimeLocalized, useI18n } from "./i18n.js";
+import { Field, FileDropzone, InlineActions, SettingsSection, SettingsSubpanel, TextInput } from "./ui/index.js";
 import "./InstallationBackupSettings.css";
 
 type InstallationBackupCapability =
@@ -301,6 +304,7 @@ function BackupDetails({
 }
 
 export function InstallationBackupSettings({ userId }: { userId: string }) {
+  const { locale, t } = useI18n();
   const key = `servus.installation-backup.v1:${userId}`;
   const id = useId();
   const nameRef = useRef<HTMLInputElement>(null);
@@ -327,6 +331,15 @@ export function InstallationBackupSettings({ userId }: { userId: string }) {
   const [lookup, setLookup] = useState("");
   const [lookupId, setLookupId] = useState<string | null>(null);
   const [lookupInvalid, setLookupInvalid] = useState(false);
+  const [inspectedArchive, setInspectedArchive] = useState<{
+    fileName: string;
+    size: number;
+    sha256: string;
+    detectedOperationId: string | null;
+  } | null>(null);
+  const [inspectBusy, setInspectBusy] = useState(false);
+  const [inspectError, setInspectError] = useState<string | null>(null);
+  const { copiedKey, announcement: copyAnnouncement, copyValue } = useCopyFeedback();
 
   const history = useInfiniteQuery({
     queryKey: ["installation-backups", "history", userId],
@@ -692,30 +705,33 @@ export function InstallationBackupSettings({ userId }: { userId: string }) {
               <table>
                 <thead>
                   <tr>
-                    <th scope="col">Created</th>
+                    <th scope="col">{t("installationBackup.col.created", "Created")}</th>
                     <th scope="col">Backup</th>
-                    <th scope="col">Outcome</th>
-                    <th scope="col">Operation details</th>
+                    <th scope="col">{t("installationBackup.col.outcome", "Outcome")}</th>
+                    <th scope="col">{t("installationBackup.col.details", "Operation details")}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {historyOperations.map((item) => (
-                    <tr key={item.operationId}>
-                      <td>
-                        <time dateTime={new Date(item.createdAt).toISOString()}>
-                          {new Date(item.createdAt).toLocaleString()}
-                        </time>
-                      </td>
-                      <th scope="row">{item.name}</th>
-                      <td>{stateLabel(item.state)}</td>
-                      <td>
-                        <details>
-                          <summary>Details for {item.name}</summary>
-                          <BackupDetails operation={item} onChanged={() => void history.refetch()} />
-                        </details>
-                      </td>
-                    </tr>
-                  ))}
+                  {historyOperations.map((item) => {
+                    const createdIso = new Date(item.createdAt).toISOString();
+                    return (
+                      <tr key={item.operationId}>
+                        <td data-label={t("installationBackup.col.created", "Created")}>
+                          <time dateTime={createdIso} title={formatDateTimeLocalized(createdIso, locale, true)}>
+                            {formatDateTimeLocalized(createdIso, locale, true)}
+                          </time>
+                        </td>
+                        <th scope="row">{item.name}</th>
+                        <td data-label={t("installationBackup.col.outcome", "Outcome")}>{stateLabel(item.state)}</td>
+                        <td data-label={t("installationBackup.col.details", "Operation details")}>
+                          <details>
+                            <summary>Details for {item.name}</summary>
+                            <BackupDetails operation={item} onChanged={() => void history.refetch()} />
+                          </details>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -790,6 +806,102 @@ export function InstallationBackupSettings({ userId }: { userId: string }) {
               <BackupDetails operation={lookupResult.data.operation} onChanged={() => void history.refetch()} />
             </div>
           ) : null}
+
+          <SettingsSubpanel className="installation-backup-inspect">
+            <span className="sr-only" role="status" aria-live="polite">
+              {copyAnnouncement}
+            </span>
+            <h4>Verify downloaded installation archive</h4>
+            <p className="feature-helper">
+              Drop a downloaded <code>servus-installation-backup-*.tar.gz</code> file to compute its SHA-256 digest
+              locally and extract its operation ID for host verification.
+            </p>
+            <FileDropzone
+              accept=".tar.gz,.tgz,application/gzip"
+              label={
+                inspectedArchive
+                  ? `${inspectedArchive.fileName} (${inspectedArchive.size} B)`
+                  : "Drop an installation backup .tar.gz file here"
+              }
+              hint="Verified locally in your browser without uploading secrets."
+              buttonLabel={inspectedArchive ? "Inspect another archive" : "Choose archive"}
+              hasValue={Boolean(inspectedArchive)}
+              busy={inspectBusy}
+              error={inspectError}
+              onSelectFile={(file) => {
+                setInspectError(null);
+                if (file.size === 0 || file.size > 512 * 1024 * 1024) {
+                  setInspectedArchive(null);
+                  setInspectError("Choose a non-empty .tar.gz archive up to 512 MiB.");
+                  return;
+                }
+                setInspectBusy(true);
+                void computeFileSha256(file)
+                  .then((sha256) => {
+                    const match = /([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})/i.exec(
+                      file.name,
+                    );
+                    const detectedOperationId = match ? match[1]!.toLowerCase() : null;
+                    setInspectedArchive({
+                      fileName: file.name,
+                      size: file.size,
+                      sha256,
+                      detectedOperationId:
+                        detectedOperationId && uuid.test(detectedOperationId) ? detectedOperationId : null,
+                    });
+                  })
+                  .catch(() => {
+                    setInspectError("Could not read the selected archive.");
+                  })
+                  .finally(() => setInspectBusy(false));
+              }}
+              onRemove={() => {
+                setInspectedArchive(null);
+                setInspectError(null);
+              }}
+            />
+            {inspectedArchive ? (
+              <div className="installation-backup-inspect-result" role="status">
+                <dl>
+                  <div>
+                    <dt>SHA-256</dt>
+                    <dd className="installation-backup-inspect-hash">
+                      <code>{inspectedArchive.sha256}</code>
+                      <button
+                        type="button"
+                        className="button button-small"
+                        onClick={() => void copyValue("archive-sha", inspectedArchive.sha256, "Archive SHA-256")}
+                      >
+                        {copiedKey === "archive-sha" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                        {copiedKey === "archive-sha" ? "Copied" : "Copy SHA-256"}
+                      </button>
+                    </dd>
+                  </div>
+                  {inspectedArchive.detectedOperationId ? (
+                    <div>
+                      <dt>Operation ID</dt>
+                      <dd className="installation-backup-inspect-hash">
+                        <code>{inspectedArchive.detectedOperationId}</code>
+                        <button
+                          type="button"
+                          className="button button-small"
+                          onClick={() => {
+                            const nextId = inspectedArchive.detectedOperationId!;
+                            setLookup(nextId);
+                            setLookupInvalid(false);
+                            if (lookupId === nextId) void lookupResult.refetch();
+                            else setLookupId(nextId);
+                          }}
+                        >
+                          Look up operation
+                        </button>
+                      </dd>
+                    </div>
+                  ) : null}
+                </dl>
+              </div>
+            ) : null}
+          </SettingsSubpanel>
         </div>
 
         {failure ? (

@@ -4,12 +4,15 @@ import { join } from 'node:path';
 import { snowflakeId } from '../shared/snowflake.js';
 import {
   buildFindingAdvisoryUrl,
+  groupSecurityFindings,
   isServiceBuiltFromSource,
   normalizeSeverity,
   SEVERITY_RANK,
   type AgentSecurityScanFinding,
   type AgentSecurityScanResult,
   type SecurityActiveScan,
+  type SecurityAdvisoriesPageResponse,
+  type SecurityAdvisorySortField,
   type SecurityFailedScan,
   type SecurityFinding,
   type SecurityFindingsPageResponse,
@@ -18,10 +21,11 @@ import {
   type SecurityOverviewResponse,
   type SecurityScanSummary,
   type SecuritySettings,
+  type SecuritySortDirection,
   type ServiceSecurityResponse,
   type VulnerabilitySeverity,
 } from '../shared/security.js';
-import type { Service } from '../shared/types.js';
+import type { Service, ServiceState } from '../shared/types.js';
 
 const SECURITY_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS security_scans (
@@ -172,6 +176,16 @@ export interface ClaimedSecurityScan {
 
 export interface SecurityServiceContext extends Service {
   projectName: string;
+  canWrite: boolean;
+}
+
+export interface ComposeOverviewInput {
+  id: string;
+  projectId: string;
+  projectName: string;
+  name: string;
+  state: ServiceState;
+  images: string[];
   canWrite: boolean;
 }
 
@@ -853,6 +867,7 @@ export class SecurityStore {
         imageDigest: service.imageDigest ?? null,
         builtFromSource: isServiceBuiltFromSource(service),
         canWrite,
+        isDeployed: service.deployedRevision !== null || Boolean(service.imageDigest),
         stale: isScanStale(service, latestScan),
         activeScan: active
           ? { id: active.id, status: active.status as 'queued' | 'running', createdAt: active.created_at, startedAt: active.started_at }
@@ -865,11 +880,21 @@ export class SecurityStore {
 
   listOverview(
     services: readonly SecurityServiceContext[],
-    options: { filter?: SecurityOverviewFilter; q?: string; limit?: number; cursor?: string } = {},
+    options: {
+      filter?: SecurityOverviewFilter;
+      q?: string;
+      limit?: number;
+      cursor?: string;
+      composeWorkloads?: readonly ComposeOverviewInput[];
+    } = {},
   ): SecurityOverviewResponse {
     return this.db.transaction(() => {
       const limit = Math.min(100, Math.max(1, options.limit ?? 50));
-      const serviceIds = new Set(services.map((s) => s.id));
+      const composeWorkloads = options.composeWorkloads ?? [];
+      const serviceIds = new Set([
+        ...services.map((s) => s.id),
+        ...composeWorkloads.map((c) => c.id),
+      ]);
 
       const activeByService = new Map<string, SecurityActiveScan>();
       const latestByService = new Map<string, SecurityScanSummary>();
@@ -937,7 +962,7 @@ export class SecurityStore {
       let queuedCount = 0;
       let runningCount = 0;
 
-      const allItems: SecurityOverviewItem[] = services.map((service) => {
+      const serviceItems: SecurityOverviewItem[] = services.map((service) => {
         const latestScan = latestByService.get(service.id) ?? null;
         const activeScan = activeByService.get(service.id) ?? null;
         const lastFailedScan = failedByService.get(service.id) ?? null;
@@ -970,12 +995,58 @@ export class SecurityStore {
           imageDigest: service.imageDigest ?? null,
           builtFromSource: isServiceBuiltFromSource(service),
           canWrite: service.canWrite,
+          isDeployed: service.deployedRevision !== null || Boolean(service.imageDigest),
+          workloadKind: 'service',
           stale: isScanStale(service, latestScan),
           activeScan,
           latestScan,
           lastFailedScan,
         };
       });
+
+      const composeItems: SecurityOverviewItem[] = composeWorkloads.map((workload) => {
+        const latestScan = latestByService.get(workload.id) ?? null;
+        const activeScan = activeByService.get(workload.id) ?? null;
+        const lastFailedScan = failedByService.get(workload.id) ?? null;
+
+        if (activeScan?.status === 'queued') queuedCount += 1;
+        else if (activeScan?.status === 'running') runningCount += 1;
+
+        if (latestScan) {
+          scannedServices += 1;
+          totalCritical += latestScan.criticalCount;
+          totalHigh += latestScan.highCount;
+          totalMedium += latestScan.mediumCount;
+          totalLow += latestScan.lowCount;
+          totalUnknown += latestScan.unknownCount;
+          if (latestScan.osEosl) totalUnsupportedOs += 1;
+          if (isScanAtRisk(latestScan)) atRiskCount += 1;
+          else cleanCount += 1;
+        } else {
+          unscannedCount += 1;
+        }
+
+        return {
+          serviceId: workload.id,
+          projectId: workload.projectId,
+          projectName: workload.projectName,
+          serviceName: workload.name,
+          serviceKind: 'app',
+          serviceState: workload.state,
+          image: workload.images.join(', ') || 'Compose stack',
+          imageDigest: null,
+          builtFromSource: workload.images.length === 0,
+          canWrite: workload.canWrite,
+          isDeployed: workload.state === 'running' || workload.images.length > 0,
+          workloadKind: 'compose',
+          stale: false,
+          activeScan,
+          latestScan,
+          lastFailedScan,
+        };
+      });
+
+      const allItems: SecurityOverviewItem[] = [...serviceItems, ...composeItems];
 
       const filter = options.filter ?? 'all';
       const needle = options.q?.trim().toLowerCase() ?? '';
@@ -1104,6 +1175,115 @@ export class SecurityStore {
       return { rank: Number(parts[0]), hasFix: Number(parts[1]), id: parts[2] };
     }
     return null;
+  }
+
+  listAdvisoriesPage(
+    serviceId: string,
+    options: {
+      severity?: VulnerabilitySeverity;
+      fixableOnly?: boolean;
+      q?: string;
+      sortBy?: SecurityAdvisorySortField;
+      sortDir?: SecuritySortDirection;
+      limit?: number;
+      cursor?: string;
+    } = {},
+  ): SecurityAdvisoriesPageResponse {
+    return this.db.transaction(() => {
+      // Pin to cursor's scanId when still present so mid-scroll rescans never splice rows.
+      const cursorParts = options.cursor ? options.cursor.split('|') : [];
+      const cursorScanId = cursorParts.length === 2 ? cursorParts[0]! : null;
+      const parsedOffset = cursorParts.length === 2 ? Number(cursorParts[1]) : 0;
+      const offset = Number.isInteger(parsedOffset) && parsedOffset >= 0 ? parsedOffset : 0;
+      const pinned = cursorScanId
+        ? (this.db.prepare("SELECT * FROM security_scans WHERE id = ? AND service_id = ? AND status = 'completed'").get(cursorScanId, serviceId) as ScanRow | undefined)
+        : undefined;
+      const latest = pinned ?? this.latestCompletedScanRow(serviceId);
+      if (!latest) {
+        return { scanId: null, items: [], nextCursor: null, total: 0, totalAll: 0, fixableCount: 0, rawTotal: 0 };
+      }
+
+      const limit = Math.min(200, Math.max(1, options.limit ?? 50));
+      const allRows = this.db
+        .prepare('SELECT * FROM security_findings WHERE scan_id = ?')
+        .all(latest.id) as FindingRow[];
+      const groupedAll = groupSecurityFindings(allRows.map(mapFindingRow));
+      const totalAll = groupedAll.length;
+      const fixableCount = groupedAll.filter((item) => item.hasFix).length;
+      const rawTotal = latest.total_count;
+
+      const needle = options.q ? options.q.trim().toLowerCase() : '';
+      const hasFilter = Boolean(options.severity || options.fixableOnly || needle);
+      const filtered = hasFilter
+        ? groupedAll.filter((item) => {
+            if (options.fixableOnly && !item.hasFix) return false;
+            if (options.severity && item.severity !== options.severity && !item.cves.some((c) => c.severity === options.severity)) {
+              return false;
+            }
+            if (needle) {
+              const matches =
+                item.primaryVulnerabilityId.toLowerCase().includes(needle) ||
+                item.installedVersion.toLowerCase().includes(needle) ||
+                (item.fixedVersion ? item.fixedVersion.toLowerCase().includes(needle) : false) ||
+                item.pkgNames.some((pkg) => pkg.toLowerCase().includes(needle)) ||
+                item.cves.some(
+                  (c) =>
+                    c.vulnerabilityId.toLowerCase().includes(needle) ||
+                    (c.title ? c.title.toLowerCase().includes(needle) : false),
+                );
+              if (!matches) return false;
+            }
+            return true;
+          })
+        : groupedAll;
+
+      let ordered = filtered;
+      if (options.sortBy) {
+        const sortBy = options.sortBy;
+        const dir = options.sortDir ?? (sortBy === 'severity' || sortBy === 'cvss' || sortBy === 'cves' ? 'desc' : 'asc');
+        const factor = dir === 'asc' ? 1 : -1;
+        const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+        ordered = [...filtered].sort((a, b) => {
+          let cmp = 0;
+          if (sortBy === 'severity') {
+            cmp = (b.severityRank - a.severityRank) * factor;
+          } else if (sortBy === 'cvss') {
+            if (a.maxCvssScore === null && b.maxCvssScore !== null) return 1;
+            if (b.maxCvssScore === null && a.maxCvssScore !== null) return -1;
+            cmp = ((a.maxCvssScore ?? 0) - (b.maxCvssScore ?? 0)) * factor;
+          } else if (sortBy === 'cves') {
+            cmp = (a.cves.length - b.cves.length) * factor;
+          } else if (sortBy === 'package') {
+            cmp = collator.compare(a.pkgNames.join(', '), b.pkgNames.join(', ')) * factor;
+          } else if (sortBy === 'patch') {
+            if (!a.fixedVersion && b.fixedVersion) return 1;
+            if (a.fixedVersion && !b.fixedVersion) return -1;
+            cmp = collator.compare(a.fixedVersion ?? '', b.fixedVersion ?? '') * factor;
+          }
+          if (cmp !== 0) return cmp;
+          const rankTie = a.severityRank - b.severityRank;
+          if (rankTie !== 0) return rankTie;
+          const cvssTie = (b.maxCvssScore ?? -1) - (a.maxCvssScore ?? -1);
+          if (cvssTie !== 0) return cvssTie;
+          return collator.compare(a.primaryVulnerabilityId, b.primaryVulnerabilityId);
+        });
+      }
+
+      const effectiveOffset = cursorScanId && !pinned ? 0 : offset;
+      const pageItems = ordered.slice(effectiveOffset, effectiveOffset + limit);
+      const nextCursor =
+        effectiveOffset + pageItems.length < ordered.length ? `${latest.id}|${effectiveOffset + pageItems.length}` : null;
+
+      return {
+        scanId: latest.id,
+        items: pageItems,
+        nextCursor,
+        total: ordered.length,
+        totalAll,
+        fixableCount,
+        rawTotal,
+      };
+    })();
   }
 
   listFindingsPage(

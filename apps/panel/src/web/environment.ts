@@ -4,8 +4,9 @@ export function parseEnvironment(text: string): EnvironmentVariable[] {
   const entries: EnvironmentVariable[] = [];
   const names = new Set<string>();
   for (const [index, raw] of text.split(/\r?\n/).entries()) {
-    const line = raw.trim();
-    if (!line || line.startsWith("#")) continue;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const line = trimmed.replace(/^export\s+/, "");
     const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
     if (!match)
       throw new Error(

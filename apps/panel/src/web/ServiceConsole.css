@@ -1,6 +1,6 @@
 /* ==========================================================================
    Servus Interactive Container Console (xterm.js)
-   Cohesive Terminal Shell — Dark Terminal Canvas + Branded Controls
+   Cohesive Terminal Shell - Dark Terminal Canvas + Branded Controls
    ========================================================================== */
 
 .sv-con-backdrop {
@@ -360,7 +360,7 @@
 }
 
 /* --------------------------------------------------------------------------
-   Terminal Stage — Always-Dark Subtree (modern-web-guidance: component-specific-light-dark-theme)
+   Terminal Stage - Always-Dark Subtree (modern-web-guidance: component-specific-light-dark-theme)
    -------------------------------------------------------------------------- */
 .sv-con-stage {
   color-scheme: only dark;
@@ -467,4 +467,217 @@
   .sv-con-divider {
     display: none;
   }
+
+  .sv-con-cmd-input-wrap {
+    flex-basis: 100%;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Quick Commands & Custom Command Bar
+   -------------------------------------------------------------------------- */
+.sv-con-cmd-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  background: var(--sv-card-bg);
+  border-bottom: 1px solid var(--sv-border);
+  min-width: 0;
+}
+
+.sv-con-presets {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sv-con-cmd-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sv-muted);
+  margin-right: 2px;
+}
+
+.sv-con-preset-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+  color: var(--sv-ink-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sv-con-preset-btn.is-active {
+  border-color: var(--sv-primary);
+  background: var(--sv-emerald-soft);
+  color: var(--sv-emerald-ink);
+}
+
+.sv-con-preset-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) {
+  .sv-con-preset-btn:not(:disabled):hover {
+    background: var(--sv-hover);
+    color: var(--sv-ink);
+  }
+}
+
+.sv-con-cmd-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 240px;
+  min-width: 0;
+  max-width: 420px;
+}
+
+.sv-con-cmd-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+  color: var(--sv-ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
+.sv-con-cmd-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.sv-con-cmd-input:focus {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: -1px;
+}
+
+.sv-con-run-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+  color: var(--sv-ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sv-con-run-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Fullscreen Exit Button */
+.sv-con-exit-fs-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-bg);
+  color: var(--sv-ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sv-con-kbd-hint {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--sv-muted);
+}
+
+/* Inline Disconnect Overlay */
+.sv-con-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(11, 15, 20, 0.72);
+  backdrop-filter: blur(2px);
+  z-index: 4;
+}
+
+.sv-con-overlay-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(360px, 100%);
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #141b24;
+  color: #e6edf3;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.45);
+}
+
+.sv-con-overlay-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+}
+
+.sv-con-overlay-head strong {
+  flex: 1;
+}
+
+.sv-con-overlay-close {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #9aa6b2;
+  cursor: pointer;
+}
+
+.sv-con-overlay-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: #9aa6b2;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.sv-con-overlay-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }

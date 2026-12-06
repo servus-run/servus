@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { hasVerifiedDatabaseMounts } from './restore-source-volume.js';
 
 type DatabaseKind = 'postgres' | 'mariadb' | 'mysql' | 'mongodb';
 const identifier = /^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,62}$/;
@@ -56,7 +57,7 @@ export async function importDatabaseCandidate(options: {
     const volumeName = `panel-restore-${options.operationId}`;
     const mounts = info.Mounts;
     const tmpfs = info.HostConfig.Tmpfs ?? {}, ephemeral = Object.keys(tmpfs).length === 1 && tmpfs['/run/secrets'] === 'rw,noexec,nosuid,nodev,size=1m,mode=0700';
-    if (!Array.isArray(mounts) || !ephemeral || mounts.length !== 1 || !mounts.some(mount => mount.Type === 'volume' && mount.Name === volumeName && mount.Destination === dataPath && mount.RW === true)) throw new Error('Candidate mounts not verified.');
+    if (!ephemeral || !hasVerifiedDatabaseMounts(mounts, volumeName, dataPath)) throw new Error('Candidate mounts not verified.');
     const volume = await inspect(['volume', 'inspect', volumeName]) as { Name?: string; Labels?: Record<string,string> } | undefined;
     if (volume?.Name !== volumeName || volume.Labels?.['panel.restore.operation'] !== options.operationId || volume.Labels?.['panel.restore.purpose'] !== 'candidate') throw new Error('Candidate volume not verified.');
   } catch (error) { throw new DatabaseImportError('Database import candidate is not isolated.', false, { cause: error }); }

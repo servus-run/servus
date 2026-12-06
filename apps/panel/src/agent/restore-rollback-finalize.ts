@@ -27,7 +27,7 @@ export async function finalizeRestoreRollback(options:{docker:Docker;journal:Res
       if(info.Config.Labels?.['panel.owner']!=='self-hosted-panel'||info.Config.Labels?.['panel.restore.operation']!==options.operationId||info.Config.Labels?.['panel.restore.service']!==options.serviceId||info.HostConfig.NetworkMode!=='none')throw new Error('Restore candidate cannot be verified.');
       if(info.State.Running)await container.stop({t:10});
       const stopped=await container.inspect();if(stopped.Id!==info.Id||stopped.State.Running)throw new Error('Restore candidate did not stop.');
-      await container.remove();
+      await container.remove({ v: true });
     } else if(info.State.Running||info.Config.Labels?.['panel.owner']!=='self-hosted-panel'||info.Config.Labels?.['panel.service']!==options.serviceId||info.Config.Labels?.['com.docker.swarm.service.name']!==name)throw new Error('Retained database volume has an unexpected attachment.');
   }
   await verifyService();await verifyCandidateVolume();

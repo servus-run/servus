@@ -113,6 +113,13 @@ export function CreateService({
   const github = useGithubConnection(admin);
   const hostDomain = useHostDomain();
   const automaticDomain = hostDomain.data?.ready === true;
+  const hasAssignedHostDomain = Boolean(hostDomain.data?.enabled && hostDomain.data?.hostname);
+  const canAutoAssignDomain = automaticDomain || hasAssignedHostDomain;
+  const isRemoteHost =
+    typeof window !== "undefined" &&
+    !["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname) &&
+    !window.location.hostname.endsWith(".localhost");
+  const defaultLocalFallback = !canAutoAssignDomain && !isRemoteHost ? `${serviceName}.localhost` : "";
   const [gitUsername, setGitUsername] = useState("");
   const [gitToken, setGitToken] = useState("");
   const [branch, setBranch] = useState("main");
@@ -195,9 +202,9 @@ export function CreateService({
           (source.type !== "image"
             ? "panel-build:pending"
             : kinds.find((item) => item.kind === kind)!.image),
-        ...(kind === "app" && automaticDomain && !hostname
+        ...(kind === "app" && canAutoAssignDomain && !hostname
           ? {}
-          : { hostname: hostname || `${serviceName}.localhost` }),
+          : { hostname: hostname || defaultLocalFallback }),
         port,
         replicas: 1,
         ...(kind === "app" && sourceType === "image" && registry.registryEnabled
@@ -681,13 +688,15 @@ export function CreateService({
                     <input
                       name="hostname"
                       className="mono"
-                      value={hostname || (automaticDomain ? "" : `${serviceName}.localhost`)}
+                      value={hostname || defaultLocalFallback}
                       onChange={(event) => setHostname(event.target.value)}
-                      required={!automaticDomain}
+                      required={!canAutoAssignDomain}
                       placeholder={
-                        automaticDomain
+                        canAutoAssignDomain
                           ? "Leave blank for an automatic HTTPS address"
-                          : `${serviceName}.localhost`
+                          : isRemoteHost
+                            ? "app.example.com"
+                            : `${serviceName}.localhost`
                       }
                       autoCapitalize="none"
                       autoCorrect="off"
@@ -697,7 +706,11 @@ export function CreateService({
                     <small id="service-hostname-help">
                       {automaticDomain
                         ? `Leave blank to use an automatic address under ${hostDomain.data?.hostname}. Enter a custom domain to use your own DNS.`
-                        : "Point this domain to your server. A .localhost address is for local use."}
+                        : hasAssignedHostDomain
+                          ? `HTTPS domain ${hostDomain.data?.hostname} is finalizing TLS sync; leaving blank assigns a subdomain under it.`
+                          : isRemoteHost
+                            ? "Point a domain you own to this server IPv4 address (for example app.example.com)."
+                            : "Point this domain to your server. A .localhost address is for local use."}
                     </small>
                   </label>
                   <label>
@@ -823,7 +836,11 @@ export function CreateService({
                     : hostname ||
                       (automaticDomain
                         ? `Automatic HTTPS address under ${hostDomain.data?.hostname}, assigned on creation`
-                        : `${serviceName}.localhost (local use)`)}
+                        : hasAssignedHostDomain
+                          ? `Automatic address under ${hostDomain.data?.hostname} (TLS syncing)`
+                          : isRemoteHost
+                            ? "Enter your domain to route external HTTP/HTTPS"
+                            : `${serviceName}.localhost (local use)`)}
                 </dd>
               </div>
               <div>

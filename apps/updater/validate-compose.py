@@ -64,7 +64,18 @@ try:
         service = services[name]
         common = {"restart", "command", "entrypoint", "environment", "image", "init", "networks", "volumes"}
         specific = {"agent": {"group_add", "healthcheck"}, "api": {"depends_on", "healthcheck", "ports"}, "worker": {"depends_on"}}
-        if not isinstance(service, dict) or set(service) != common | specific[name]: raise ValueError()
+        optional_keys = {"cpu_shares", "oom_score_adj", "pids_limit"}
+        required_keys = common | specific[name]
+        if not isinstance(service, dict) or not required_keys.issubset(service) or (set(service) - (required_keys | optional_keys)): raise ValueError()
+        if "cpu_shares" in service:
+            v = service["cpu_shares"]
+            if not isinstance(v, int) or isinstance(v, bool) or not 2 <= v <= 262144: raise ValueError()
+        if "oom_score_adj" in service:
+            v = service["oom_score_adj"]
+            if not isinstance(v, int) or isinstance(v, bool) or not -1000 <= v <= 1000: raise ValueError()
+        if "pids_limit" in service:
+            v = service["pids_limit"]
+            if not isinstance(v, int) or isinstance(v, bool) or not 16 <= v <= 65536: raise ValueError()
         if service.get("image") != sys.argv[2] or service.get("entrypoint") != ["/bin/sh", "/app/lifecycle-gate.sh"] or service.get("command") != [command]: raise ValueError()
         if service.get("restart") != "unless-stopped" or service.get("init") is not True or service.get("networks") not in ({"default": None}, {"default": {}}): raise ValueError()
         environment = {"PANEL_DATA_DIR": data_dir, "PANEL_INGRESS_PORT": ingress, "PANEL_SUPERVISOR_SOCKET": "/run/servus-supervisor/socket", "PANEL_SUPERVISOR_SECRET_FILE": "/run/servus-control/token"}

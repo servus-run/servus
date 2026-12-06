@@ -68,6 +68,11 @@ export interface ServiceConfiguration {
   domains?: DomainConfig[]; redirects?: ServiceRedirectRule[]; mounts?: MountConfig[]; resources?: ResourceConfig; database?: DatabaseConfig;
   databaseAccess?: import('./database-access.js').DatabaseAccess;
   registry?:import('./source-credentials.js').RegistryCredential|null;
+  command?: string[];
+  entrypoint?: string[];
+  user?: string;
+  workingDir?: string;
+  readOnly?: boolean;
   ports?: ServicePortConfig[];
   endpointMode?: 'vip' | 'dnsrr';
   healthcheck?: ServiceHealthcheckConfig;

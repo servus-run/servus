@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Globe2, ScanLine } from "lucide-react";
+import { Check, Copy, Globe2, ScanLine } from "lucide-react";
 import type { ConnectionInfo, Service } from "../shared/types.js";
 import { databasePortAllowed, normalizedDatabaseAccess } from "../shared/database-access.js";
 import { api } from "./api.js";
+import { useCopyFeedback } from "./clipboard.js";
 import { FeatureError, useServiceSave } from "./feature-ui.js";
 import "./DatabaseExternalAccess.css";
 
@@ -15,6 +16,7 @@ export function DatabaseExternalAccess({ service, connection, canManage, canReve
   password?: string;
 }) {
   const headingId = useId();
+  const { copiedKey, announcement: copyAnnouncement, copyValue } = useCopyFeedback();
   const saved = normalizedDatabaseAccess(service.databaseAccess);
   const deployed = connection?.externalAccess?.deployed;
   const host = connection?.externalAccess?.host;
@@ -27,6 +29,7 @@ export function DatabaseExternalAccess({ service, connection, canManage, canReve
     : connection?.runtimeVerified ? "Published" : "Last deployed";
 
   return <section className="database-external-access" aria-labelledby={headingId}>
+    <span className="sr-only" role="status" aria-live="polite">{copyAnnouncement}</span>
     <div className="database-external-heading">
       <h3 id={headingId}><Globe2 size={17} aria-hidden="true" />External access</h3>
       <span className="database-access-status" data-live={status === "Published"}>{status}</span>
@@ -34,8 +37,36 @@ export function DatabaseExternalAccess({ service, connection, canManage, canReve
     {canManage && <ExternalAccessForm key={service.id} service={service} headingId={headingId} />}
     {pending && <p className="database-access-pending" role="status">{saved.enabled ? `TCP port ${saved.publishedPort} saved.` : "Private access saved."} Deploy to apply the change.</p>}
     {deployed?.enabled && <>
-      <div className="detail-row"><span>External host</span><strong className="mono">{host ?? "Server hostname or IP"}</strong></div>
-      <div className="detail-row"><span>Published port</span><strong className="mono">{deployed.publishedPort}</strong></div>
+      <div className="detail-row">
+        <span>External host</span>
+        <span className="database-detail-copy">
+          <strong className="mono">{host ?? "Server hostname or IP"}</strong>
+          {host ? (
+            <button
+              type="button"
+              className="button button-small"
+              onClick={() => void copyValue("external-host", host, "External host")}
+            >
+              {copiedKey === "external-host" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+              {copiedKey === "external-host" ? "Copied" : "Copy"}
+            </button>
+          ) : null}
+        </span>
+      </div>
+      <div className="detail-row">
+        <span>Published port</span>
+        <span className="database-detail-copy">
+          <strong className="mono">{deployed.publishedPort}</strong>
+          <button
+            type="button"
+            className="button button-small"
+            onClick={() => void copyValue("external-port", String(deployed.publishedPort), "Published port")}
+          >
+            {copiedKey === "external-port" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+            {copiedKey === "external-port" ? "Copied" : "Copy"}
+          </button>
+        </span>
+      </div>
       {host && connection && canReveal && <DatabaseConnectionString label="External connection URL" kind={service.kind} connection={connection} host={host} port={deployed.publishedPort} password={password} />}
     </>}
     {connection?.runtimeVerified === false && deployed?.enabled && <p className="feature-helper">Live port mapping could not be verified.</p>}
@@ -50,13 +81,29 @@ export function DatabaseConnectionString({ label, kind, connection, host, port, 
   port: number;
   password?: string;
 }) {
+  const { copiedKey, announcement: copyAnnouncement, copyValue } = useCopyFeedback();
   const scheme = kind === "postgres" ? "postgresql" : kind === "redis" ? "redis" : kind === "mongodb" ? "mongodb" : "mysql";
   const address = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
   const suffix = kind === "mongodb" ? "?authSource=admin" : "";
   const url = password === undefined ? undefined : `${scheme}://${encodeURIComponent(connection.user)}:${encodeURIComponent(password)}@${address}:${port}/${encodeURIComponent(connection.database)}${suffix}`;
-  return <label className="database-connection-string">{label}
-    <input className="mono" type={url ? "text" : "password"} value={url ?? "************"} readOnly autoComplete="off" spellCheck={false} onFocus={event => { if (url) event.currentTarget.select(); }} />
-  </label>;
+  return <div className="database-connection-string">
+    <span className="sr-only" role="status" aria-live="polite">{copyAnnouncement}</span>
+    <label>{label}
+      <span className="database-connection-row">
+        <input className="mono" type={url ? "text" : "password"} value={url ?? "************"} readOnly autoComplete="off" spellCheck={false} onFocus={event => { if (url) event.currentTarget.select(); }} />
+        {url ? (
+          <button
+            type="button"
+            className="button button-small"
+            onClick={() => void copyValue("connection-url", url, label)}
+          >
+            {copiedKey === "connection-url" ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+            {copiedKey === "connection-url" ? "Copied" : "Copy"}
+          </button>
+        ) : null}
+      </span>
+    </label>
+  </div>;
 }
 
 type AccessDraft = { enabled: boolean; port: string; revision: number };
@@ -118,7 +165,7 @@ function ExternalAccessForm({ service, headingId }: { service: Service; headingI
         <label htmlFor={`${id}-port`}>External port</label>
         <div className="database-access-port-controls">
           <input id={`${id}-port`} name="publishedPort" ref={portInput} type="number" inputMode="numeric"
-            min={1024} max={65535} step={1} required value={port} placeholder="1024–65535"
+            min={1024} max={65535} step={1} required value={port} placeholder="1024-65535"
             disabled={save.isPending} onChange={(event) => update({ port: event.target.value })}
             aria-invalid={validationError ? true : undefined}
             aria-describedby={`${id}-port-help${validationError ? ` ${id}-port-error` : ""}`} />

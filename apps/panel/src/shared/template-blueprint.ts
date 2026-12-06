@@ -44,54 +44,71 @@ export type BlueprintCondition =
   | { any: BlueprintCondition[] };
 
 export const blueprintConditionSchema: z.ZodType<BlueprintCondition> = z.lazy(() =>
-  z.union([
-    z.object({ input: z.string().regex(keyNameRegex), equals: z.union([z.string(), z.number(), z.boolean()]) }).strict(),
-    z.object({ input: z.string().regex(keyNameRegex), notEquals: z.union([z.string(), z.number(), z.boolean()]) }).strict(),
-    z.object({ inputTruthy: z.string().regex(keyNameRegex) }).strict(),
-    z.object({ inputFalsy: z.string().regex(keyNameRegex) }).strict(),
-    z.object({ domainPresent: z.string().regex(slotKeyRegex) }).strict(),
-    z.object({ domainAbsent: z.string().regex(slotKeyRegex) }).strict(),
-    z.object({ all: z.array(blueprintConditionSchema).min(1).max(12) }).strict(),
-    z.object({ any: z.array(blueprintConditionSchema).min(1).max(12) }).strict(),
-  ]),
+  z.preprocess(
+    (raw) => {
+      if (raw && typeof raw === 'object' && !Array.isArray(raw) && 'domainAssigned' in raw && !('domainPresent' in raw)) {
+        const { domainAssigned, ...rest } = raw as Record<string, unknown>;
+        return { ...rest, domainPresent: domainAssigned };
+      }
+      return raw;
+    },
+    z.union([
+      z.object({ input: z.string().regex(keyNameRegex), equals: z.union([z.string(), z.number(), z.boolean()]) }).strict(),
+      z.object({ input: z.string().regex(keyNameRegex), notEquals: z.union([z.string(), z.number(), z.boolean()]) }).strict(),
+      z.object({ inputTruthy: z.string().regex(keyNameRegex) }).strict(),
+      z.object({ inputFalsy: z.string().regex(keyNameRegex) }).strict(),
+      z.object({ domainPresent: z.string().regex(slotKeyRegex) }).strict(),
+      z.object({ domainAbsent: z.string().regex(slotKeyRegex) }).strict(),
+      z.object({ all: z.array(blueprintConditionSchema).min(1).max(12) }).strict(),
+      z.object({ any: z.array(blueprintConditionSchema).min(1).max(12) }).strict(),
+    ]),
+  ),
 );
 
 export const blueprintInputOptionSchema = z
   .object({
     value: z.string().min(1).max(128),
-    label: z.string().min(1).max(80),
+    label: z.string().min(1).max(120),
   })
   .strict();
 
-export const blueprintInputSchema = z
-  .object({
-    key: z.string().regex(keyNameRegex),
-    label: z.string().min(1).max(80),
-    description: z.string().max(300).optional(),
-    type: z.enum(['text', 'email', 'password', 'select', 'boolean', 'number']),
-    required: z.boolean().optional(),
-    default: z.union([z.string().max(2048), z.number().finite(), z.boolean()]).optional(),
-    placeholder: z.string().max(200).optional(),
-    secret: z.boolean().optional(),
-    min: z.number().finite().optional(),
-    max: z.number().finite().optional(),
-    pattern: z.string().max(256).optional(),
-    options: z.array(blueprintInputOptionSchema).min(1).max(30).optional(),
-    group: z.enum(['basic', 'advanced']).optional(),
-  })
-  .strict()
-  .superRefine((item, ctx) => {
-    if (item.type === 'select' && !item.options?.length) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Select input "${item.key}" requires options.` });
+export const blueprintInputSchema = z.preprocess(
+  (raw) => {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as { group?: unknown }).group === 'general') {
+      return { ...(raw as Record<string, unknown>), group: 'basic' };
     }
-    if (item.pattern) {
-      try {
-        new RegExp(item.pattern);
-      } catch {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Input "${item.key}" has an invalid pattern.` });
+    return raw;
+  },
+  z
+    .object({
+      key: z.string().regex(keyNameRegex),
+      label: z.string().min(1).max(80),
+      description: z.string().max(300).optional(),
+      type: z.enum(['text', 'email', 'password', 'select', 'boolean', 'number']),
+      required: z.boolean().optional(),
+      default: z.union([z.string().max(2048), z.number().finite(), z.boolean()]).optional(),
+      placeholder: z.string().max(200).optional(),
+      secret: z.boolean().optional(),
+      min: z.number().finite().optional(),
+      max: z.number().finite().optional(),
+      pattern: z.string().max(256).optional(),
+      options: z.array(blueprintInputOptionSchema).min(1).max(30).optional(),
+      group: z.enum(['basic', 'advanced']).optional(),
+    })
+    .strict()
+    .superRefine((item, ctx) => {
+      if (item.type === 'select' && !item.options?.length) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Select input "${item.key}" requires options.` });
       }
-    }
-  });
+      if (item.pattern) {
+        try {
+          new RegExp(item.pattern);
+        } catch {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Input "${item.key}" has an invalid pattern.` });
+        }
+      }
+    }),
+);
 
 export const blueprintSecretSchema = z
   .object({
@@ -237,21 +254,22 @@ export const servusBlueprintSchema = z
     id: z.string().regex(blueprintIdRegex),
     name: z.string().min(1).max(80),
     tagline: z.string().min(1).max(160),
-    description: z.string().min(1).max(1000),
+    description: z.string().min(1).max(2000),
     category: blueprintCategorySchema,
-    tags: z.array(z.string().min(1).max(32)).max(12).default([]),
+    tags: z.array(z.string().min(1).max(40)).max(20).default([]),
     version: z.string().min(1).max(64),
     publisher: z.string().min(1).max(120),
-    icon: z.string().min(1).max(64).optional(),
+    icon: z.string().min(1).max(80).optional(),
     homepage: z.string().url().max(300).optional(),
     docsUrl: z.string().url().max(300).optional(),
     sourceUrl: z.string().url().max(300).optional(),
-    license: z.string().min(1).max(64).optional(),
-    setup: z.string().min(1).max(1000),
-    inputs: z.array(blueprintInputSchema).max(24).default([]),
-    secrets: z.array(blueprintSecretSchema).max(16).default([]),
-    domains: z.array(blueprintDomainSlotSchema).max(6).default([]),
-    profiles: z.array(blueprintResourceProfileSchema).min(1).max(5),
+    license: z.string().min(1).max(80).optional(),
+    minPanelVersion: z.string().regex(/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/).max(40).optional(),
+    setup: z.string().min(1).max(2000),
+    inputs: z.array(blueprintInputSchema).max(30).default([]),
+    secrets: z.array(blueprintSecretSchema).max(20).default([]),
+    domains: z.array(blueprintDomainSlotSchema).max(10).default([]),
+    profiles: z.array(blueprintResourceProfileSchema).min(1).max(6),
     defaultProfile: z.string().regex(profileIdRegex),
     files: z.array(blueprintConfigFileSchema).max(20).default([]),
     volumes: z.array(blueprintVolumeSchema).max(20).default([]),

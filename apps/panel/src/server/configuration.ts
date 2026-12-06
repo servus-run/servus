@@ -88,7 +88,10 @@ const deploymentStrategySchema = z.object({
   failureAction: z.enum(['rollback', 'pause', 'continue']).default('rollback'),
   monitorSeconds: z.number().int().min(5).max(300).default(15),
 }).strict();
-const fields={kind:kindSchema.optional(),source:sourceSchema.optional(),environment:z.array(envSchema).max(100).optional(),domains:z.array(domainSchema).max(20).optional(),redirects:z.array(serviceRedirectRuleSchema).max(20).optional(),mounts:z.array(mountSchema).max(20).optional(),resources:resourcesSchema.optional(),database:databaseSchema.optional(),databaseAccess:databaseAccessSchema.optional(),registry:registryCredentialSchema.nullable().optional(),ports:z.array(servicePortSchema).max(10).optional(),endpointMode:endpointModeSchema.optional(),healthcheck:healthcheckSchema.optional(),deploymentStrategy:deploymentStrategySchema.optional(),restartPolicy:restartPolicySchema.optional(),notes:notesSchema.optional()};
+const containerArgSchema = z.string().max(4096).refine(value => !value.includes('\0'), 'Container arguments cannot contain NUL bytes');
+const commandListSchema = z.array(containerArgSchema).max(64);
+const containerUserSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?$/, 'Invalid container user specification');
+const fields={kind:kindSchema.optional(),source:sourceSchema.optional(),environment:z.array(envSchema).max(100).optional(),domains:z.array(domainSchema).max(20).optional(),redirects:z.array(serviceRedirectRuleSchema).max(20).optional(),mounts:z.array(mountSchema).max(20).optional(),resources:resourcesSchema.optional(),database:databaseSchema.optional(),databaseAccess:databaseAccessSchema.optional(),registry:registryCredentialSchema.nullable().optional(),command:commandListSchema.optional(),entrypoint:commandListSchema.optional(),user:containerUserSchema.optional(),workingDir:targetSchema.optional(),readOnly:z.boolean().optional(),ports:z.array(servicePortSchema).max(10).optional(),endpointMode:endpointModeSchema.optional(),healthcheck:healthcheckSchema.optional(),deploymentStrategy:deploymentStrategySchema.optional(),restartPolicy:restartPolicySchema.optional(),notes:notesSchema.optional()};
 export const newServiceSchema=z.object({name:nameSchema,image:imageSchema.optional(),port:z.number().int().min(1).max(65535).optional(),hostname:hostnameSchema.optional(),replicas:z.number().int().min(1).max(5).default(1),...fields}).strict();
 export const servicePatchSchema=z.object({expectedRevision:z.number().int().positive(),image:imageSchema.optional(),port:z.number().int().min(1).max(65535).optional(),hostname:hostnameSchema.optional(),replicas:z.number().int().min(1).max(5).optional(),...fields,resources:resourcesSchema.nullable().optional()}).strict();
 
@@ -150,6 +153,9 @@ export function validateConfiguration(config: ServiceConfiguration & {replicas?:
   const hasWritableMount=(config.mounts??[]).some(mount=>!(mount.readOnly??(mount.type==='file')));
   if((kind!=='app'||hasWritableMount)&&config.deploymentStrategy?.order==='start-first')throw new AppError('STATEFUL_DEPLOYMENT_ORDER','Stateful services require stop-first deployment order',400);
   if(kind!=='app'&&config.source&&config.source.type!=='image')throw new AppError('DATABASE_SOURCE','Database services use managed images');
+  if(kind!=='app'&&(config.command!==undefined||config.entrypoint!==undefined||config.user!==undefined||config.workingDir!==undefined||config.readOnly!==undefined)) {
+    throw new AppError('DATABASE_RUNTIME_OVERRIDE','Managed database runtime commands and users are controlled by the panel',400);
+  }
   for(const env of config.environment??[]) {
     if(env.secretRef&&!env.secret)throw new AppError('SECRET_REFERENCE','Secret references require secret mode');
     if(kind!=='app'&&/^(POSTGRES_|MARIADB_|MYSQL_|REDIS_|MONGO_)/.test(env.name))throw new AppError('RESERVED_VARIABLE','Database connection variables are managed by the panel');
@@ -190,7 +196,29 @@ export function validateConfiguration(config: ServiceConfiguration & {replicas?:
 }
 
 export function configurationOf(input: ServiceConfiguration): ServiceConfiguration {
-  return {kind:input.kind??'app',source:input.source??{type:'image'},environment:input.environment??[],domains:input.domains,redirects:input.redirects,mounts:(input.mounts??[]).map(mount=>({...mount,readOnly:mount.readOnly??mount.type==='file'})),resources:input.resources,database:input.database,databaseAccess:input.databaseAccess,registry:input.registry,ports:input.ports,endpointMode:input.endpointMode,healthcheck:input.healthcheck,deploymentStrategy:input.deploymentStrategy,restartPolicy:input.restartPolicy,notes:input.notes};
+  return {
+    kind:input.kind??'app',
+    source:input.source??{type:'image'},
+    environment:input.environment??[],
+    domains:input.domains,
+    redirects:input.redirects,
+    mounts:(input.mounts??[]).map(mount=>({...mount,readOnly:mount.readOnly??mount.type==='file'})),
+    resources:input.resources,
+    database:input.database,
+    databaseAccess:input.databaseAccess,
+    registry:input.registry,
+    ...(input.command!==undefined?{command:input.command}:{}),
+    ...(input.entrypoint!==undefined?{entrypoint:input.entrypoint}:{}),
+    ...(input.user!==undefined?{user:input.user}:{}),
+    ...(input.workingDir!==undefined?{workingDir:input.workingDir}:{}),
+    ...(input.readOnly!==undefined?{readOnly:input.readOnly}:{}),
+    ports:input.ports,
+    endpointMode:input.endpointMode,
+    healthcheck:input.healthcheck,
+    deploymentStrategy:input.deploymentStrategy,
+    restartPolicy:input.restartPolicy,
+    notes:input.notes,
+  };
 }
 
 export function parseServicePatch(value:unknown): ServicePatch { return servicePatchSchema.parse(value); }

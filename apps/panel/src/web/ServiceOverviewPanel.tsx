@@ -1,16 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
+  ArrowUpCircle,
   ArrowUpRight,
   Check,
   ChevronRight,
   Copy,
   Cpu,
   ExternalLink,
+  Eye,
+  EyeOff,
+  GitCompare,
   Globe2,
   HardDrive,
   KeyRound,
   Layers3,
+  Pencil,
   ShieldCheck,
 } from "lucide-react";
 import type {
@@ -21,10 +27,26 @@ import type {
   ServiceMetrics,
   ServiceSecurityResponse,
 } from "../shared/types.js";
+import {
+  appendBlueprintStackMarker,
+  compareBlueprintStackImages,
+  parseBlueprintStackMeta,
+  stripBlueprintStackMarker,
+} from "../shared/blueprint-stack.js";
+import { api, errorMessage } from "./api.js";
 import { applicationUrl } from "./application-url.js";
+import { useCopyFeedback } from "./clipboard.js";
 import { DatabaseAdminTools } from "./DatabaseAdminTools.js";
+import { FeatureError, useDirtyFormGuard, useServiceSave } from "./feature-ui.js";
 import { DatabaseConnection } from "./ServiceFeatures.js";
 import "./ServiceOverviewPanel.css";
+
+interface CatalogTemplateSummary {
+  id: string;
+  name: string;
+  version: string;
+  serviceSummaries?: Array<{ name: string; image: string; isDatabase?: boolean }>;
+}
 
 export interface ServiceOverviewPanelProps {
   service: Service;
@@ -154,36 +176,165 @@ export function ServiceOverviewPanel({
   admin,
   canWrite,
 }: ServiceOverviewPanelProps) {
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [copyAnnouncement, setCopyAnnouncement] = useState("");
-  const copyTimerRef = useRef<number | null>(null);
+  const client = useQueryClient();
+  const { copiedKey, failedKey, announcement: copyAnnouncement, copyValue, reportFailure } = useCopyFeedback();
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<string, string>>({});
+  const [pendingReveal, setPendingReveal] = useState<string | null>(null);
+  const [revealError, setRevealError] = useState<string | null>(null);
+
+  const blueprintMeta = useMemo(() => parseBlueprintStackMeta(service.notes), [service.notes]);
+  const cleanNotes = useMemo(() => stripBlueprintStackMarker(service.notes), [service.notes]);
+  const [editingNotes, setEditingNotes] = useState(false);
+  const [notesDraft, setNotesDraft] = useState(cleanNotes);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [upgradeResult, setUpgradeResult] = useState<string | null>(null);
+
+  const notesDirty = editingNotes && notesDraft.trim() !== cleanNotes;
+  useDirtyFormGuard(notesDirty);
+  const saveNotes = useServiceSave(service, undefined, notesDirty);
 
   useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
+    setEditingNotes(false);
+    setNotesDraft(cleanNotes);
+    saveNotes.reset();
+    setCompareOpen(false);
+    setUpgradeResult(null);
+  }, [service.id, service.revision, cleanNotes]);
+
+  const projectServicesQuery = useQuery({
+    queryKey: ["services", service.projectId],
+    queryFn: () => api<Service[]>(`/projects/${service.projectId}/services`),
+    enabled: Boolean(blueprintMeta),
+  });
+
+  const catalogTemplatesQuery = useQuery({
+    queryKey: ["application-templates"],
+    queryFn: () => api<{ templates: CatalogTemplateSummary[] }>("/templates"),
+    enabled: Boolean(blueprintMeta),
+    staleTime: 60_000,
+  });
+
+  const stackComparison = useMemo(() => {
+    if (!blueprintMeta) return null;
+    const template = catalogTemplatesQuery.data?.templates.find(
+      (item) => item.id === blueprintMeta.blueprintId,
+    );
+    if (!template || !template.serviceSummaries?.length) return null;
+    const allServices = projectServicesQuery.data ?? [service];
+    const stackServices = allServices.filter((candidate) => {
+      const meta = parseBlueprintStackMeta(candidate.notes);
+      return (
+        meta &&
+        meta.blueprintId === blueprintMeta.blueprintId &&
+        meta.stackId === blueprintMeta.stackId
+      );
+    });
+    const targets = stackServices.length > 0 ? stackServices : [service];
+    return compareBlueprintStackImages(
+      targets,
+      {
+        id: template.id,
+        name: template.name,
+        version: template.version,
+        images: template.serviceSummaries.map((entry) => entry.image),
+      },
+      blueprintMeta,
+    );
+  }, [blueprintMeta, catalogTemplatesQuery.data?.templates, projectServicesQuery.data, service]);
+
+  const upgradeStackMutation = useMutation({
+    mutationFn: async () => {
+      if (!stackComparison || !blueprintMeta) return 0;
+      const allServices = projectServicesQuery.data ?? [service];
+      const byId = new Map(allServices.map((item) => [item.id, item]));
+      let updatedCount = 0;
+
+      for (const diff of stackComparison.diffs) {
+        const svc = byId.get(diff.serviceId);
+        if (!svc) continue;
+        const shouldPatchImage = diff.changed && diff.upgradeSupported;
+        const shouldPatchVersion = stackComparison.versionChanged;
+        if (!shouldPatchImage && !shouldPatchVersion) continue;
+
+        const existingMeta = parseBlueprintStackMeta(svc.notes) ?? blueprintMeta;
+        const nextNotes = appendBlueprintStackMarker(svc.notes ?? undefined, {
+          ...existingMeta,
+          blueprintName: stackComparison.blueprintName,
+          version: stackComparison.catalogVersion,
+        });
+
+        await api<Service>(`/services/${encodeURIComponent(svc.id)}`, {
+          method: "PATCH",
+          body: {
+            expectedRevision: svc.revision,
+            ...(shouldPatchImage ? { image: diff.targetImage } : {}),
+            notes: nextNotes,
+          },
+        });
+        updatedCount += 1;
       }
-    };
-  }, []);
+      return updatedCount;
+    },
+    onSuccess: (count) => {
+      setUpgradeResult(
+        count > 0
+          ? `Updated ${count} stack ${count === 1 ? "service" : "services"} to catalog v${stackComparison?.catalogVersion ?? "latest"}. Deploy updated services to apply new images.`
+          : "All upgradable stack images are already aligned with the current catalog.",
+      );
+      void client.invalidateQueries({ queryKey: ["service", service.id] });
+      void client.invalidateQueries({ queryKey: ["services", service.projectId] });
+      void client.invalidateQueries({ queryKey: ["project", service.projectId] });
+      void client.invalidateQueries({ queryKey: ["configuration-changes", service.id] });
+    },
+  });
+
+  useEffect(() => {
+    setRevealedSecrets({});
+    setPendingReveal(null);
+    setRevealError(null);
+  }, [service.id, service.revision]);
 
   const copyText = async (key: string, value: string, label: string) => {
-    if (!navigator.clipboard?.writeText) {
-      setCopyAnnouncement(`Copy unavailable for ${label}`);
+    await copyValue(key, value, label);
+  };
+
+  const revealSecret = async (name?: string) => {
+    const token = name ?? "__all__";
+    setPendingReveal(token);
+    setRevealError(null);
+    try {
+      const response = await api<{ secrets: Record<string, string> }>(
+        `/services/${encodeURIComponent(service.id)}/environment/reveal`,
+        { method: "POST", body: name ? { name } : {} },
+      );
+      setRevealedSecrets((prev) => ({ ...prev, ...response.secrets }));
+      return response.secrets;
+    } catch (error) {
+      setRevealError(errorMessage(error));
+      return null;
+    } finally {
+      setPendingReveal((current) => (current === token ? null : current));
+    }
+  };
+
+  const copySecret = async (name: string) => {
+    const existing = revealedSecrets[name];
+    if (existing !== undefined) {
+      await copyValue(`secret-${name}`, existing, name);
       return;
     }
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopiedKey(key);
-      setCopyAnnouncement(`${label} copied to clipboard`);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopiedKey((current) => (current === key ? null : current));
-        copyTimerRef.current = null;
-      }, 1500);
-    } catch {
-      setCopyAnnouncement(`Failed to copy ${label}`);
+    const fetched = await api<{ secrets: Record<string, string> }>(
+      `/services/${encodeURIComponent(service.id)}/environment/reveal`,
+      { method: "POST", body: { name } },
+    ).catch((error) => {
+      setRevealError(errorMessage(error));
+      return null;
+    });
+    const secretValue = fetched?.secrets[name];
+    if (secretValue !== undefined) {
+      await copyValue(`secret-${name}`, secretValue, name);
+    } else {
+      reportFailure(`secret-${name}`, name);
     }
   };
 
@@ -230,7 +381,13 @@ export function ServiceOverviewPanel({
         : "always";
 
   const envVars = service.environment ?? [];
+  const secretEnvs = envVars.filter(
+    (entry): entry is typeof entry & { secretRef: string } =>
+      Boolean(entry.secret && entry.secretRef),
+  );
   const secretCount = envVars.filter((entry) => entry.secret || entry.secretRef).length;
+  const allSecretsRevealed =
+    secretEnvs.length > 0 && secretEnvs.every((entry) => revealedSecrets[entry.name] !== undefined);
   const envValue =
     envVars.length === 0
       ? "None"
@@ -445,7 +602,7 @@ export function ServiceOverviewPanel({
             <div className="detail-row">
               <span>Container port</span>
               <strong className="mono">
-                {containerPorts.length ? containerPorts.join(", ") : "—"}
+                {containerPorts.length ? containerPorts.join(", ") : "-"}
               </strong>
             </div>
 
@@ -658,14 +815,275 @@ export function ServiceOverviewPanel({
             </div>
           ) : null}
 
-          {service.notes?.trim() ? (
+          {cleanNotes || canWrite || blueprintMeta ? (
             <div className="sv-overview-notes">
-              <span className="sv-overview-notes-label">Notes</span>
-              <p>{service.notes.trim()}</p>
+              <div className="sv-overview-notes-head">
+                <div className="sv-overview-inline-group">
+                  <span className="sv-overview-notes-label">Notes</span>
+                  {blueprintMeta ? (
+                    <span className="sv-overview-badge">
+                      Blueprint: {blueprintMeta.blueprintName ?? blueprintMeta.blueprintId}
+                      {blueprintMeta.version ? ` v${blueprintMeta.version}` : ""}
+                    </span>
+                  ) : null}
+                </div>
+                {canWrite && !editingNotes ? (
+                  <button
+                    type="button"
+                    className="button button-small"
+                    onClick={() => {
+                      saveNotes.reset();
+                      setNotesDraft(cleanNotes);
+                      setEditingNotes(true);
+                    }}
+                  >
+                    <Pencil size={12} aria-hidden="true" />
+                    {cleanNotes ? "Edit notes" : "Add notes"}
+                  </button>
+                ) : null}
+              </div>
+
+              {editingNotes ? (
+                <form
+                  className="sv-overview-notes-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!canWrite || !notesDirty) return;
+                    const trimmed = notesDraft.trim();
+                    const nextNotes = blueprintMeta
+                      ? appendBlueprintStackMarker(trimmed, blueprintMeta)
+                      : trimmed;
+                    saveNotes.mutate(
+                      { notes: nextNotes },
+                      {
+                        onSuccess: () => {
+                          setEditingNotes(false);
+                        },
+                      },
+                    );
+                  }}
+                >
+                  <textarea
+                    rows={3}
+                    maxLength={3800}
+                    value={notesDraft}
+                    disabled={saveNotes.isPending}
+                    placeholder="Document architecture notes, runbook hints, or ownership..."
+                    onChange={(event) => {
+                      saveNotes.reset();
+                      setNotesDraft(event.target.value);
+                    }}
+                  />
+                  <FeatureError error={saveNotes.error} />
+                  <div className="sv-overview-notes-actions">
+                    <button
+                      type="button"
+                      className="button button-small"
+                      disabled={saveNotes.isPending}
+                      onClick={() => {
+                        saveNotes.reset();
+                        setNotesDraft(cleanNotes);
+                        setEditingNotes(false);
+                      }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="button button-primary button-small"
+                      disabled={saveNotes.isPending || !notesDirty}
+                    >
+                      {saveNotes.isPending ? "Saving..." : "Save notes"}
+                    </button>
+                  </div>
+                </form>
+              ) : cleanNotes ? (
+                <p>{cleanNotes}</p>
+              ) : (
+                <p className="sv-overview-notes-empty">
+                  No notes recorded for this service yet.
+                </p>
+              )}
+
+              {stackComparison ? (
+                <div className="sv-overview-blueprint-bar">
+                  <div className="sv-overview-blueprint-actions">
+                    <button
+                      type="button"
+                      className="button button-small"
+                      onClick={() => setCompareOpen((open) => !open)}
+                    >
+                      <GitCompare size={13} aria-hidden="true" />
+                      {compareOpen ? "Hide blueprint comparison" : "Compare blueprint version"}
+                    </button>
+                    {canWrite && (stackComparison.hasUpgradableChanges || stackComparison.versionChanged) ? (
+                      <button
+                        type="button"
+                        className="button button-primary button-small"
+                        disabled={upgradeStackMutation.isPending}
+                        onClick={() => {
+                          setUpgradeResult(null);
+                          upgradeStackMutation.mutate();
+                        }}
+                      >
+                        <ArrowUpCircle size={13} aria-hidden="true" />
+                        {upgradeStackMutation.isPending ? "Upgrading stack..." : "Upgrade stack images"}
+                      </button>
+                    ) : null}
+                  </div>
+                  <FeatureError error={upgradeStackMutation.error} />
+                  {upgradeResult ? (
+                    <p className="sv-overview-blueprint-feedback">{upgradeResult}</p>
+                  ) : null}
+                  {compareOpen ? (
+                    <div className="sv-overview-blueprint-diff">
+                      <div className="sv-overview-blueprint-meta">
+                        <span>
+                          Deployed: <strong className="mono">{stackComparison.deployedVersion ?? "unknown"}</strong>
+                        </span>
+                        <span>
+                          Catalog: <strong className="mono">{stackComparison.catalogVersion}</strong>
+                        </span>
+                      </div>
+                      <ul className="sv-overview-blueprint-list">
+                        {stackComparison.diffs.map((diff) => (
+                          <li key={diff.serviceId} className="sv-overview-blueprint-item">
+                            <strong className="mono">{diff.serviceName}</strong>
+                            <span className="mono">{diff.currentImage}</span>
+                            <span>-&gt;</span>
+                            <span className="mono">{diff.targetImage}</span>
+                            {!diff.changed ? (
+                              <span className="sv-overview-badge">Up to date</span>
+                            ) : diff.upgradeSupported ? (
+                              <span className="sv-overview-badge is-warn">Update ready</span>
+                            ) : (
+                              <span className="sv-overview-badge is-warn">
+                                Database upgrade requires migration
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
         </article>
       </div>
+
+      {!database && canWrite && secretEnvs.length > 0 ? (
+        <article className="surface details-card sv-overview-card sv-overview-credentials-card">
+          <div className="sv-overview-card-header">
+            <div className="card-heading">
+              <KeyRound size={18} aria-hidden="true" />
+              <h2>Application credentials</h2>
+            </div>
+            <div className="sv-overview-header-actions">
+              <button
+                type="button"
+                className="button button-small"
+                disabled={pendingReveal === "__all__"}
+                onClick={() => {
+                  if (allSecretsRevealed) {
+                    setRevealedSecrets({});
+                    setRevealError(null);
+                  } else {
+                    void revealSecret();
+                  }
+                }}
+              >
+                {allSecretsRevealed ? (
+                  <>
+                    <EyeOff size={14} aria-hidden="true" />
+                    Hide all
+                  </>
+                ) : (
+                  <>
+                    <Eye size={14} aria-hidden="true" />
+                    {pendingReveal === "__all__" ? "Revealing..." : "Reveal all"}
+                  </>
+                )}
+              </button>
+              <Link
+                to="/services/$serviceId"
+                params={{ serviceId: service.id }}
+                search={{ tab: "environment" }}
+                className="sv-overview-card-link"
+              >
+                Manage <ArrowUpRight size={13} aria-hidden="true" />
+              </Link>
+            </div>
+          </div>
+
+          {revealError ? (
+            <p className="error-notice" role="alert">
+              {revealError}
+            </p>
+          ) : null}
+
+          <div className="sv-overview-secret-list">
+            {secretEnvs.map((entry) => {
+              const secretKey = `secret-${entry.name}`;
+              const revealedValue = revealedSecrets[entry.name];
+              const isRevealed = revealedValue !== undefined;
+              const isCopied = copiedKey === secretKey;
+              const isFailed = failedKey === secretKey;
+
+              return (
+                <div className="sv-overview-secret-row" key={entry.name}>
+                  <span className="sv-overview-secret-name mono">{entry.name}</span>
+                  <code className="sv-overview-secret-value mono">
+                    {isRevealed ? revealedValue : "••••••••••••"}
+                  </code>
+                  <div className="sv-overview-row-actions">
+                    <button
+                      type="button"
+                      className="sv-copy-icon-btn"
+                      aria-label={isRevealed ? `Hide secret ${entry.name}` : `Reveal secret ${entry.name}`}
+                      title={isRevealed ? `Hide ${entry.name}` : `Reveal ${entry.name}`}
+                      disabled={pendingReveal === entry.name}
+                      onClick={() => {
+                        if (isRevealed) {
+                          setRevealedSecrets((prev) => {
+                            const next = { ...prev };
+                            delete next[entry.name];
+                            return next;
+                          });
+                        } else {
+                          void revealSecret(entry.name);
+                        }
+                      }}
+                    >
+                      {isRevealed ? (
+                        <EyeOff size={14} aria-hidden="true" />
+                      ) : (
+                        <Eye size={14} aria-hidden="true" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="sv-copy-icon-btn"
+                      data-copied={isCopied ? "" : undefined}
+                      data-failed={isFailed ? "" : undefined}
+                      aria-label={`Copy secret ${entry.name}`}
+                      title={isCopied ? "Copied" : isFailed ? "Copy failed" : `Copy ${entry.name}`}
+                      onClick={() => void copySecret(entry.name)}
+                    >
+                      {isCopied ? (
+                        <Check size={14} aria-hidden="true" />
+                      ) : (
+                        <Copy size={14} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </article>
+      ) : null}
 
       {database && canWrite ? (
         <div className="sv-overview-db-tools">

@@ -20,7 +20,11 @@ export type IconName =
   | 'key'
   | 'server'
   | 'github'
-  | 'chevron';
+  | 'chevron'
+  | 'sun'
+  | 'moon'
+  | 'search'
+  | 'book';
 
 const ICON_PATHS: Record<IconName, string> = {
   arrow: 'M5 12h14m-5-5 5 5-5 5',
@@ -48,6 +52,10 @@ const ICON_PATHS: Record<IconName, string> = {
   github:
     'M9 19c-4 1-4-2-6-2m12 5v-4a3 3 0 0 0-1-2c4 0 7-2 7-6a5 5 0 0 0-2-4 5 5 0 0 0 0-4s-2-1-5 2a15 15 0 0 0-5 0C6 1 4 2 4 2a5 5 0 0 0 0 4 5 5 0 0 0-2 4c0 4 3 6 7 6a3 3 0 0 0-1 2v4',
   chevron: 'm9 5 7 7-7 7',
+  sun: 'M12 4v2m0 12v2m8-8h-2M6 12H4m12.95-4.95-1.41 1.41M8.46 15.54l-1.41 1.41m0-9.9 1.41 1.41m7.08 7.08 1.41 1.41M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z',
+  moon: 'M20.354 15.354A9 9 0 0 1 8.646 3.646 9.003 9.003 0 0 0 12 21a9.003 9.003 0 0 0 8.354-5.646Z',
+  search: 'm21 21-4.35-4.35M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z',
+  book: 'M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20',
 };
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {

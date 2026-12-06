@@ -6,17 +6,23 @@ import { randomUUID } from 'node:crypto';
 import { createRestoreCandidate } from '../../src/agent/restore-candidate.js';
 import { prepareRestoreCandidate } from '../../src/agent/restore-preparation.js';
 import { RestoreJournal } from '../../src/agent/restore-journal.js';
+import { hasVerifiedDatabaseMounts } from '../../src/agent/restore-source-volume.js';
 import Database from 'better-sqlite3';
 import { Readable } from 'node:stream';
 
 const cleanup: string[] = [], operationId = 'a'.repeat(32), sourceId = 'b'.repeat(64), candidateId = 'c'.repeat(64), imageId = `sha256:${'d'.repeat(64)}`;
 afterEach(() => { vi.unstubAllEnvs(); for (const dir of cleanup.splice(0)) rmSync(dir, { recursive: true, force: true }); });
-function fixture(kind: 'postgres' | 'mariadb' = 'postgres') {
+function fixture(kind: 'postgres' | 'mariadb' | 'mongodb' = 'postgres') {
   const dir = mkdtempSync(join(tmpdir(), 'restore-candidate-test-')); cleanup.push(dir);
   const dockerPath = join(dir, 'docker'); writeFileSync(dockerPath, '#!/bin/sh\nprintf "%s\\n" "$@" >> "$SERVUS_ARGS"\nif [ "$4" = "-i" ]; then cat >> "$SERVUS_SECRETS"; fi\nexit 0\n'); chmodSync(dockerPath, 0o700);
   vi.stubEnv('PATH', dir + delimiter + (process.env.PATH || '')); vi.stubEnv('SERVUS_ARGS', join(dir, 'args')); vi.stubEnv('SERVUS_SECRETS', join(dir, 'secret-input'));
   const serviceId = randomUUID(), password = 'synthetic-password-secret', rootPassword = 'synthetic-root-secret';
-  const source = { Id: sourceId, Image: imageId, State: { Running: true }, Config: { Labels: { 'panel.owner': 'self-hosted-panel', 'panel.service': serviceId, 'com.docker.swarm.service.name': `panel-app-${serviceId}` }, Env: kind === 'postgres' ? ['POSTGRES_DB=fixture', 'POSTGRES_USER=fixture'] : ['MARIADB_DATABASE=fixture', 'MARIADB_USER=fixture'] } };
+  const envByKind = {
+    postgres: ['POSTGRES_DB=fixture', 'POSTGRES_USER=fixture'],
+    mariadb: ['MARIADB_DATABASE=fixture', 'MARIADB_USER=fixture'],
+    mongodb: ['MONGO_INITDB_DATABASE=fixture', 'MONGO_INITDB_ROOT_USERNAME=fixture'],
+  };
+  const source = { Id: sourceId, Image: imageId, State: { Running: true }, Config: { Labels: { 'panel.owner': 'self-hosted-panel', 'panel.service': serviceId, 'com.docker.swarm.service.name': `panel-app-${serviceId}` }, Env: envByKind[kind] } };
   let volume: { Name: string; Labels: Record<string,string> } | undefined, spec: Record<string,unknown> | undefined;
   const candidate = { id: candidateId, start: vi.fn(async () => {}), inspect: vi.fn(async () => ({ Id: candidateId, State: { Running: true }, Config: { Labels: { 'panel.restore.operation': operationId } } })) };
   const docker = { getContainer: vi.fn(() => ({ inspect: async () => source })), getImage: vi.fn(() => ({ inspect: async () => ({ Id: imageId }) })),
@@ -28,7 +34,7 @@ function fixture(kind: 'postgres' | 'mariadb' = 'postgres') {
   return { dir, source, docker, journal, options, candidate, password, rootPassword, spec: () => spec };
 }
 
-for (const kind of ['postgres', 'mariadb'] as const) it(`creates an isolated ${kind} candidate without recording passwords in Docker metadata`, async () => {
+for (const kind of ['postgres', 'mariadb', 'mongodb'] as const) it(`creates an isolated ${kind} candidate without recording passwords in Docker metadata`, async () => {
   const f = fixture(kind), result = await createRestoreCandidate(f.options);
   expect(result).toEqual({ containerId: candidateId, volumeName: `panel-restore-${operationId}` });
   expect(f.candidate.start).toHaveBeenCalledOnce();
@@ -36,6 +42,29 @@ for (const kind of ['postgres', 'mariadb'] as const) it(`creates an isolated ${k
   expect(spec).toContain('"NetworkMode":"none"'); expect(spec).toContain('"/run/secrets":"rw,noexec,nosuid,nodev,size=1m,mode=0700"');
   expect(spec).not.toContain(f.password); expect(args).not.toContain(f.password); expect(secrets).toContain(f.password);
   if (kind === 'mariadb') { expect(spec).not.toContain(f.rootPassword); expect(args).not.toContain(f.rootPassword); expect(secrets).toContain(f.rootPassword); }
+  if (kind === 'mongodb') { expect(args).toContain('chmod 0711 /run/secrets'); expect(args).toContain('chgrp mongodb'); expect(args).toContain('chmod 0440'); }
+});
+
+it('verifies single database mounts and MongoDB anonymous configdb mounts while rejecting unexpected mounts', () => {
+  const volumeName = `panel-restore-${operationId}`;
+  const anonId = 'f'.repeat(64);
+  expect(hasVerifiedDatabaseMounts([{ Type: 'volume', Name: volumeName, Destination: '/data/db', RW: true }], volumeName, '/data/db')).toBe(true);
+  expect(hasVerifiedDatabaseMounts([
+    { Type: 'volume', Name: volumeName, Destination: '/data/db', RW: true },
+    { Type: 'volume', Name: anonId, Destination: '/data/configdb', RW: true },
+  ], volumeName, '/data/db')).toBe(true);
+  expect(hasVerifiedDatabaseMounts([
+    { Type: 'volume', Name: volumeName, Destination: '/data/db', RW: true },
+    { Type: 'volume', Name: 'custom-named-configdb', Destination: '/data/configdb', RW: true },
+  ], volumeName, '/data/db')).toBe(false);
+  expect(hasVerifiedDatabaseMounts([
+    { Type: 'bind', Name: anonId, Destination: '/data/configdb', RW: true },
+    { Type: 'volume', Name: volumeName, Destination: '/data/db', RW: true },
+  ], volumeName, '/data/db')).toBe(false);
+  expect(hasVerifiedDatabaseMounts([
+    { Type: 'volume', Name: volumeName, Destination: '/var/lib/postgresql/data', RW: true },
+    { Type: 'volume', Name: anonId, Destination: '/data/configdb', RW: true },
+  ], volumeName, '/var/lib/postgresql/data')).toBe(false);
 });
 
 it('rejects mismatched source identity before allocating a volume', async () => {

@@ -1,14 +1,53 @@
-import { Fragment, useId, useMemo, useState } from "react";
+import { Fragment, useEffect, useId, useMemo, useState } from "react";
 import { keepPreviousData, useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { Activity, Box, Database, Folder, Layers, RefreshCw, Search, X, Zap } from "lucide-react";
 import type { Project } from "../shared/types.js";
 import { api, errorMessage } from "./api.js";
-import { HostSparklines } from "./HostSparklines.js";
+import { formatBinaryBytes, HostSparklines } from "./HostSparklines.js";
 import { useI18n } from "./i18n.js";
-import { MonitorDockerEvents } from "./MonitorDockerEvents.js";
+import { MonitorDockerEvents, type EventTypeFilter } from "./MonitorDockerEvents.js";
 import { MonitorStoragePanel } from "./MonitorStoragePanel.js";
 import "./MonitorPage.css";
+import {
+  MONITOR_TABS,
+  MONITOR_SERVICE_SORT_KEYS,
+  MONITOR_STORAGE_SORT_KEYS,
+  MONITOR_SORT_KEYS,
+  MONITOR_SORT_DIRS,
+  MONITOR_EVENT_TYPES,
+  isServiceSortKey,
+  isStorageSortKey,
+  normalizeMonitorSearch,
+  buildMonitorSearchParams,
+  type MonitorTab,
+  type SortKey,
+  type StorageSortKey,
+  type MonitorSortKey,
+  type SortDir,
+  type MonitorEventType,
+  type MonitorSearchState,
+} from "./monitor-search.js";
+
+export {
+  MONITOR_TABS,
+  MONITOR_SERVICE_SORT_KEYS,
+  MONITOR_STORAGE_SORT_KEYS,
+  MONITOR_SORT_KEYS,
+  MONITOR_SORT_DIRS,
+  MONITOR_EVENT_TYPES,
+  isServiceSortKey,
+  isStorageSortKey,
+  normalizeMonitorSearch,
+  buildMonitorSearchParams,
+  type MonitorTab,
+  type SortKey,
+  type StorageSortKey,
+  type MonitorSortKey,
+  type SortDir,
+  type MonitorEventType,
+  type MonitorSearchState,
+};
 
 interface MonitorWorkloadItem {
   id: string;
@@ -32,6 +71,8 @@ interface MonitorProjectGroup {
   name: string;
   totalMemoryBytes: number;
   totalCpuPercent: number;
+  totalNetworkRxBytes: number;
+  totalNetworkTxBytes: number;
   workloads: MonitorWorkloadItem[];
 }
 
@@ -40,34 +81,21 @@ interface MonitorWorkloadsResponse {
   projects: MonitorProjectGroup[];
 }
 
-type SortKey = "name" | "state" | "cpuPercent" | "memoryBytes" | "memoryPercent" | "networkRxBytes" | "networkTxBytes";
-type SortDir = "ascending" | "descending";
+const NUMERIC_KEYS = new Set<SortKey>([
+  "cpuPercent",
+  "memoryBytes",
+  "memoryPercent",
+  "networkRxBytes",
+  "networkTxBytes",
+]);
 
-const SORT_LABELS: Record<SortKey, string> = {
-  name: "Name",
-  state: "Status",
-  cpuPercent: "CPU %",
-  memoryBytes: "Memory",
-  memoryPercent: "Memory %",
-  networkRxBytes: "Network In",
-  networkTxBytes: "Network Out",
-};
-
-const NUMERIC_KEYS = new Set<SortKey>(["cpuPercent", "memoryBytes", "memoryPercent", "networkRxBytes", "networkTxBytes"]);
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let value = bytes;
-  let idx = 0;
-  while (value >= 1024 && idx < units.length - 1) {
-    value /= 1024;
-    idx++;
-  }
-  return `${value.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
-}
-
-function compareWorkloads(a: MonitorWorkloadItem, b: MonitorWorkloadItem, key: SortKey, dir: SortDir, collator: Intl.Collator): number {
+function compareWorkloads(
+  a: MonitorWorkloadItem,
+  b: MonitorWorkloadItem,
+  key: SortKey,
+  dir: SortDir,
+  collator: Intl.Collator,
+): number {
   let diff = 0;
   if (key === "name") {
     diff = collator.compare(a.name, b.name);
@@ -93,13 +121,26 @@ function WorkloadIcon({ item }: { item: MonitorWorkloadItem }) {
   return <Box size={14} />;
 }
 
-function WorkloadRow({ item, showProjectPrefix }: { item: MonitorWorkloadItem; showProjectPrefix: boolean }) {
-  const memPct = item.memoryPercent !== null ? `${item.memoryPercent.toFixed(1)}%` : "—";
+function WorkloadRow({
+  item,
+  showProjectPrefix,
+  labels,
+}: {
+  item: MonitorWorkloadItem;
+  showProjectPrefix: boolean;
+  labels: Record<SortKey, string>;
+}) {
+  const memPct = item.memoryPercent !== null ? `${item.memoryPercent.toFixed(1)}%` : "-";
   return (
     <tr>
-      <td>
+      <td data-label={labels.name}>
         {item.kind === "compose" ? (
-          <Link to="/projects/$projectId" params={{ projectId: item.projectId }} className="sv-monitor-service-link">
+          <Link
+            to="/projects/$projectId"
+            params={{ projectId: item.projectId }}
+            search={{ tab: "compose", workload: item.id }}
+            className="sv-monitor-service-link"
+          >
             <span className={`sv-dot status-dot-${item.state}`} aria-hidden="true" />
             <span className="sv-monitor-service-icon" aria-hidden="true">
               <WorkloadIcon item={item} />
@@ -129,31 +170,112 @@ function WorkloadRow({ item, showProjectPrefix }: { item: MonitorWorkloadItem; s
           </Link>
         )}
       </td>
-      <td>
+      <td data-label={labels.state}>
         <span className={`badge status-${item.state}`}>
           <span className="status-dot" />
           {item.state.replaceAll("_", " ")}
         </span>
       </td>
-      <td className="mono">{item.cpuPercent.toFixed(1)}%</td>
-      <td className="mono">{formatBytes(item.memoryBytes)}</td>
-      <td className="mono">{memPct}</td>
-      <td className="mono">{formatBytes(item.networkRxBytes)}</td>
-      <td className="mono">{formatBytes(item.networkTxBytes)}</td>
+      <td className="mono" data-label={labels.cpuPercent}>{item.cpuPercent.toFixed(1)}%</td>
+      <td className="mono" data-label={labels.memoryBytes}>{formatBinaryBytes(item.memoryBytes)}</td>
+      <td className="mono" data-label={labels.memoryPercent}>{memPct}</td>
+      <td className="mono" data-label={labels.networkRxBytes}>{formatBinaryBytes(item.networkRxBytes)}</td>
+      <td className="mono" data-label={labels.networkTxBytes}>{formatBinaryBytes(item.networkTxBytes)}</td>
     </tr>
   );
 }
 
-export function MonitorPage({ projects: _projects, admin }: { projects?: Project[]; admin: boolean }) {
+export function MonitorPage({
+  projects: _projects,
+  admin,
+  searchState: controlledSearchState,
+  onSearchChange,
+}: {
+  projects?: Project[];
+  admin: boolean;
+  searchState?: MonitorSearchState;
+  onSearchChange?: (next: MonitorSearchState, options?: { replace?: boolean }) => void;
+}) {
   const { t, locale } = useI18n();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const routeSearch = useSearch({ strict: false }) as Record<string, unknown>;
   const tableCaptionId = useId();
-  const [tab, setTab] = useState<"services" | "events" | "storage">("services");
-  const [search, setSearch] = useState("");
-  const [groupByProject, setGroupByProject] = useState(true);
-  const [sortKey, setSortKey] = useState<SortKey>("memoryBytes");
-  const [sortDir, setSortDir] = useState<SortDir>("descending");
   const [sortAnnouncement, setSortAnnouncement] = useState("");
+
+  const normalizedSearch = useMemo(
+    () => normalizeMonitorSearch((controlledSearchState ?? routeSearch) as Record<string, unknown>, admin),
+    [controlledSearchState, routeSearch, admin],
+  );
+
+  const tab: MonitorTab = normalizedSearch.tab ?? "services";
+  const urlQuery = normalizedSearch.q ?? "";
+  const [searchInput, setSearchInput] = useState(urlQuery);
+  useEffect(() => {
+    setSearchInput((prev) => (prev.trim() === urlQuery.trim() ? prev : urlQuery));
+  }, [urlQuery]);
+
+  const groupByProject = normalizedSearch.group ?? true;
+  const sortKey: SortKey = isServiceSortKey(normalizedSearch.sort) ? normalizedSearch.sort : "memoryBytes";
+  const sortDir: SortDir = normalizedSearch.dir ?? "descending";
+  const storageSortKey: StorageSortKey = isStorageSortKey(normalizedSearch.sort) ? normalizedSearch.sort : "size";
+  const eventType: EventTypeFilter = normalizedSearch.eventType ?? "all";
+  const hideExec = normalizedSearch.hideExec ?? false;
+  const showUnmanaged = normalizedSearch.unmanaged ?? true;
+
+  const commitSearchPatch = (
+    patch: Partial<MonitorSearchState>,
+    options: { replace?: boolean } = { replace: true },
+  ) => {
+    const merged: MonitorSearchState = {
+      ...normalizedSearch,
+      ...patch,
+    };
+    const next = buildMonitorSearchParams(merged);
+    if (onSearchChange) {
+      onSearchChange(next, options);
+      return;
+    }
+    void navigate({
+      to: "/monitor",
+      search: next as never,
+      replace: options.replace ?? true,
+      resetScroll: false,
+    });
+  };
+
+  const switchTab = (nextTab: MonitorTab) => {
+    if (nextTab === tab) return;
+    commitSearchPatch(
+      {
+        tab: nextTab,
+        sort: undefined,
+        dir: undefined,
+      },
+      { replace: false },
+    );
+  };
+
+  const sortLabels: Record<SortKey, string> = {
+    name: t("monitor.name", "Name"),
+    state: t("monitor.status", "Status"),
+    cpuPercent: t("monitor.cpuPercent", "CPU %"),
+    memoryBytes: t("monitor.memory", "Memory"),
+    memoryPercent: t("monitor.memoryPercent", "Memory %"),
+    networkRxBytes: t("monitor.col.netRxTotal", "Net Rx (total)"),
+    networkTxBytes: t("monitor.col.netTxTotal", "Net Tx (total)"),
+  };
+
+  const sortTooltips: Partial<Record<SortKey, string>> = {
+    networkRxBytes: t(
+      "monitor.col.netRxTooltip",
+      "Cumulative bytes received over the container lifetime",
+    ),
+    networkTxBytes: t(
+      "monitor.col.netTxTooltip",
+      "Cumulative bytes transmitted over the container lifetime",
+    ),
+  };
 
   const collator = useMemo(() => new Intl.Collator(locale, { numeric: true, sensitivity: "base" }), [locale]);
 
@@ -161,6 +283,7 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
     queryKey: ["monitor-workloads"],
     queryFn: ({ signal }) => api<MonitorWorkloadsResponse>("/monitor/workloads", { signal }),
     refetchInterval: 10_000,
+    refetchIntervalInBackground: false,
     placeholderData: keepPreviousData,
   });
 
@@ -173,12 +296,11 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
     } else {
       nextDir = NUMERIC_KEYS.has(nextKey) ? "descending" : "ascending";
     }
-    setSortKey(nextKey);
-    setSortDir(nextDir);
-    setSortAnnouncement(`Sorted by ${SORT_LABELS[nextKey]}, ${nextDir}.`);
+    commitSearchPatch({ sort: nextKey, dir: nextDir });
+    setSortAnnouncement(`Sorted by ${sortLabels[nextKey]}, ${nextDir}.`);
   };
 
-  const normalizedQuery = search.trim().toLowerCase();
+  const normalizedQuery = searchInput.trim().toLowerCase();
 
   const { groupedRows, flatRows, totalWorkloads } = useMemo(() => {
     const groups = workloadsQuery.data?.projects ?? [];
@@ -200,10 +322,14 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
       const sortedWorkloads = [...matched].sort((a, b) => compareWorkloads(a, b, sortKey, sortDir, collator));
       const totalMemoryBytes = sortedWorkloads.reduce((acc, w) => acc + w.memoryBytes, 0);
       const totalCpuPercent = sortedWorkloads.reduce((acc, w) => acc + w.cpuPercent, 0);
+      const totalNetworkRxBytes = sortedWorkloads.reduce((acc, w) => acc + w.networkRxBytes, 0);
+      const totalNetworkTxBytes = sortedWorkloads.reduce((acc, w) => acc + w.networkTxBytes, 0);
       filteredGroups.push({
         ...group,
         totalMemoryBytes,
         totalCpuPercent,
+        totalNetworkRxBytes,
+        totalNetworkTxBytes,
         workloads: sortedWorkloads,
       });
       flat.push(...sortedWorkloads);
@@ -216,6 +342,12 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
       }
       if (sortKey === "cpuPercent") {
         const diff = a.totalCpuPercent - b.totalCpuPercent;
+        if (diff !== 0) return sortDir === "ascending" ? diff : -diff;
+      } else if (sortKey === "networkRxBytes") {
+        const diff = a.totalNetworkRxBytes - b.totalNetworkRxBytes;
+        if (diff !== 0) return sortDir === "ascending" ? diff : -diff;
+      } else if (sortKey === "networkTxBytes") {
+        const diff = a.totalNetworkTxBytes - b.totalNetworkTxBytes;
         if (diff !== 0) return sortDir === "ascending" ? diff : -diff;
       } else {
         const diff = a.totalMemoryBytes - b.totalMemoryBytes;
@@ -230,15 +362,17 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
 
   const renderSortHeader = (key: SortKey) => {
     const isSorted = sortKey === key;
+    const tooltip = sortTooltips[key];
     return (
-      <th scope="col" aria-sort={isSorted ? sortDir : undefined}>
+      <th scope="col" aria-sort={isSorted ? sortDir : undefined} title={tooltip}>
         <button
           type="button"
           className="sv-sort-btn"
           aria-description="Sortable"
+          title={tooltip}
           onClick={() => toggleSort(key)}
         >
-          <span>{SORT_LABELS[key]}</span>
+          <span>{sortLabels[key]}</span>
           <span className="sv-sort-indicator" aria-hidden="true">▲</span>
         </button>
       </th>
@@ -253,15 +387,15 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
 
       <HostSparklines />
 
-      <section className="sv-monitor-section" aria-label="Monitor views">
+      <section className="sv-monitor-section" aria-label={t("monitor.views", "Monitor views")}>
         <div className="sv-monitor-tabs-bar">
-          <div className="sv-segmented" role="tablist" aria-label="Monitor views">
+          <div className="sv-segmented" role="tablist" aria-label={t("monitor.views", "Monitor views")}>
             <button
               type="button"
               role="tab"
               aria-selected={tab === "services"}
               className={tab === "services" ? "is-active" : ""}
-              onClick={() => setTab("services")}
+              onClick={() => switchTab("services")}
             >
               {t("monitor.services", "Services")}
             </button>
@@ -272,7 +406,7 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
                   role="tab"
                   aria-selected={tab === "events"}
                   className={tab === "events" ? "is-active" : ""}
-                  onClick={() => setTab("events")}
+                  onClick={() => switchTab("events")}
                 >
                   {t("monitor.events", "Docker Events")}
                 </button>
@@ -281,7 +415,7 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
                   role="tab"
                   aria-selected={tab === "storage"}
                   className={tab === "storage" ? "is-active" : ""}
-                  onClick={() => setTab("storage")}
+                  onClick={() => switchTab("storage")}
                 >
                   {t("monitor.storage", "Storage")}
                 </button>
@@ -296,7 +430,7 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
                 onClick={() => void workloadsQuery.refetch()}
                 disabled={workloadsQuery.isFetching}
               >
-                <RefreshCw size={13} aria-hidden="true" /> Refresh
+                <RefreshCw size={13} aria-hidden="true" /> {t("common.refresh", "Refresh")}
               </button>
             </div>
           ) : tab === "storage" && admin ? (
@@ -307,10 +441,10 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
                 onClick={() => void queryClient.refetchQueries({ queryKey: ["monitor-storage"] })}
                 disabled={storageFetching}
               >
-                <RefreshCw size={13} aria-hidden="true" /> Refresh
+                <RefreshCw size={13} aria-hidden="true" /> {t("common.refresh", "Refresh")}
               </button>
               <Link to="/settings" hash="host-administration" className="button button-small">
-                Manage cleanup
+                {t("monitor.storage.manageCleanup", "Manage cleanup")}
               </Link>
             </div>
           ) : null}
@@ -321,7 +455,7 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
             workloadsQuery.error && !workloadsQuery.data ? (
               <div className="error-notice" role="alert">{errorMessage(workloadsQuery.error)}</div>
             ) : workloadsQuery.isPending && !workloadsQuery.data ? (
-              <p className="servus-help">Loading service metrics…</p>
+              <p className="servus-help">{t("monitor.loadingMetrics", "Loading service metrics...")}</p>
             ) : totalWorkloads > 0 ? (
               <>
                 <div className="sv-monitor-toolbar">
@@ -329,17 +463,24 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
                     <Search size={14} aria-hidden="true" />
                     <input
                       type="search"
-                      value={search}
-                      onChange={(event) => setSearch(event.target.value)}
-                      placeholder="Filter by project, service, or status…"
-                      aria-label="Filter monitored workloads"
+                      value={searchInput}
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        setSearchInput(next);
+                        commitSearchPatch({ q: next.trim() ? next : undefined });
+                      }}
+                      placeholder={t("monitor.filterPlaceholder", "Filter by project, service, or status...")}
+                      aria-label={t("monitor.filterAria", "Filter monitored workloads")}
                     />
-                    {search ? (
+                    {searchInput ? (
                       <button
                         type="button"
                         className="sv-activity-clear-btn"
-                        onClick={() => setSearch("")}
-                        aria-label="Clear filter"
+                        onClick={() => {
+                          setSearchInput("");
+                          commitSearchPatch({ q: undefined });
+                        }}
+                        aria-label={t("monitor.clearFilter", "Clear filter")}
                       >
                         <X size={13} aria-hidden="true" />
                       </button>
@@ -349,7 +490,7 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
                     <input
                       type="checkbox"
                       checked={groupByProject}
-                      onChange={(event) => setGroupByProject(event.target.checked)}
+                      onChange={(event) => commitSearchPatch({ group: event.target.checked })}
                     />
                     {t("monitor.groupByProject", "Group by project")}
                   </label>
@@ -362,13 +503,15 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
                 {flatRows.length === 0 ? (
                   <div className="sv-empty-inline">
                     <Activity size={20} aria-hidden="true" />
-                    <span>No workloads match "{search.trim()}".</span>
+                    <span>
+                      {t("monitor.noWorkloadsMatch", "No workloads match")} "{searchInput.trim()}".
+                    </span>
                   </div>
                 ) : (
                   <div className="sv-table-region" role="region" aria-labelledby={tableCaptionId} tabIndex={0}>
                     <table className="sv-data-table">
                       <caption id={tableCaptionId} className="sv-sr-only">
-                        Service and Compose workload resource usage
+                        {t("monitor.tableCaption", "Service and Compose workload resource usage")}
                       </caption>
                       <thead>
                         <tr>
@@ -386,7 +529,7 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
                           ? groupedRows.map((group) => (
                               <Fragment key={group.id}>
                                 <tr className="sv-monitor-group-row">
-                                  <td colSpan={2}>
+                                  <td colSpan={2} data-label={sortLabels.name}>
                                     <Link
                                       to="/projects/$projectId"
                                       params={{ projectId: group.id }}
@@ -395,21 +538,46 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
                                       <Folder size={14} aria-hidden="true" />
                                       <span>{group.name}</span>
                                       <span className="servus-help" style={{ marginLeft: 6, fontWeight: 400 }}>
-                                        ({group.workloads.length} {group.workloads.length === 1 ? "workload" : "workloads"})
+                                        ({group.workloads.length}{" "}
+                                        {group.workloads.length === 1
+                                          ? t("monitor.workloadSingular", "workload")
+                                          : t("monitor.workloadPlural", "workloads")})
                                       </span>
                                     </Link>
                                   </td>
-                                  <td className="mono">{group.totalCpuPercent.toFixed(1)}%</td>
-                                  <td className="mono">{formatBytes(group.totalMemoryBytes)}</td>
-                                  <td colSpan={3} />
+                                  <td className="mono" data-label={sortLabels.cpuPercent}>
+                                    {group.totalCpuPercent.toFixed(1)}%
+                                  </td>
+                                  <td className="mono" data-label={sortLabels.memoryBytes}>
+                                    {formatBinaryBytes(group.totalMemoryBytes)}
+                                  </td>
+                                  <td className="mono" data-label={sortLabels.memoryPercent}>
+                                    -
+                                  </td>
+                                  <td className="mono" data-label={sortLabels.networkRxBytes}>
+                                    {formatBinaryBytes(group.totalNetworkRxBytes)}
+                                  </td>
+                                  <td className="mono" data-label={sortLabels.networkTxBytes}>
+                                    {formatBinaryBytes(group.totalNetworkTxBytes)}
+                                  </td>
                                 </tr>
                                 {group.workloads.map((item) => (
-                                  <WorkloadRow key={`${item.kind}:${item.id}`} item={item} showProjectPrefix={false} />
+                                  <WorkloadRow
+                                    key={`${item.kind}:${item.id}`}
+                                    item={item}
+                                    showProjectPrefix={false}
+                                    labels={sortLabels}
+                                  />
                                 ))}
                               </Fragment>
                             ))
                           : flatRows.map((item) => (
-                              <WorkloadRow key={`${item.kind}:${item.id}`} item={item} showProjectPrefix={true} />
+                              <WorkloadRow
+                                key={`${item.kind}:${item.id}`}
+                                item={item}
+                                showProjectPrefix={true}
+                                labels={sortLabels}
+                              />
                             ))}
                       </tbody>
                     </table>
@@ -419,13 +587,33 @@ export function MonitorPage({ projects: _projects, admin }: { projects?: Project
             ) : (
               <div className="sv-empty-inline">
                 <Activity size={20} aria-hidden="true" />
-                <span>No services deployed yet. Create a service inside any project to monitor live resource usage.</span>
+                <span>
+                  {t(
+                    "monitor.emptyWorkloads",
+                    "No services deployed yet. Create a service inside any project to monitor live resource usage.",
+                  )}
+                </span>
               </div>
             )
           ) : tab === "events" && admin ? (
-            <MonitorDockerEvents />
+            <MonitorDockerEvents
+              search={urlQuery}
+              onSearchChange={(next) => commitSearchPatch({ q: next.trim() ? next : undefined })}
+              typeFilter={eventType}
+              onTypeFilterChange={(next) => commitSearchPatch({ eventType: next })}
+              hideExec={hideExec}
+              onHideExecChange={(next) => commitSearchPatch({ hideExec: next })}
+            />
           ) : tab === "storage" && admin ? (
-            <MonitorStoragePanel />
+            <MonitorStoragePanel
+              search={urlQuery}
+              onSearchChange={(next) => commitSearchPatch({ q: next.trim() ? next : undefined })}
+              showUnmanaged={showUnmanaged}
+              onShowUnmanagedChange={(next) => commitSearchPatch({ unmanaged: next })}
+              sortKey={storageSortKey}
+              sortDir={sortDir}
+              onSortChange={(nextKey, nextDir) => commitSearchPatch({ sort: nextKey, dir: nextDir })}
+            />
           ) : null}
         </div>
       </section>

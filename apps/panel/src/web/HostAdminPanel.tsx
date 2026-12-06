@@ -1,16 +1,24 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, HardDrive, RefreshCw, Search, Trash2 } from "lucide-react";
+import { Activity, HardDrive, RefreshCw, Search, Terminal, Trash2 } from "lucide-react";
 import type { DockerDiskUsage, DockerPruneResult, HostAuditEvent } from "../shared/host-admin.js";
 import { api, errorMessage } from "./api.js";
+import type { ConsoleStatus, ShellKind } from "./ServiceConsole.js";
+import { TerminalBoundary } from "./TerminalBoundary.js";
 import {
   CheckboxTile,
+  ConfirmDialog,
   EmptyState,
   InlineActions,
+  SegmentedControl,
   SettingsSection,
   SettingsSubpanel,
   TextInput,
 } from "./ui/index.js";
+
+const HostXtermSession = lazy(() =>
+  import("./ServiceConsole.js").then((mod) => ({ default: mod.XtermSession })),
+);
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -31,6 +39,9 @@ export function HostAdminPanel() {
   const [buildCache, setBuildCache] = useState(true);
   const [stoppedContainers, setStoppedContainers] = useState(true);
   const [eventFilter, setEventFilter] = useState("");
+  const [confirmPruneOpen, setConfirmPruneOpen] = useState(false);
+  const [hostShell, setHostShell] = useState<ShellKind>("/bin/sh");
+  const [terminalStatus, setTerminalStatus] = useState<ConsoleStatus>("disconnected");
 
   const usageQuery = useQuery({
     queryKey: ["host-docker-usage"],
@@ -64,6 +75,9 @@ export function HostAdminPanel() {
       void client.invalidateQueries({ queryKey: ["host-metrics"] });
       void client.invalidateQueries({ queryKey: ["host-events"] });
     },
+    onSettled: () => {
+      setConfirmPruneOpen(false);
+    },
   });
 
   const usage =
@@ -76,6 +90,12 @@ export function HostAdminPanel() {
       : undefined;
   const eventsList = Array.isArray(eventsQuery.data?.events) ? eventsQuery.data.events : [];
   const canPrune = danglingImages || unusedImages || buildCache || stoppedContainers;
+  const pruneTargets = [
+    danglingImages ? "dangling images" : null,
+    unusedImages ? "all unused images" : null,
+    buildCache ? "BuildKit cache" : null,
+    stoppedContainers ? "stopped containers" : null,
+  ].filter((item): item is string => item !== null);
 
   return (
     <>
@@ -171,10 +191,10 @@ export function HostAdminPanel() {
                 type="button"
                 className="button button-primary"
                 disabled={!canPrune || pruneMutation.isPending}
-                onClick={() => pruneMutation.mutate()}
+                onClick={() => setConfirmPruneOpen(true)}
               >
                 <Trash2 size={15} aria-hidden="true" />
-                {pruneMutation.isPending ? "Pruning..." : "Prune selected"}
+                {pruneMutation.isPending ? "Pruning..." : "Prune Docker"}
               </button>
               {pruneMutation.data ? (
                 <span role="status" className="sv-ui-description mono">
@@ -190,6 +210,70 @@ export function HostAdminPanel() {
             ) : null}
           </SettingsSubpanel>
         </div>
+      </SettingsSection>
+
+      <ConfirmDialog
+        open={confirmPruneOpen}
+        title="Prune Docker storage?"
+        description={`This permanently removes ${pruneTargets.join(", ")} on the host. Active named volumes and running containers are untouched.`}
+        confirmLabel="Prune Docker"
+        variant="danger"
+        busy={pruneMutation.isPending}
+        onClose={() => {
+          if (!pruneMutation.isPending) setConfirmPruneOpen(false);
+        }}
+        onConfirm={() => pruneMutation.mutate()}
+      />
+
+      <SettingsSection
+        ariaLabel="Host terminal"
+        title="Host terminal"
+        description="Open an interactive administrator shell on the host machine. Every session grant is recorded in the audit log."
+        icon={<Terminal size={16} aria-hidden="true" />}
+      >
+        <TerminalBoundary>
+          <Suspense
+            fallback={
+              <p className="sv-ui-description" role="status">
+                Loading terminal module...
+              </p>
+            }
+          >
+            <HostXtermSession
+              heading="Host terminal"
+              terminalLabel="Interactive host terminal"
+              introMessage="Choose a shell and click Connect to open an interactive administrator host session."
+              canConnect={true}
+              wsPath="/api/v1/host/console"
+              onStatusChange={setTerminalStatus}
+              requestTicket={() =>
+                api<{ ticket: string }>("/host/console-ticket", {
+                  method: "POST",
+                  body: { shell: hostShell },
+                })
+              }
+              leftControls={
+                <SegmentedControl<ShellKind>
+                  ariaLabel="Host shell binary"
+                  value={hostShell}
+                  options={[
+                    { value: "/bin/sh", label: "sh", disabled: terminalStatus !== "disconnected", title: "/bin/sh" },
+                    { value: "/bin/bash", label: "bash", disabled: terminalStatus !== "disconnected", title: "/bin/bash" },
+                    { value: "/bin/ash", label: "ash", disabled: terminalStatus !== "disconnected", title: "/bin/ash" },
+                  ]}
+                  onChange={setHostShell}
+                />
+              }
+              sessionMeta={
+                <>
+                  <strong>Host</strong>
+                  <span>{hostShell}</span>
+                </>
+              }
+              footerNote="Admin-only single-use grant - Audited host shell session."
+            />
+          </Suspense>
+        </TerminalBoundary>
       </SettingsSection>
 
       <SettingsSection

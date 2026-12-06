@@ -2,7 +2,10 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } f
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
+import { z } from 'zod';
 import { hostConnectionSchema, type HostConnection } from './host-domain.js';
+import { peerPublicKeysSchema } from './licensing.js';
+import { localIdentityKeysSchema } from './pq-e2e.js';
 import { isEntityId } from './snowflake.js';
 
 const referencePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -10,7 +13,22 @@ const referencePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3
 const githubConnectionReference = '83b896d9-8e84-41ae-886c-d9026721459a';
 const httpsIngressReference = '5d914326-bb40-45c7-938a-16af8ed8137f';
 const hostConnectionReference = 'bd1e8899-6ba3-4e5e-bd51-b63bbb5010b9';
+const servusAccountIdentityReference = 'c7a1f44e-5d62-4e78-9c3a-8e4b2a19d0f2';
 const pause = new Int32Array(new SharedArrayBuffer(4));
+
+export const servusAccountIdentitySchema = z.object({
+  kind: z.literal('servus-account-v1'),
+  machineId: z.string().uuid(),
+  identityKeys: localIdentityKeysSchema,
+  apiOrigin: z.string().url(),
+  appOrigin: z.string().url(),
+  apiPublicKeys: peerPublicKeysSchema.optional(),
+  ownerUserId: z.string().min(1).max(128).optional(),
+  ownerEmail: z.string().email().max(254).optional(),
+  serverName: z.string().max(80).optional(),
+  linkedAt: z.string().datetime().optional(),
+}).strict();
+export type ServusAccountIdentity = z.infer<typeof servusAccountIdentitySchema>;
 
 /** Encrypts immutable secrets and runtime snapshots using a local installation key. */
 export class SecretVault {
@@ -102,6 +120,23 @@ export class SecretVault {
     finally {try{unlinkSync(temporary);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
   }
 
+  servusAccount(): ServusAccountIdentity | null {
+    if (!existsSync(join(this.directory, servusAccountIdentityReference))) return null;
+    return servusAccountIdentitySchema.parse(JSON.parse(this.get(servusAccountIdentityReference)));
+  }
+
+  setServusAccount(account: ServusAccountIdentity): void {
+    const value = servusAccountIdentitySchema.parse(account);
+    if (existsSync(join(this.directory, servusAccountIdentityReference))) this.servusAccount();
+    const temporary = join(this.directory, `.pending-${randomUUID()}`);
+    try {
+      writeFileSync(temporary, this.seal(JSON.stringify(value)), { flag: 'wx', mode: 0o600 });
+      renameSync(temporary, join(this.directory, servusAccountIdentityReference));
+    } finally {
+      try { unlinkSync(temporary); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    }
+  }
+
   httpsIngress(): {email:string;staging:boolean} | null {
     if(!existsSync(join(this.directory,httpsIngressReference)))return null;
     const value:unknown=JSON.parse(this.get(httpsIngressReference));
@@ -178,6 +213,10 @@ export class SecretVault {
           try {
             const record: unknown = JSON.parse(value);
             if(record && typeof record==='object' && 'kind' in record && record.kind==='servus-host-v1' && 'token' in record && typeof record.token==='string')return [value,record.token,Buffer.from(record.token).toString('base64')];
+            if(record && typeof record==='object' && 'kind' in record && record.kind==='servus-account-v1' && 'identityKeys' in record && record.identityKeys && typeof record.identityKeys==='object') {
+              const idKeys = record.identityKeys as { sign?: { ed25519Private?: unknown; mlDsa65Private?: unknown }; kem?: { x25519Private?: unknown; mlKem768Private?: unknown } };
+              return [value, ...[idKeys.sign?.ed25519Private, idKeys.sign?.mlDsa65Private, idKeys.kem?.x25519Private, idKeys.kem?.mlKem768Private].filter((item): item is string => typeof item === 'string' && item.length > 0)];
+            }
             if(record && typeof record==='object' && 'kind' in record && (record.kind==='backup-storage-v1'||record.kind==='backup-global-v1') && 'destination' in record && record.destination && typeof record.destination==='object') {
               const destination=record.destination as {accessKeyId?:unknown;secretAccessKey?:unknown;password?:unknown;privateKey?:unknown;refreshToken?:unknown;accessToken?:unknown;clientSecret?:unknown};
               return [value,...[destination.accessKeyId,destination.secretAccessKey,destination.password,destination.privateKey,destination.refreshToken,destination.accessToken,destination.clientSecret].filter((item):item is string=>typeof item==='string'&&item.length>0)];

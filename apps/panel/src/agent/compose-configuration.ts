@@ -115,6 +115,10 @@ export function compileComposeDefinition(config: ComposeDefinition, configuratio
       item.cpus = 1;
       item.mem_limit = '512m';
     }
+    if (item.cpus === undefined) item.cpus = 1;
+    item.cpu_shares ??= 512;
+    item.pids_limit ??= 256;
+    item.oom_score_adj ??= 200;
     item.logging = { driver: 'json-file', options: { 'max-size': '10m', 'max-file': '3' } };
     for (const [index, domain] of configuration.domains.entries()) {
       if (domain.service !== name) continue;

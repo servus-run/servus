@@ -6,6 +6,7 @@ import type { EphemeralDbToolSession, PostgresMigrationResult } from '../shared/
 import type { Service, User } from '../shared/types.js';
 import { normalizeServiceInput } from './configuration.js';
 import { AppError } from './errors.js';
+import type { EntitlementChecker } from './servus-account.js';
 import type { Store } from './store.js';
 
 interface DbAdminServerOptions {
@@ -13,6 +14,7 @@ interface DbAdminServerOptions {
   serviceAccess: (req: FastifyRequest, id: string, write?: boolean, includeDeleted?: boolean) => { auth: { user: User; csrfToken: string }; service: Service };
   runtimeRequest: typeof agentRequest;
   agentConnection?: { socketPath: string; token: string };
+  entitlements?: EntitlementChecker;
 }
 
 const startAdminToolBody = z.object({
@@ -26,19 +28,51 @@ const migratePostgresBody = z.object({
 
 export function registerDbAdminTools(app: FastifyInstance, options: DbAdminServerOptions) {
   const { store, serviceAccess, runtimeRequest } = options;
+  const activeCredentials = new Map<string, { sealed: string; expiresAtMs: number; startedAt?: string }>();
+
+  app.addHook('onClose', async () => {
+    activeCredentials.clear();
+  });
 
   app.get<{ Params: { id: string } }>('/api/v1/services/:id/database/admin-tool', async (req) => {
     const { service } = serviceAccess(req, req.params.id, false);
     if (!service.kind || service.kind === 'app') throw new AppError('NOT_FOUND', 'Managed database not found', 404);
-    return runtimeRequest<EphemeralDbToolSession>(
+    const now = Date.now();
+    for (const [id, entry] of activeCredentials.entries()) {
+      if (entry.expiresAtMs <= now) activeCredentials.delete(id);
+    }
+    const session = await runtimeRequest<EphemeralDbToolSession>(
       `/services/${service.id}/database/admin-tool`,
       undefined,
       { ...options.agentConnection, timeoutMs: 15_000 },
     );
+    if (!session.active || (session.expiresAt && Date.parse(session.expiresAt) <= now)) {
+      activeCredentials.delete(service.id);
+      return session.active ? ({ active: false, serviceId: service.id } satisfies EphemeralDbToolSession) : session;
+    }
+    const cached = activeCredentials.get(service.id);
+    if (cached) {
+      if (cached.expiresAtMs <= now || (session.startedAt && cached.startedAt && session.startedAt !== cached.startedAt)) {
+        activeCredentials.delete(service.id);
+      } else {
+        try {
+          const creds = JSON.parse(store.vault.open(cached.sealed)) as { username?: string; password?: string };
+          return {
+            ...session,
+            username: session.username ?? creds.username,
+            password: session.password ?? creds.password,
+          } satisfies EphemeralDbToolSession;
+        } catch {
+          activeCredentials.delete(service.id);
+        }
+      }
+    }
+    return session;
   });
 
   app.post<{ Params: { id: string } }>('/api/v1/services/:id/database/admin-tool', async (req) => {
     const { auth, service } = serviceAccess(req, req.params.id, true);
+    options.entitlements?.requireFeature('db_admin_tools');
     if (!service.kind || service.kind === 'app') throw new AppError('NOT_FOUND', 'Managed database not found', 404);
     if (service.deployedRevision === null || service.state !== 'running') {
       throw new AppError('DATABASE_NOT_RUNNING', 'Deploy and start the database before launching an admin tool.', 409);
@@ -67,6 +101,16 @@ export function registerDbAdminTools(app: FastifyInstance, options: DbAdminServe
       },
       { ...options.agentConnection, timeoutMs: 120_000 },
     );
+    if (session.active && session.username && session.password) {
+      const expiresAtMs = session.expiresAt ? Date.parse(session.expiresAt) : Date.now() + input.ttlMinutes * 60_000;
+      activeCredentials.set(service.id, {
+        sealed: store.vault.seal(JSON.stringify({ username: session.username, password: session.password })),
+        expiresAtMs: Number.isFinite(expiresAtMs) ? expiresAtMs : Date.now() + input.ttlMinutes * 60_000,
+        startedAt: session.startedAt,
+      });
+    } else if (!session.active) {
+      activeCredentials.delete(service.id);
+    }
     store.recordAudit(auth.user.id, 'database.admin-tool.start', service.id);
     return session;
   });
@@ -74,6 +118,7 @@ export function registerDbAdminTools(app: FastifyInstance, options: DbAdminServe
   app.delete<{ Params: { id: string } }>('/api/v1/services/:id/database/admin-tool', async (req) => {
     const { auth, service } = serviceAccess(req, req.params.id, true);
     if (!service.kind || service.kind === 'app') throw new AppError('NOT_FOUND', 'Managed database not found', 404);
+    activeCredentials.delete(service.id);
     const result = await runtimeRequest<{ active: false; stopped: boolean; serviceId: string }>(
       `/services/${service.id}/database/admin-tool`,
       undefined,
@@ -94,6 +139,7 @@ export function registerDbAdminTools(app: FastifyInstance, options: DbAdminServe
 
   app.post<{ Params: { id: string } }>('/api/v1/services/:id/database/migrate-postgres', async (req) => {
     const { auth, service } = serviceAccess(req, req.params.id, true);
+    options.entitlements?.requireFeature('db_migration_wizard');
     if (service.kind !== 'postgres') throw new AppError('INVALID_MIGRATION', 'PostgreSQL migration is only available for PostgreSQL services.', 400);
     if (!service.image.startsWith('postgres:17')) {
       throw new AppError('INVALID_MIGRATION', 'Only PostgreSQL 17 services can be migrated to PostgreSQL 18.', 400);

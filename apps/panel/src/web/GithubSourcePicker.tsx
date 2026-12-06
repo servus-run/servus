@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { FolderGit2 } from "lucide-react";
 import { api } from "./api.js";
 import { FeatureError, FeatureLoading } from "./feature-ui.js";
+import { SearchSelect, type SearchSelectOption } from "./ui/index.js";
 import "./github-source-picker.css";
 
 interface GithubRepository {
@@ -63,6 +64,25 @@ export function GithubSourcePicker({
   const items = repositories.data?.repositories ?? [];
   const refs = branches.data?.branches ?? [];
 
+  const repositoryOptions: SearchSelectOption[] = [
+    ...(repository && !items.some((item) => item.fullName === repository)
+      ? [{ value: repository, label: `Current: ${repository}`, description: "Manually entered" }]
+      : []),
+    ...items.map((item) => ({
+      value: item.fullName,
+      label: item.fullName,
+      description: item.private ? `Private · default ${item.defaultBranch}` : `Public · default ${item.defaultBranch}`,
+      keywords: [item.owner, item.name, item.defaultBranch],
+    })),
+  ];
+
+  const branchOptions: SearchSelectOption[] = [
+    ...(branch && !refs.includes(branch)
+      ? [{ value: branch, label: `Current: ${branch}`, description: "Manually entered" }]
+      : []),
+    ...refs.map((ref) => ({ value: ref, label: ref })),
+  ];
+
   return (
     <div className="github-source-picker">
       <button
@@ -84,32 +104,30 @@ export function GithubSourcePicker({
           </p>
           <div className="form-grid">
             <div className="sv-github-picker-col" aria-busy={repositories.isFetching}>
-              <label htmlFor={`${id}-repository`}>Available GitHub repositories</label>
-              <select
+              <label id={`${id}-repository-label`} htmlFor={`${id}-repository`}>
+                Available GitHub repositories
+              </label>
+              <SearchSelect
                 id={`${id}-repository`}
-                name="github-repository-picker"
+                ariaLabelledBy={`${id}-repository-label`}
+                size="sm"
                 value={repository}
+                options={repositoryOptions}
                 disabled={disabled || repositories.isFetching || Boolean(repositories.error)}
-                onChange={(event) => {
-                  const item = items.find((entry) => entry.fullName === event.target.value);
+                placeholder="Choose a repository"
+                searchPlaceholder="Search repositories..."
+                emptyLabel="No matching repositories on this page"
+                onChange={(nextRepository) => {
+                  const item = items.find((entry) => entry.fullName === nextRepository);
                   if (item) {
                     setBranchPagination({ repository: item.fullName, page: 1 });
                     onChange({ repository: item.fullName, branch: item.defaultBranch });
+                  } else {
+                    setBranchPagination({ repository: nextRepository, page: 1 });
+                    onChange({ repository: nextRepository, branch });
                   }
                 }}
-              >
-                {!repository ? (
-                  <option value="">Choose a repository</option>
-                ) : !items.some((item) => item.fullName === repository) ? (
-                  <option value={repository}>Current: {repository}</option>
-                ) : null}
-                {items.map((item) => (
-                  <option key={item.fullName} value={item.fullName}>
-                    {item.fullName}
-                    {item.private ? " (private)" : ""}
-                  </option>
-                ))}
-              </select>
+              />
               {repositories.isFetching ? (
                 <FeatureLoading label="Loading repositories" />
               ) : repositories.isSuccess && items.length === 0 ? (
@@ -149,27 +167,23 @@ export function GithubSourcePicker({
             </div>
 
             <div className="sv-github-picker-col" aria-busy={branches.isFetching}>
-              <label htmlFor={`${id}-branch`}>Available GitHub branches</label>
-              <select
+              <label id={`${id}-branch-label`} htmlFor={`${id}-branch`}>
+                Available GitHub branches
+              </label>
+              <SearchSelect
                 id={`${id}-branch`}
-                name="github-branch-picker"
+                ariaLabelledBy={`${id}-branch-label`}
+                size="sm"
                 value={branch}
+                options={branchOptions}
                 disabled={
                   disabled || !repositoryValid || branches.isFetching || Boolean(branches.error)
                 }
-                onChange={(event) => onChange({ repository, branch: event.target.value })}
-              >
-                {!branch ? (
-                  <option value="">Choose a branch</option>
-                ) : !refs.includes(branch) ? (
-                  <option value={branch}>Current: {branch}</option>
-                ) : null}
-                {refs.map((ref) => (
-                  <option key={ref} value={ref}>
-                    {ref}
-                  </option>
-                ))}
-              </select>
+                placeholder="Choose a branch"
+                searchPlaceholder="Search branches..."
+                emptyLabel="No matching branches on this page"
+                onChange={(nextBranch) => onChange({ repository, branch: nextBranch })}
+              />
               {branches.isFetching ? (
                 <FeatureLoading label="Loading branches" />
               ) : !repositoryValid ? (

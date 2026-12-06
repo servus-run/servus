@@ -19,7 +19,7 @@ function tempDir(prefix: string) {
   return dir;
 }
 
-describe('Wave 3 (P3): Backup providers, Project export/import, WordPress & Box modules, Branding/i18n/Status pages', () => {
+describe('Wave 3 (P3): Backup providers, Project export/import, Branding/i18n/Status pages', () => {
   it('supports SFTP, FTP/FTPS, Google Drive, and Dropbox backup storage profiles with redaction and SSRF protection', async () => {
     const dataDir = tempDir('panel-w3-bak-');
     const app = await createApp({ dataDir });
@@ -140,37 +140,6 @@ describe('Wave 3 (P3): Backup providers, Project export/import, WordPress & Box 
       importedEnvCount: 2,
       importedScriptCount: 1,
     });
-  });
-
-  it('provisions dedicated WordPress (MariaDB + WP + script) and Box sandbox modules', async () => {
-    const dataDir = tempDir('panel-w3-mod-');
-    const app = await createApp({ dataDir });
-    apps.push(app);
-
-    const setup = await app.inject({ method: 'POST', url: '/api/v1/setup', payload: { email: 'admin@example.com', password: 'Password123!' } });
-    const headers = { cookie: setup.headers['set-cookie'] as string, 'x-csrf-token': (setup.json() as { csrfToken: string }).csrfToken };
-    const project = (await app.inject({ method: 'POST', url: '/api/v1/projects', headers, payload: { name: 'modules-proj' } })).json() as { id: string };
-
-    const wp = await app.inject({
-      method: 'POST',
-      url: `/api/v1/projects/${project.id}/modules/wordpress`,
-      headers,
-      payload: { name: 'blog', siteTitle: 'My Blog', phpMemoryLimit: '256M' },
-    });
-    expect(wp.statusCode).toBe(202);
-    expect(wp.json()).toMatchObject({ databaseServiceName: 'blog-db', appServiceName: 'blog' });
-
-    const box = await app.inject({
-      method: 'POST',
-      url: `/api/v1/projects/${project.id}/modules/box`,
-      headers,
-      payload: { name: 'devbox', preset: 'node-22', memoryMb: 512 },
-    });
-    expect(box.statusCode).toBe(202);
-    expect(box.json()).toMatchObject({ serviceName: 'devbox', preset: 'node-22' });
-
-    const svcs = (await app.inject({ method: 'GET', url: `/api/v1/projects/${project.id}/services`, headers })).json() as Array<{ name: string; kind: string }>;
-    expect(svcs.map((s) => s.name).sort()).toEqual(['blog', 'blog-db', 'devbox']);
   });
 
   it('manages platform branding, locale, and renders branded maintenance and error pages', async () => {

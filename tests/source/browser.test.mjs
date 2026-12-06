@@ -225,24 +225,31 @@ try {
   await browse.form.getByRole('button', { name: 'Browse GitHub repositories' }).click();
   const repositoryPicker = browse.form.getByRole('combobox', { name: 'Available GitHub repositories' });
   await expect(repositoryPicker).toBeEnabled();
-  await repositoryPicker.selectOption('example/application');
+  await repositoryPicker.click();
+  await browse.form.getByRole('option', { name: /example\/application/ }).click();
   await expect(browse.form.getByRole('textbox', { name: 'GitHub repository', exact: true })).toHaveValue('example/application');
   await expect(browse.form.getByRole('textbox', { name: 'Branch or ref', exact: true })).toHaveValue('develop');
   const branchPicker = browse.form.getByRole('combobox', { name: 'Available GitHub branches' });
   await expect(branchPicker).toBeEnabled();
-  await branchPicker.selectOption('release/v1');
+  await branchPicker.click();
+  await browse.form.getByRole('option', { name: 'release/v1', exact: true }).click();
   await expect(browse.form.getByRole('textbox', { name: 'Branch or ref', exact: true })).toHaveValue('release/v1');
   await browse.form.getByRole('button', { name: 'Next repositories' }).click();
-  await expect(repositoryPicker.getByRole('option', { name: 'example/second', exact: true })).toHaveCount(1);
-  await expect(repositoryPicker).toHaveValue('example/application');
-  await repositoryPicker.selectOption('example/second');
+  await expect(repositoryPicker).toBeEnabled();
+  await repositoryPicker.click();
+  await expect(browse.form.getByRole('option', { name: /example\/second/ })).toHaveCount(1);
+  await expect(browse.form.getByRole('option', { name: /Current: example\/application/ })).toHaveCount(1);
+  await browse.form.getByRole('option', { name: /example\/second/ }).click();
   await expect(browse.form.getByRole('textbox', { name: 'Branch or ref', exact: true })).toHaveValue('main');
   for (const width of [1440, 768, 375]) {
     await browse.page.setViewportSize({ width, height: 1100 });
     assert.equal(await browse.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `GitHub picker overflows at ${width}px`);
   }
   await browse.form.getByRole('button', { name: 'Previous repositories' }).click();
-  await expect(repositoryPicker.getByRole('option', { name: 'example/application (private)', exact: true })).toHaveCount(1);
+  await expect(repositoryPicker).toBeEnabled();
+  await repositoryPicker.click();
+  await expect(browse.form.getByRole('option', { name: /example\/application.*Private/ })).toHaveCount(1);
+  await browse.page.keyboard.press('Escape');
   const failedBrowse = await fixture({ connected: true });
   failedBrowse.failGithubList(true);
   await failedBrowse.form.getByRole('radio', { name: 'GitHub', exact: true }).locator('..').click();

@@ -44,6 +44,24 @@ const querySchema = z.object({
   window: z.enum(['1h', '6h', '24h', '7d']).default('24h'),
   q: z.string().max(200).default(''),
   level: z.enum(['all', 'error', 'warn', 'info']).default('all'),
+  levels: z.string().max(40).optional().transform((raw, ctx) => {
+    if (raw === undefined) return undefined;
+    const parts = raw.split(',').map(part => part.trim()).filter(Boolean);
+    if (parts.length === 0) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'levels must specify at least one valid level' });
+      return z.NEVER;
+    }
+    const unique: LogLevel[] = [];
+    for (const part of parts) {
+      if (part !== 'error' && part !== 'warn' && part !== 'info') {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Invalid log level: ${part}` });
+        return z.NEVER;
+      }
+      if (!unique.includes(part)) unique.push(part);
+    }
+    return unique;
+  }),
+  beforeId: z.coerce.number().int().positive().optional(),
   limit: z.coerce.number().int().min(1).max(500).default(500),
 }).strict();
 
@@ -131,7 +149,7 @@ export class LogsHistory {
       .map(line => this.options.store.vault.redact(line).slice(0, 4096))
       .filter(Boolean);
     if (!redactedLines.length) return;
-    let maxObserved = tickMs;
+    let maxObserved = 0;
     const insert = this.db.prepare(
       'INSERT OR IGNORE INTO service_log_entries (service_id, project_id, observed_at, level, line_hash, line) VALUES (?, ?, ?, ?, ?, ?)',
     );
@@ -144,7 +162,7 @@ export class LogsHistory {
       }
       this.db.prepare(
         'INSERT INTO service_log_watermarks (service_id, last_observed_at) VALUES (?, ?) ON CONFLICT(service_id) DO UPDATE SET last_observed_at = MAX(last_observed_at, excluded.last_observed_at)',
-      ).run(service.id, maxObserved);
+      ).run(service.id, maxObserved > 0 ? maxObserved : tickMs);
     }).immediate();
   }
 
@@ -152,10 +170,14 @@ export class LogsHistory {
     if (this.closing || this.closed || this.options.maintenance?.isDraining) return;
     const request = this.options.agentRequest ?? defaultAgentRequest;
     const watermark = this.db.prepare('SELECT last_observed_at FROM service_log_watermarks WHERE service_id = ?').get(service.id) as { last_observed_at: number } | undefined;
-    const sinceParam = watermark ? `&since=${encodeURIComponent(new Date(Math.max(0, watermark.last_observed_at - 1000)).toISOString())}` : '';
+    const queryParams = new URLSearchParams();
+    if (watermark) {
+      queryParams.set('since', new Date(Math.max(0, watermark.last_observed_at - 2_000)).toISOString());
+    }
+    queryParams.set('tail', '2000');
     try {
       const raw = await request<ServiceLogs>(
-        `/services/${service.id}/logs?tail=200${sinceParam}`,
+        `/services/${service.id}/logs?${queryParams.toString()}`,
         undefined,
         { ...this.options.agentConnection, timeoutMs: this.requestTimeoutMs },
       );
@@ -208,18 +230,37 @@ export class LogsHistory {
     const fromMs = nowMs - LOG_WINDOW_MS[parsed.window];
     const conditions = ['service_id = ?', 'project_id = ?', 'observed_at >= ?'];
     const params: unknown[] = [service.id, service.projectId, fromMs];
-    if (parsed.level !== 'all') {
-      conditions.push('level = ?');
-      params.push(parsed.level);
+    const activeLevels: LogLevel[] | undefined = parsed.levels
+      ? parsed.levels
+      : parsed.level !== 'all'
+        ? [parsed.level]
+        : undefined;
+    if (activeLevels && activeLevels.length > 0 && activeLevels.length < 3) {
+      conditions.push(`level IN (${activeLevels.map(() => '?').join(', ')})`);
+      params.push(...activeLevels);
     }
     const needle = parsed.q.trim();
     if (needle) {
       conditions.push('INSTR(LOWER(line), LOWER(?)) > 0');
       params.push(needle);
     }
-    const rows = this.db.prepare(
+    if (parsed.beforeId !== undefined) {
+      const cursorRow = this.db.prepare(
+        'SELECT id, observed_at FROM service_log_entries WHERE id = ? AND service_id = ? AND project_id = ?',
+      ).get(parsed.beforeId, service.id, service.projectId) as { id: number; observed_at: number } | undefined;
+      if (cursorRow) {
+        conditions.push('(observed_at < ? OR (observed_at = ? AND id < ?))');
+        params.push(cursorRow.observed_at, cursorRow.observed_at, cursorRow.id);
+      } else {
+        conditions.push('id < ?');
+        params.push(parsed.beforeId);
+      }
+    }
+    const fetched = this.db.prepare(
       `SELECT id, observed_at, level, line FROM service_log_entries WHERE ${conditions.join(' AND ')} ORDER BY observed_at DESC, id DESC LIMIT ?`,
-    ).all(...params, parsed.limit) as LogRow[];
+    ).all(...params, parsed.limit + 1) as LogRow[];
+    const hasMore = fetched.length > parsed.limit;
+    const rows = hasMore ? fetched.slice(0, parsed.limit) : fetched;
     const earliest = this.db.prepare(
       'SELECT MIN(observed_at) AS earliest FROM service_log_entries WHERE service_id = ? AND project_id = ?',
     ).get(service.id, service.projectId) as { earliest: number | null } | undefined;
@@ -230,14 +271,20 @@ export class LogsHistory {
       level: row.level,
       line: row.line,
     }));
+    const nextBeforeId = hasMore && entries.length > 0 ? entries[0]!.id : null;
+    const responseLevel: LogLevel | 'all' =
+      activeLevels && activeLevels.length === 1 ? activeLevels[0]! : 'all';
     return {
       serviceId: service.id,
       window: parsed.window as LogWindow,
       query: needle,
-      level: parsed.level,
+      level: responseLevel,
+      ...(activeLevels ? { levels: activeLevels } : {}),
       retentionDays: Math.round(this.retentionMs / (24 * 60 * 60_000)),
       earliestAvailableAt: earliest?.earliest !== null && earliest?.earliest !== undefined ? new Date(earliest.earliest).toISOString() : null,
       truncated: meta?.value === '1',
+      nextBeforeId,
+      hasMore,
       entries,
     };
   }

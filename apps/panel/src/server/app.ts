@@ -40,7 +40,6 @@ import { registerRemoteMcp } from './remote-mcp.js';
 import { registerDbAdminTools } from './db-admin-tools.js';
 import { registerPlatformSettings } from './platform-settings.js';
 import { registerProjectTransfer } from './project-transfer.js';
-import { registerDedicatedModules } from './dedicated-modules.js';
 import { registerVolumeBackups } from './volume-backups.js';
 import { registerGithubRepositories } from './github-repositories.js';
 import { registerReleaseNotes } from './release-notes.js';
@@ -51,6 +50,12 @@ import { registerTemplates } from './templates.js';
 import type { TemplateCatalogOptions } from './templates-catalog.js';
 import { registerSecurity } from './security.js';
 import type { SecurityStore } from './security-store.js';
+import {
+  permissiveEntitlements,
+  ServusAccountManager,
+  type EntitlementChecker,
+  type ServusAccountOptions,
+} from './servus-account.js';
 import { startLegacyRecovery, legacyRecoveryStatus, UpdaterClientError } from './updater-client.js';
 
 const prefix = '/api/v1';
@@ -98,6 +103,8 @@ export interface AppOptions {
   updaterCurrentVersion?: string;
   installationBackupApprovalSecretPath?: string;
   hostDomains?:HostDomainOptions;
+  servusAccount?: ServusAccountOptions;
+  entitlements?: EntitlementChecker;
   templatesCatalog?: TemplateCatalogOptions;
   metricsCollector?: { start?: boolean; intervalMs?: number; now?: () => Date; maxRows?: number };
   logsCollector?: { start?: boolean; intervalMs?: number; now?: () => Date; maxRows?: number };
@@ -164,7 +171,37 @@ export async function createApp(options: AppOptions) {
   }
   const baseOrigins = options.allowedOrigins ?? ['http://localhost:4180','http://127.0.0.1:4180','http://localhost:4181','http://127.0.0.1:4181'];
   const allowedOrigins = options.allowDefaultPortIpOrigins ? expandPublicIpOrigins(baseOrigins) : new Set(baseOrigins);
-  const hostDomains=new HostDomainManager(store,options.hostDomains,(path,input,requestOptions)=>runtimeRequest(path,input,{...options.agentConnection,...requestOptions}),origin=>allowedOrigins.add(origin),maintenance?()=>maintenance.admit():undefined);
+  const accountManager = options.servusAccount ? new ServusAccountManager(options.dataDir, store, options.servusAccount) : undefined;
+  const entitlements: EntitlementChecker = options.entitlements ?? accountManager ?? permissiveEntitlements();
+  const effectiveHostDomainOptions: HostDomainOptions | undefined = options.hostDomains
+    ? {
+        ...options.hostDomains,
+        ...(accountManager
+          ? {
+              requireAccountLink: true,
+              isAccountLinked: () => accountManager.isLinked(),
+              allowHttp: options.servusAccount?.allowHttpApi ?? options.hostDomains.allowHttp,
+              e2eRequest: <T>(endpoint: string, payload: unknown) => accountManager.sendE2e<unknown, T>(endpoint, payload),
+            }
+          : {}),
+      }
+    : undefined;
+  const hostDomains = new HostDomainManager(
+    store,
+    effectiveHostDomainOptions,
+    (path, input, requestOptions) => runtimeRequest(path, input, { ...options.agentConnection, ...requestOptions }),
+    (origin) => allowedOrigins.add(origin),
+    maintenance ? () => maintenance.admit() : undefined,
+  );
+  if (accountManager && !options.servusAccount?.onHostLinked) {
+    accountManager.setOnHostLinked(() => {
+      try {
+        hostDomains.start(true);
+      } catch {
+        app.log.warn('Host domain synchronization could not start after account link');
+      }
+    });
+  }
   app.addHook('onRequest', async (req, reply) => {
     reply.header('X-Content-Type-Options','nosniff');
     reply.header('Referrer-Policy','same-origin');
@@ -179,7 +216,7 @@ export async function createApp(options: AppOptions) {
   });
   app.setErrorHandler((error, req, reply) => {
     if (error instanceof z.ZodError) return reply.code(400).send({error:{code:'VALIDATION_ERROR',message:error.issues.map(issue => `${issue.path.join('.') || 'input'}: ${issue.message}`).join('; ')}});
-    if (error instanceof AppError) return reply.code(error.statusCode).send({error:{code:error.code,message:error.message}});
+    if (error instanceof AppError) return reply.code(error.statusCode).send({error:{code:error.code,message:error.message,...(error.details??{})}});
     if (error instanceof AgentRequestError) return reply.code(503).send({error:{code:'RUNTIME_UNAVAILABLE',message:store.vault.redact(error.message)}});
     if (typeof error === 'object' && error !== null && 'statusCode' in error && typeof error.statusCode === 'number' && error.statusCode < 500) return reply.code(error.statusCode).send({error:{code:'REQUEST_ERROR',message:'The request could not be processed'}});
     req.log.error({err:error},'Request failed');
@@ -187,11 +224,23 @@ export async function createApp(options: AppOptions) {
   });
   if (!options.store) app.addHook('onClose', async () => store.close());
   let hostDomainTimer:ReturnType<typeof setInterval>|undefined;
+  let licenseRefreshTimer:ReturnType<typeof setInterval>|undefined;
   const tickHostDomain=async()=>{try{await hostDomains.tick();}catch{app.log.warn('Host domain synchronization could not start');}};
-  app.addHook('onReady',async()=>{hostDomainTimer=setInterval(()=>{void tickHostDomain();},60_000);hostDomainTimer.unref();try{hostDomains.start();}catch{app.log.warn('Host domain synchronization could not start');}});
-  app.addHook('onClose',async()=>{if(hostDomainTimer)clearInterval(hostDomainTimer);await hostDomains.drain();});
+  const tickLicense=async()=>{try{await accountManager?.tick();}catch{app.log.warn('License lease refresh failed');}};
+  app.addHook('onReady',async()=>{
+    hostDomainTimer=setInterval(()=>{void tickHostDomain();},60_000);hostDomainTimer.unref();
+    try{hostDomains.start();}catch{app.log.warn('Host domain synchronization could not start');}
+    if(accountManager){
+      licenseRefreshTimer=setInterval(()=>{void tickLicense();},2*60_000);licenseRefreshTimer.unref();
+      void tickLicense();
+    }
+  });
+  app.addHook('onClose',async()=>{if(hostDomainTimer)clearInterval(hostDomainTimer);if(licenseRefreshTimer)clearInterval(licenseRefreshTimer);await hostDomains.drain();});
 
   function session(req: FastifyRequest, mutation = false) {
+    if (accountManager && !accountManager.isLinked()) {
+      throw new AppError('ACCOUNT_LINK_REQUIRED', 'Link this server with your servus.run account before signing in.', 401);
+    }
     if(req.headers.authorization!==undefined)return apiTokens.authenticate(req);
     const result = req.cookies[cookieName] ? store.getSession(req.cookies[cookieName]!) : null;
     if (!result) throw new AppError('UNAUTHORIZED','Sign in to continue',401);
@@ -222,10 +271,42 @@ export async function createApp(options: AppOptions) {
 
   const twoFactor=registerTwoFactor(app,{store,session});
 
+  function resolveReturnOrigin(req: FastifyRequest): string {
+    const headerOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (headerOrigin && allowedOrigins.has(headerOrigin)) return headerOrigin;
+    const rawHost = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+    if (rawHost) {
+      const proto = options.secureCookies || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
+      try {
+        const candidate = new URL(`${proto}://${rawHost}`).origin;
+        if (allowedOrigins.has(candidate) || !headerOrigin) return candidate;
+      } catch {
+        /* Fallback below */
+      }
+    }
+    return Array.from(allowedOrigins)[0] ?? 'http://localhost:4180';
+  }
+
   app.get(`${prefix}/health`, async () => ({status:'ok',...BUILD_INFO}));
   app.get('/health', async () => ({status:'ok',...BUILD_INFO}));
-  app.get(`${prefix}/setup`, async () => ({required:!store.isSetup()}));
+  app.get(`${prefix}/setup`, async () => {
+    if (!accountManager) {
+      return { required: !store.isSetup() };
+    }
+    const setupDone = store.isSetup() && accountManager.isLinked();
+    const revoked = accountManager.isRevoked();
+    return {
+      required: !setupDone,
+      mode: 'servus-account' as const,
+      appOrigin: accountManager.appOrigin,
+      breakGlassAvailable: setupDone || (store.isSetup() && revoked),
+      ...(revoked ? { revoked: true } : {}),
+    };
+  });
   app.post(`${prefix}/setup`, {config:{rateLimit:{max:5,timeWindow:'1 minute'}}}, async (req,reply) => {
+    if (accountManager) {
+      throw new AppError('SERVUS_ACCOUNT_REQUIRED', 'Sign in with your Servus account (app.servus.run) to set up this server.', 403);
+    }
     const input = credentials.strict().parse(req.body);
     const user = store.setup(input.email,await hashPassword(input.password));
     store.removeLegacyBootstrapToken();
@@ -233,13 +314,73 @@ export async function createApp(options: AppOptions) {
     return setSession(reply,user,false,undefined,req);
   });
   app.post(`${prefix}/auth/login`, {config:{rateLimit:{max:10,timeWindow:'1 minute'}}}, async (req,reply) => {
+    if (accountManager) {
+      throw new AppError('SERVUS_ACCOUNT_REQUIRED', 'Sign in with your Servus account (app.servus.run) or use root SSH break-glass recovery.', 403);
+    }
     const input = credentials.extend({totpCode:z.string().max(64).optional()}).strict().parse(req.body), user = store.findUser(input.email);
     if (!user || !await verifyPassword(input.password,user.passwordHash)) throw new AppError('INVALID_CREDENTIALS','Email or password is incorrect',401);
     if(twoFactor.status(user.id).enabled&&!input.totpCode)throw new AppError('TWO_FACTOR_REQUIRED','Enter your authenticator or recovery code',401);
     if(!twoFactor.verifyLogin(user.id,input.totpCode))throw new AppError('TWO_FACTOR_CODE_INVALID','Enter an unused authenticator or recovery code',401);
     return setSession(reply,{id:user.id,email:user.email,role:user.role,createdAt:user.createdAt},false,user.passwordHash,req);
   });
-  app.get(`${prefix}/auth/session`, async req => session(req));
+  if (accountManager) {
+    app.post(`${prefix}/auth/servus/start`, { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
+      z.object({}).strict().parse(req.body ?? {});
+      const mode = store.isSetup() && accountManager.isLinked() ? 'login' : 'setup';
+      return accountManager.startConnectFlow(mode, resolveReturnOrigin(req));
+    });
+    app.get<{ Params: { flowId: string } }>(
+      `${prefix}/auth/servus/status/:flowId`,
+      { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+      async (req, reply) => {
+        const flowId = z.string().min(10).max(128).parse(req.params.flowId);
+        const result = await accountManager.pollOrCompleteFlow(flowId);
+        if (result.status === 'pending') return { status: 'pending' };
+        const sess = setSession(reply, result.user, false, undefined, req);
+        return { status: 'approved', ...sess };
+      },
+    );
+    app.post(`${prefix}/auth/servus/complete`, { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req, reply) => {
+      const input = z.object({ flowId: z.string().min(10).max(128) }).strict().parse(req.body ?? {});
+      const result = await accountManager.pollOrCompleteFlow(input.flowId);
+      if (result.status === 'pending') return reply.code(202).send({ status: 'pending' });
+      const sess = setSession(reply, result.user, false, undefined, req);
+      return { status: 'approved', ...sess };
+    });
+    app.post(`${prefix}/auth/break-glass`, { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req, reply) => {
+      const input = z.object({ token: z.string().min(16).max(256) }).strict().parse(req.body ?? {});
+      const admin = accountManager.redeemBreakGlassToken(input.token);
+      return setSession(reply, admin, false, undefined, req);
+    });
+  }
+  app.get(`${prefix}/license`, async (req) => {
+    session(req);
+    if (!options.entitlements && accountManager?.isLinked()) {
+      return accountManager.refreshIfStale();
+    }
+    return entitlements.state();
+  });
+  app.post(`${prefix}/license/refresh`, { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
+    administrator(req, true);
+    if (!accountManager) {
+      throw new AppError('LICENSE_REFRESH_UNAVAILABLE', 'Servus account linking is not active on this instance.', 503);
+    }
+    return accountManager.refreshLicense();
+  });
+  app.get(`${prefix}/auth/session`, async (req, reply) => {
+    if (accountManager && !accountManager.isLinked()) {
+      if (req.cookies[cookieName]) {
+        store.deleteSession(req.cookies[cookieName]!);
+        reply.clearCookie(cookieName, { path: '/' });
+      }
+      throw new AppError('ACCOUNT_LINK_REQUIRED', 'Link this server with your servus.run account before signing in.', 401);
+    }
+    const current = session(req);
+    if (!options.entitlements && accountManager?.isLinked()) {
+      void accountManager.refreshIfStale(30_000);
+    }
+    return current;
+  });
   app.patch(`${prefix}/auth/preferences`, async req => {
     const { user } = session(req, true);
     const input = z.object({
@@ -267,7 +408,7 @@ export async function createApp(options: AppOptions) {
     return {success:true};
   });
   apiTokens.register(app,session);
-  registerBackups(app,{store,serviceAccess,session,agentConnection:options.agentConnection,databaseExport:options.databaseExport,maintenance});
+  const databaseBackups = registerBackups(app,{store,serviceAccess,session,agentConnection:options.agentConnection,databaseExport:options.databaseExport,maintenance,entitlements});
   const metricsHistory = registerMetricsHistory(app,{store,serviceAccess,agentRequest:runtimeRequest,agentConnection:options.agentConnection,maintenance,startCollector:options.metricsCollector?.start,intervalMs:options.metricsCollector?.intervalMs,now:options.metricsCollector?.now,maxRows:options.metricsCollector?.maxRows});
   registerLogsHistory(app,{store,serviceAccess,agentRequest:runtimeRequest,agentConnection:options.agentConnection,maintenance,startCollector:options.logsCollector?.start,intervalMs:options.logsCollector?.intervalMs,now:options.logsCollector?.now,maxRows:options.logsCollector?.maxRows});
   registerVolumeBackups(app,{store,serviceAccess,agentConnection:options.agentConnection,agentRequest:runtimeRequest,maintenance});
@@ -276,8 +417,8 @@ export async function createApp(options: AppOptions) {
     if(auth.user.role!=='admin')throw new AppError('FORBIDDEN','Administrator access required',403);
     return auth.user;
   }
-  const workspaceExtras=registerWorkspaceExtras(app,{store,session,projectAccess,administrator,agentRequest:runtimeRequest,agentConnection:options.agentConnection});
-  const alerts=registerAlerts(app,{store,administrator,metricsHistory,agentRequest:runtimeRequest,agentConnection:options.agentConnection,maintenance,startEvaluator:options.alertsEvaluator?.start,intervalMs:options.alertsEvaluator?.intervalMs,now:options.alertsEvaluator?.now,fetch:options.alertsEvaluator?.fetch});
+  const workspaceExtras=registerWorkspaceExtras(app,{store,session,projectAccess,administrator,agentRequest:runtimeRequest,agentConnection:options.agentConnection,entitlements});
+  const alerts=registerAlerts(app,{store,administrator,metricsHistory,agentRequest:runtimeRequest,agentConnection:options.agentConnection,maintenance,startEvaluator:options.alertsEvaluator?.start,intervalMs:options.alertsEvaluator?.intervalMs,now:options.alertsEvaluator?.now,fetch:options.alertsEvaluator?.fetch,entitlements});
   const compose=registerCompose(app,{store,session:req=>session(req,!['GET','HEAD','OPTIONS'].includes(req.method)),projectAccess,agentRequest:runtimeRequest,agentConnection:options.agentConnection,maintenance,onDeployFailed:event=>alerts.notifyDeployFailure({kind:'compose',...event})});
   registerTemplates(app, {
     session,
@@ -292,14 +433,13 @@ export async function createApp(options: AppOptions) {
   registerHostDomainRoutes(app,hostDomains,session);
   registerUpdates(app,{administrator,socketPath:options.updaterSocketPath,applyEnabled:options.updaterApplyEnabled,currentVersion:options.updaterCurrentVersion ?? BUILD_INFO.version});
   registerInstallationBackups(app,{administrator,socketPath:options.updaterSocketPath,applyEnabled:options.updaterApplyEnabled,approvalSecretPath:options.installationBackupApprovalSecretPath});
-  registerSecurity(app,{store,securityStore:options.securityStore,session,administrator,serviceAccess,agentRequest:runtimeRequest,agentConnection:options.agentConnection,prefix});
+  registerSecurity(app,{store,securityStore:options.securityStore,session,administrator,serviceAccess,agentRequest:runtimeRequest,agentConnection:options.agentConnection,prefix,entitlements});
   registerSourceUploads(app,{dataDir:options.dataDir,store,session,projectAccess});
-  registerRemoteMcp(app,apiTokens,store);
+  registerRemoteMcp(app,apiTokens,store,entitlements);
   registerHostAdmin(app,{store,administrator,agentConnection:options.agentConnection,runtimeRequest,runtimeStream:options.agentStream??defaultAgentStream,maintenance,onReadOnlyStream:req=>{readOnlyStreams.add(req);}});
-  registerDbAdminTools(app,{store,serviceAccess,runtimeRequest,agentConnection:options.agentConnection});
-  registerPlatformSettings(app,{dataDir:options.dataDir,store,administrator});
-  registerProjectTransfer(app,{dataDir:options.dataDir,store,session,projectAccess,administrator,createComposeWorkload:compose.createWorkload});
-  registerDedicatedModules(app,{store,session,projectAccess});
+  registerDbAdminTools(app,{store,serviceAccess,runtimeRequest,agentConnection:options.agentConnection,entitlements});
+  registerPlatformSettings(app,{dataDir:options.dataDir,store,administrator,entitlements});
+  registerProjectTransfer(app,{dataDir:options.dataDir,store,session,projectAccess,administrator,createComposeWorkload:compose.createWorkload,entitlements});
   registerReleaseNotes(app,{administrator});
   registerGithubRepositories(app,{store,administrator});
   app.get(`${prefix}/integrations/github`,async req=>{
@@ -375,7 +515,9 @@ export async function createApp(options: AppOptions) {
     return {members:store.db.prepare('SELECT m.user_id AS userId,u.email,m.role FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.project_id=? ORDER BY u.email').all(req.params.id)};
   });
   app.put<{Params:{id:string;userId:string}}>(`${prefix}/projects/:id/members/:userId`,async req=>{
-    const actor=administrator(req,true),{role}=z.object({role:z.enum(['editor','viewer'])}).strict().parse(req.body);
+    const actor=administrator(req,true);
+    entitlements.requireFeature('multi_user_rbac');
+    const {role}=z.object({role:z.enum(['editor','viewer'])}).strict().parse(req.body);
     if(!store.getProject(req.params.id)||!store.db.prepare('SELECT 1 FROM users WHERE id=?').get(req.params.userId))throw new AppError('NOT_FOUND','Project or user not found',404);
     store.db.transaction(()=>{store.addMember(req.params.id,req.params.userId,role);store.recordAudit(actor.id,'project.member.set',`${req.params.id}:${req.params.userId}`);})();
     return {success:true};
@@ -391,6 +533,7 @@ export async function createApp(options: AppOptions) {
   app.post(`${prefix}/projects`, async (req,reply) => {
     const {user} = session(req,true);
     if (user.role !== 'admin') throw new AppError('FORBIDDEN','Only administrators can create projects',403);
+    entitlements.checkProjectQuota(store.listProjects(user).length);
     const input = z.object({name:slug,description:z.string().max(500).default('')}).parse(req.body);
     return reply.code(201).send(store.createProject(input.name,input.description,user.id));
   });
@@ -525,6 +668,7 @@ export async function createApp(options: AppOptions) {
     return reply.code(202).send(store.createHistoricalDeploy(req.params.id,req.params.actionId,auth.user.id,key));
   });
   app.get<{Params:{id:string}}>(`${prefix}/services/:id/configuration-changes`, async req => {const {service}=serviceAccess(req,req.params.id);return store.configurationChanges(service.id);});
+  app.get<{Params:{id:string}}>(`${prefix}/services/:id/configuration-diffs`, async req => {const {service}=serviceAccess(req,req.params.id);return store.configurationDiffs(service.id);});
   app.get<{Params:{id:string}}>(`${prefix}/services/:id/actions`, async req => {const {service}=serviceAccess(req,req.params.id,false,true);return store.listActions(undefined,service.id);});
   app.get<{Querystring:{projectId?:string;paginated?:string;limit?:string;cursor?:string;status?:string;type?:string;q?:string}}>(`${prefix}/actions`, async req => {
     const {user}=session(req);
@@ -559,6 +703,70 @@ export async function createApp(options: AppOptions) {
     const checked=z.object({available:z.boolean(),text:z.string().max(512*1024),truncated:z.boolean()}).strict().safeParse(result);
     if(!checked.success)throw new AppError('RUNTIME_UNAVAILABLE','The build log response was invalid',503);
     return {...checked.data,text:store.vault.redact(checked.data.text)};
+  });
+  app.get<{Params:{id:string}}>(`${prefix}/actions/:id/build-log/stream`,async(req,reply)=>{
+    if(maintenance?.isDraining)throw new AppError('MAINTENANCE','Service is temporarily unavailable',503);
+    const {user}=session(req),initialAction=store.getAction(req.params.id);
+    if(!initialAction || !store.canReadAudit(user,initialAction.projectId))throw new AppError('NOT_FOUND','Action not found',404);
+    readOnlyStreams.add(req);
+    reply.hijack();
+    reply.raw.setHeader('Content-Type','text/event-stream');
+    reply.raw.setHeader('Cache-Control','no-cache');
+    reply.raw.setHeader('Connection','keep-alive');
+    reply.raw.flushHeaders();
+    const sessionToken = req.cookies[cookieName];
+    let ended=false,busy=false,lastPayload='';
+    let timer:ReturnType<typeof setInterval>|undefined;
+    let unregisterCloser:(()=>void)|undefined;
+    const close=()=>{
+      if(ended)return;
+      ended=true;
+      if(timer)clearInterval(timer);
+      unregisterCloser?.();
+      reply.raw.end();
+    };
+    unregisterCloser=maintenance?.registerCloser(close);
+    req.raw.on('close',close);
+    const pushSnapshot=async()=>{
+      if(ended||busy)return;
+      busy=true;
+      const doneWork=maintenance?.beginWork();
+      try {
+        const currentSession = accountManager && !accountManager.isLinked() ? null : (sessionToken ? store.getSession(sessionToken) : null);
+        const latest=store.getAction(req.params.id);
+        if(!currentSession || !latest || !store.canReadAudit(currentSession.user,latest.projectId)){close();return;}
+        let snapshot={available:false,text:'',truncated:false,status:latest.status};
+        if(latest.type==='deploy') {
+          try {
+            const res=await runtimeRequest(`/services/${latest.serviceId}/build-log/${latest.id}`,undefined,options.agentConnection);
+            const checked=z.object({available:z.boolean(),text:z.string().max(512*1024),truncated:z.boolean()}).strict().safeParse(res);
+            if(checked.success) {
+              snapshot={available:checked.data.available,text:store.vault.redact(checked.data.text),truncated:checked.data.truncated,status:latest.status};
+            }
+          } catch(error) {
+            if(!(error instanceof AgentRequestError && error.statusCode===404)) throw error;
+          }
+        }
+        if(ended)return;
+        const serialized=JSON.stringify(snapshot);
+        if(serialized!==lastPayload) {
+          lastPayload=serialized;
+          reply.raw.write(`data: ${serialized}\n\n`);
+        }
+        if(!['queued','running'].includes(latest.status)) {
+          reply.raw.write('event: done\ndata: {}\n\n');
+          close();
+        }
+      } catch {
+        close();
+      } finally {
+        busy=false;
+        doneWork?.();
+      }
+    };
+    timer=setInterval(()=>{void pushSnapshot();},1000);
+    timer.unref();
+    void pushSnapshot();
   });
   app.get<{Params:{id:string}}>(`${prefix}/actions/:id`, async req => {
     const {user}=session(req),action=store.getAction(req.params.id);
@@ -626,6 +834,13 @@ export async function createApp(options: AppOptions) {
   });
   app.get<{Params:{id:string}}>(`${prefix}/services/:id/connection`,async req=>{const {service}=serviceAccess(req,req.params.id);const result=await databaseConnection(service);serviceAccess(req,req.params.id);return result;});
   app.post<{Params:{id:string}}>(`${prefix}/services/:id/connection/reveal`,async req=>{const {service}=serviceAccess(req,req.params.id,true);const result=await databaseConnection(service);const {auth}=serviceAccess(req,req.params.id,true);result.password=store.connectionInfo(req.params.id,true).password;store.recordAudit(auth.user.id,'connection.reveal',req.params.id);return result;});
+  app.post<{Params:{id:string}}>(`${prefix}/services/:id/environment/reveal`,{config:{rateLimit:{max:20,timeWindow:'1 minute'}}},async req=>{
+    const {auth,service}=serviceAccess(req,req.params.id,true);
+    const body=z.object({name:z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/).optional()}).strict().parse(req.body??{});
+    const secrets=store.revealEnvironmentSecrets(service.id,body.name);
+    store.recordAudit(auth.user.id,'environment.secrets.reveal',service.id);
+    return {secrets};
+  });
   app.post<{Params:{id:string}}>(`${prefix}/services/:id/database/rotate-password`,{config:{rateLimit:{max:5,timeWindow:'1 minute'}}},async(req,reply)=>{
     const {auth,service}=serviceAccess(req,req.params.id,true);
     if(!service.kind||service.kind==='app')throw new AppError('NOT_FOUND','Managed database not found',404);
@@ -712,6 +927,40 @@ export async function createApp(options: AppOptions) {
         return result;
       } finally { req.raw.off('aborted',abort); reply.raw.off('close',abort); }
     });
+  });
+  app.post<{Params:{id:string;backupId:string}}>(`${prefix}/services/:id/backups/:backupId/restore`,async(req,reply)=>{
+    const {service}=serviceAccess(req,req.params.id,true);
+    const body=z.object({operationId:z.string().regex(/^[a-f0-9]{32}$/).optional()}).strict().parse(req.body??{});
+    if(!['postgres','mariadb','redis','mysql','mongodb'].includes(service.kind||''))throw new AppError('NOT_FOUND','Managed database not found',404);
+    store.connectionInfo(service.id);
+    const currentStatus=await runtimeRequest(`/services/${service.id}/database-restore`,undefined,options.agentConnection);
+    const parsedStatus=z.object({operation:restoreStatusSchema.nullable()}).strict().safeParse(currentStatus);
+    if(!parsedStatus.success)throw new AppError('RESTORE_INVALID','The restore status could not be verified',502);
+    if(parsedStatus.data.operation&&!['completed','cancelled'].includes(parsedStatus.data.operation.phase)){
+      throw new AppError('RESTORE_BUSY','Another database restore operation is already active for this service',409);
+    }
+    const operationId=body.operationId??randomBytes(16).toString('hex');
+    const controller=new AbortController();
+    const abort=()=>controller.abort();
+    req.raw.once('aborted',abort);
+    reply.raw.once('close',abort);
+    let stream:Readable|undefined;
+    try {
+      const read=await databaseBackups.read(service.id,req.params.backupId,controller.signal);
+      stream=read.stream;
+      const backup=read.backup;
+      controller.signal.throwIfAborted();
+      const latest=serviceAccess(req,req.params.id,true);
+      if(!backup.size||backup.size<=0||backup.size>2*1024*1024*1024)throw new AppError('BACKUP_UNAVAILABLE','Backup size is invalid for restore.',409);
+      store.recordAudit(latest.auth.user.id,'database.restore.backup.started',service.id);
+      const staged=await agentDatabaseUpload(service.id,{operationId,kind:service.kind as 'postgres'|'mariadb'|'redis'|'mysql'|'mongodb',size:backup.size,stream,signal:controller.signal},options.agentConnection);
+      store.recordAudit(latest.auth.user.id,'database.restore.upload.staged',service.id);
+      return {operationId:staged.operationId,backupId:backup.id,size:staged.size,sha256:staged.sha256,phase:staged.phase};
+    } finally {
+      req.raw.off('aborted',abort);
+      reply.raw.off('close',abort);
+      stream?.destroy();
+    }
   });
   app.get<{Params:{id:string}}>(`${prefix}/services/:id/database-restore`,async req => {
     serviceAccess(req,req.params.id,true);
@@ -944,7 +1193,7 @@ export async function createApp(options: AppOptions) {
 
     return { sampledAt: new Date().toISOString(), projects: groupedProjects };
   });
-  registerConsole(app,{store,allowedOrigins,serviceAccess,agentConnection:options.agentConnection,runtimeRequest,maintenance,
+  registerConsole(app,{store,allowedOrigins,serviceAccess,isAccountReady:accountManager ? () => accountManager.isLinked() : undefined,agentConnection:options.agentConnection,runtimeRequest,maintenance,
     onUpgrade:req=>{upgrades.add(req);requestReleases.get(req)?.();},onReadOnlyStream:req=>{readOnlyStreams.add(req);}});
 
   const webDir=resolve(options.webDir ?? 'dist/web');

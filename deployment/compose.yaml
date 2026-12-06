@@ -27,6 +27,8 @@ services:
   api:
     <<: *runtime
     command: [dist/server/index.js]
+    cpu_shares: 2048
+    oom_score_adj: -500
     volumes:
       - ${SERVUS_DATA_DIR:-/var/lib/servus}:${SERVUS_DATA_DIR:-/var/lib/servus}
       - type: bind
@@ -76,6 +78,8 @@ services:
   worker:
     <<: *runtime
     command: [dist/worker/index.js]
+    cpu_shares: 1024
+    oom_score_adj: -300
     volumes:
       - ${SERVUS_DATA_DIR:-/var/lib/servus}:${SERVUS_DATA_DIR:-/var/lib/servus}
       - type: bind
@@ -104,6 +108,8 @@ services:
   agent:
     <<: *runtime
     command: [dist/agent/index.js]
+    cpu_shares: 2048
+    oom_score_adj: -500
     group_add:
       - ${SERVUS_DOCKER_GID:?Missing Docker socket group}
     volumes:

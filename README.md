@@ -6,11 +6,11 @@ Servus is a self-hosted web panel for Docker apps and databases. Use it to run a
 
 ## What you can do
 
-Projects group related services. Build an app from a Git repository with a Dockerfile, pull an image from a registry, or bring a Docker Compose file. WordPress and n8n have templates.
+Projects group related services. Build apps from a Git repository with a Dockerfile, zero-Dockerfile Railpack/Nixpacks/Buildpacks builders, uploaded source archives, registry images, or Docker Compose files. 20 blueprints ship ready to deploy: 10 built-in offline templates plus 10 remote stacks synced from `https://blueprints.servus.run` alongside custom Blueprint JSON/YAML paste.
 
-Give an app its own domain and enable automatic HTTPS once DNS and ingress are set up. Run PostgreSQL (17 or 18), MariaDB, MySQL, MongoDB, or Redis on the project's private network and schedule encrypted database backups to local storage, Amazon S3, or Cloudflare R2.
+Give an app its own domain and enable automatic HTTPS once DNS and ingress are set up. Run PostgreSQL (17 or 18), MariaDB, MySQL, MongoDB, or Redis on the project's private network and schedule encrypted database backups to local storage, Amazon S3, or Cloudflare R2. Deployed images are audited with the integrated Trivy CVE scanner.
 
-When a deployment fails, open the logs in the browser. You can also redeploy an earlier image from the service's deployment history.
+When a deployment fails, inspect build output and the 7-day redacted log archive in the browser. You can also roll back or redeploy an earlier image from deployment history.
 
 ## VPS installation
 
@@ -22,7 +22,7 @@ cd servus
 sudo bash scripts/install.sh --source "$PWD"
 ```
 
-When installation finishes, open the panel URL printed in the terminal and create your administrator account. The panel uses port `4180` by default. Restrict access during setup because the first visitor can create the administrator account.
+When installation finishes, open the printed panel URL and link your Servus account through `https://app.servus.run` to claim administrator access and your automatic `*.host.servus.run` domain. Complete linking promptly on a fresh VPS before leaving the unconfigured panel exposed. If `SERVUS_REQUIRE_ACCOUNT=false` is set for isolated local use, create an administrator with your email and an 8-character password on port `4180`.
 
 See the [VPS installation guide](deployment/README.md) for supported OS versions, signed releases, custom ports and HTTPS for the panel itself. To try Servus on your Mac, see [Run locally](#run-locally).
 
@@ -60,10 +60,10 @@ SSH deploy keys require an administrator. Save an `ssh://git@host/owner/reposito
 | Storage            | Named volumes, immutable read-only configuration files and administrator-approved bind paths                                |
 | Databases          | PostgreSQL 17/18, MariaDB 11.4, MySQL 8.4, MongoDB 7 and Redis 7 presets with private project networking, persistent data and live password rotation |
 | Operations         | Deploy, start, stop, restart, destroy and saved operational scripts with durable events and failure details                 |
-| Runtime inspection | 24h CPU/RAM/network history, host resource metrics, 7-day redacted log archive, live log streaming, threshold alerts and an interactive `/bin/sh` console |
+| Runtime inspection | 7-day CPU/RAM/Net/Block I/O history, Load Avg & host telemetry, 7-day redacted log archive, Trivy CVE vulnerability audits, threshold alerts and an interactive `/bin/sh` or `/bin/ash` console |
 | Recovery           | Durable agent operation journal, automatic rollback after failed deployments and verified installation snapshots            |
 
-Application HTTPS (public ACME HTTP-01 issuance and renewal), private Git credentials, GitHub repository and branch selection, Force Rebuild, database/volume backups, shared project environment variables, saved scripts, build concurrency limits and project API tokens are implemented. The CLI and stdio MCP server use the same HTTP operations and project permissions, including Compose workload creation, updates and removal. See [automation](docs/automation.md) for setup.
+Application HTTPS (public ACME HTTP-01 issuance and renewal), private Git credentials, GitHub repository and branch selection, zero-Dockerfile builds via Railpack/Nixpacks/Buildpacks, archive uploads, Force Rebuild, database/volume backups, shared project environment variables, saved scripts, build concurrency limits, Trivy CVE scanning, and project API tokens are implemented. Both the local stdio MCP server and the Remote Streamable HTTP MCP endpoint (`/mcp`) plus CLI use the same HTTP operations and project permissions, including Compose workload creation, updates, and removal. See [automation](docs/automation.md) for setup.
 
 Create reusable destinations for backups in **Settings > Backup storage**. Database schedules run in UTC. You can keep a fixed number of copies, keep them for a set period, or retain copies across hourly, daily, weekly, monthly and yearly windows. Database backups can be encrypted at rest with the installation's key (AES-256-GCM). Keep the installation key and backup metadata for recovery. Servus verifies and decrypts these files when you download them for restore.
 
@@ -71,13 +71,13 @@ Export and restore are in the database's **Backups** tab. For PostgreSQL, MariaD
 
 On a single-node Swarm, application volume backups stop the application, capture one writable named volume and restore its previous replica count before marking the backup complete. Restores use a fresh volume. Confirm the switch in Backups after preparation succeeds. Servus retains the original volume for rollback, which requires the runtime specification to still match the recorded operation. Archives preserve file content, modes and numeric ownership, with regular file timestamps and confined relative symlinks also checked during recovery. Each archive is limited to 2 GiB and covers the selected application volume, while database volumes and panel configuration require their own backup and recovery procedures.
 
-Compose accepts inline YAML or HTTPS Git sources (public or private via HTTPS credentials or the shared GitHub connection) and keeps named volumes after removal. With Git, builds use a pinned checkout and support relative context paths, Dockerfiles, build arguments and targets, while inline definitions can supply a Dockerfile for an empty build context. Each operation records the built image. Restart and rollback reuse that image without fetching the repository or rebuilding, and domains use the same Traefik ingress and certificate retry flow as application services. Published ports, host mounts and privileged Compose settings remain restricted. Starter templates create WordPress, n8n, Uptime Kuma, Grafana and MinIO through the same deployment path.
+Compose accepts inline YAML or HTTPS Git sources (public or private via HTTPS credentials or the shared GitHub connection) and keeps named volumes after removal. With Git, builds use a pinned checkout and support relative context paths, Dockerfiles, build arguments and targets, while inline definitions can supply a Dockerfile for an empty build context. Each operation records the built image. Restart and rollback reuse that image without fetching the repository or rebuilding, and domains use the same Traefik ingress and certificate retry flow as application services. Published ports, host mounts and privileged Compose settings remain restricted. Twenty ready-made blueprints (10 built-in offline templates plus 10 remote stacks synced from `https://blueprints.servus.run`) and custom Blueprint JSON/YAML imports deploy through the same path.
 
 Local accounts can enable an authenticator and receive ten one-use recovery codes. Git deployment webhooks support GitHub signatures, branch matching and server-generated credential rotation. Settings displays release notes before a signed host update is confirmed.
 
 Administrators can request, inspect, verify, download and delete named installation backups in Settings on a configured supervised host, with an operator restore checklist for every completed snapshot. The host stops the control plane, captures panel configuration and encrypted secrets, then checks the restarted processes before reporting completion. Back up application data separately. Interrupted operations require explicit recovery on the host.
 
-Additional non-Dockerfile builders (Railpack/Nixpacks/Buildpacks) and multi-node Swarm management remain out of scope for this release. The [parity backlog](spec/parity/backlog.md) tracks remaining P3 items and verification evidence.
+Multi-node Swarm management remains out of scope for this release. Signed releases ship for both `linux/amd64` and `linux/arm64`. The [parity backlog](spec/parity/backlog.md) tracks remaining P3 items and verification evidence.
 
 ## Requirements
 
@@ -113,7 +113,7 @@ Stop the supervised processes with Ctrl+C. You can stop the dedicated VM separat
 
 ## Configuration and data
 
-Environment entries have unique names. The text editor accepts `KEY=value`, blank lines and `#` comments. Single quotes preserve literal values, and double-quoted values use JSON escapes such as `\n`. Raw multiline blocks, shell expansion and `export` statements are unsupported.
+Environment entries have unique names. The text editor accepts `KEY=value` or `export KEY=value`, blank lines and `#` comments. Single quotes preserve literal values, and double-quoted values use JSON escapes such as `\n`. Raw multiline blocks and shell expansion are unsupported.
 
 Secret entries are stored encrypted and returned as `secretRef` identifiers. Existing values stay masked until explicitly replaced. Keep those references when submitting a complete environment array through the API. Removing an entry from that array removes it from desired configuration. Secret values reach the running workload, so operators with Docker access can inspect its environment.
 
@@ -171,7 +171,7 @@ Open <http://localhost:4180> and create the first local administrator, or sign i
 
 The `panel-data` volume stores SQLite, agent state and secret material. Keep live SQLite files on local storage. This root Compose package binds the management interface to localhost. The VPS installer has separate port and host settings described in its installation guide. Configure management HTTPS and secure cookies before exposing the panel publicly, and decide separately whether application ingress should be reachable remotely.
 
-The recorded package verification covers a Linux ARM64 image with Node.js 24 and Docker 29. It includes a real deployment, Git clone and BuildKit build inside the Linux package. Other architectures need their own verification.
+Signed container releases ship and pass smoke verification for both `linux/amd64` and `linux/arm64` with Node.js 24 and Docker 29. Each Linux release includes real Git builds, Railpack/BuildKit builds, and Swarm deployments.
 
 ## Monorepo
 
@@ -257,4 +257,4 @@ The API commits configuration and jobs together. The worker owns orchestration l
 
 ## License
 
-Servus is available under the PolyForm Noncommercial License 1.0.0. See [LICENSE](LICENSE) for the terms. Dependencies retain their own licenses. Servus runs without an activation server.
+The community edition is licensed under the PolyForm Noncommercial License 1.0.0 ([LICENSE](LICENSE)), which permits personal and noncommercial self-hosting only. Commercial use requires an active per-server **Pro** ($9.99/mo yearly, -33%, or $14.99/mo) or **Business** ($29.99/mo yearly, -14.3%, or $34.99/mo) license from `https://app.servus.run/billing`. Dependencies retain their own licenses. The control plane, builds, and runtime run directly on your VPS with post-quantum encrypted identity and offline 14-day lease grace (or `SERVUS_REQUIRE_ACCOUNT=false` for isolated local development).

@@ -9,6 +9,7 @@ import {
   Folder,
   LoaderCircle,
   RefreshCw,
+  Rocket,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -21,7 +22,7 @@ import {
   type SecurityOverviewResponse,
 } from "../shared/security.js";
 import { api, errorMessage } from "./api.js";
-import { useI18n } from "./i18n.js";
+import { formatDateTimeLocalized, formatRelativeTimeLocalized, useI18n } from "./i18n.js";
 import { ServiceBrandIcon } from "./ServiceIcon.js";
 import { Skeleton } from "./Skeleton.js";
 import { useWindowVirtualRows } from "./useWindowVirtualRows.js";
@@ -33,25 +34,6 @@ const DESKTOP_ROW_HEIGHT = 64;
 const MOBILE_ROW_HEIGHT = 204;
 const MOBILE_BREAKPOINT = 760;
 const OVERSCAN = 8;
-
-function relativeTimeCompact(date: string | null | undefined): string {
-  if (!date) return "Never";
-  const ms = Date.parse(date);
-  if (!Number.isFinite(ms)) return "Never";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSec < 15) return "Just now";
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const minutes = Math.floor(diffSec / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  return `${days}d ago`;
-}
-
-function formatNumber(value: number, locale = "en"): string {
-  return new Intl.NumberFormat(locale).format(value);
-}
 
 function formatOsLabel(family: string | null, name: string | null): string | null {
   if (!family && !name) return null;
@@ -76,7 +58,7 @@ export function SecurityPage({
 }) {
   const client = useQueryClient();
   const { t, locale } = useI18n();
-  const formatNum = (value: number) => formatNumber(value, locale);
+  const formatNum = (value: number) => new Intl.NumberFormat(locale).format(value);
   const tableCaptionId = useId();
   const [filter, setFilter] = useState<SecurityOverviewFilter>(initialFilter);
   const [search, setSearch] = useState(initialQuery);
@@ -173,14 +155,24 @@ export function SecurityPage({
   });
 
   const scanOne = useMutation({
-    mutationFn: (serviceId: string) => api(`/services/${serviceId}/security/scan`, { method: "POST", body: {} }),
-    onMutate: (serviceId) => {
+    mutationFn: (item: SecurityOverviewItem) =>
+      api(
+        item.workloadKind === "compose"
+          ? `/compose/${item.serviceId}/security/scan`
+          : `/services/${item.serviceId}/security/scan`,
+        { method: "POST", body: {} },
+      ),
+    onMutate: (item) => {
       setBannerError(null);
-      setScanningServiceId(serviceId);
+      setScanningServiceId(item.serviceId);
     },
-    onSuccess: (_data, serviceId) => {
+    onSuccess: (_data, item) => {
       void client.invalidateQueries({ queryKey: ["security-overview"] });
-      void client.invalidateQueries({ queryKey: ["service-security", serviceId] });
+      if (item.workloadKind === "compose") {
+        void client.invalidateQueries({ queryKey: ["compose-security", item.serviceId] });
+      } else {
+        void client.invalidateQueries({ queryKey: ["service-security", item.serviceId] });
+      }
     },
     onError: (err) => setBannerError(errorMessage(err)),
     onSettled: () => setScanningServiceId(null),
@@ -232,6 +224,12 @@ export function SecurityPage({
     ? Math.round((counts.clean / totals.scannedServices) * 100)
     : null;
   const totalVulns = totals.critical + totals.high + totals.medium + totals.low + totals.unknown;
+  const colWorkloadLabel = t("security.workload", "Workload");
+  const colBaseOsLabel = t("security.baseOs", "Base OS");
+  const colSeverityLabel = t("security.severityProfile", "Severity profile");
+  const colScannedLabel = t("security.scanned", "Scanned");
+  const colActionsLabel = t("common.actions", "Actions");
+  const searchPlaceholder = t("security.searchPlaceholder", "Search workload, project, image, or OS...");
 
   return (
     <div className="sv-sec-page">
@@ -241,10 +239,15 @@ export function SecurityPage({
           <h1 className="sv-sec-title">{t("security.title", "Security")}</h1>
           <span
             className="sv-sec-db-chip"
-            title={scanner.version ? `Trivy ${scanner.version}` : "Trivy vulnerability database"}
+            title={scanner.version ? `Trivy ${scanner.version}` : t("security.dbTooltip", "Trivy vulnerability database")}
           >
             <span className="sv-sec-db-dot" aria-hidden="true" />
-            <span>DB {scanner.dbUpdatedAt ? relativeTimeCompact(scanner.dbUpdatedAt) : "ready"}</span>
+            <span>
+              {t("security.db", "DB")}{" "}
+              {scanner.dbUpdatedAt
+                ? formatRelativeTimeLocalized(scanner.dbUpdatedAt, locale)
+                : t("security.dbReady", "ready")}
+            </span>
           </span>
         </div>
 
@@ -275,7 +278,7 @@ export function SecurityPage({
                   onClick={() => cancelAll.mutate()}
                 >
                   <X size={14} aria-hidden="true" />
-                  <span>Cancel ({queue.queued})</span>
+                  <span>{t("common.cancel", "Cancel")} ({formatNum(queue.queued)})</span>
                 </button>
               ) : null}
               <button
@@ -287,7 +290,9 @@ export function SecurityPage({
                 {scanAll.isPending || queue.activeTotal > 0 ? (
                   <>
                     <LoaderCircle size={14} className="spin" aria-hidden="true" />
-                    <span>Scanning ({queue.activeTotal || "…"})</span>
+                    <span>
+                      {t("security.scanning", "Scanning")} ({queue.activeTotal ? formatNum(queue.activeTotal) : "..."})
+                    </span>
                   </>
                 ) : (
                   <>
@@ -302,15 +307,23 @@ export function SecurityPage({
       </header>
 
       {/* 4-Card Fleet Posture KPI Grid */}
-      <section className="sv-sec-kpi-grid" aria-label="Fleet security posture">
+      <section className="sv-sec-kpi-grid" aria-label={t("security.subtitle", "Container CVE audits & fleet posture")}>
         <div className="sv-sec-kpi-card">
           <div className="sv-sec-kpi-top">
-            <span className="sv-sec-kpi-label">Clean rate</span>
-            <span className="sv-sec-kpi-meta">{counts.clean} / {totals.scannedServices} scanned</span>
+            <span className="sv-sec-kpi-label">{t("security.cleanRate", "Clean rate")}</span>
+            <span className="sv-sec-kpi-meta">
+              {t("security.scannedCount", "{clean} / {scanned} scanned")
+                .replace("{clean}", formatNum(counts.clean))
+                .replace("{scanned}", formatNum(totals.scannedServices))}
+            </span>
           </div>
           <div className="sv-sec-kpi-val-row">
-            <strong className="sv-sec-kpi-value">{cleanPct !== null ? `${cleanPct}%` : "—"}</strong>
-            <span className="sv-sec-kpi-sub">{counts.unscanned > 0 ? `${counts.unscanned} unscanned` : "100% coverage"}</span>
+            <strong className="sv-sec-kpi-value">{cleanPct !== null ? `${formatNum(cleanPct)}%` : "-"}</strong>
+            <span className="sv-sec-kpi-sub">
+              {counts.unscanned > 0
+                ? t("security.unscannedCount", "{count} unscanned").replace("{count}", formatNum(counts.unscanned))
+                : t("security.fullCoverage", "100% coverage")}
+            </span>
           </div>
           <div className="sv-sec-share-track" aria-hidden="true">
             {counts.clean > 0 ? <span className="is-clean" style={{ flex: counts.clean }} /> : null}
@@ -321,12 +334,16 @@ export function SecurityPage({
 
         <div className={`sv-sec-kpi-card ${totals.critical > 0 ? "is-alert-critical" : ""}`}>
           <div className="sv-sec-kpi-top">
-            <span className="sv-sec-kpi-label">Critical CVEs</span>
-            <span className="sv-sec-kpi-meta">{formatNumber(totalVulns)} total</span>
+            <span className="sv-sec-kpi-label">{t("security.criticalCves", "Critical CVEs")}</span>
+            <span className="sv-sec-kpi-meta">
+              {t("security.totalCount", "{count} total").replace("{count}", formatNum(totalVulns))}
+            </span>
           </div>
           <div className="sv-sec-kpi-val-row">
-            <strong className="sv-sec-kpi-value">{formatNumber(totals.critical)}</strong>
-            <span className="sv-sec-kpi-sub is-high-accent">{formatNumber(totals.high)} high</span>
+            <strong className="sv-sec-kpi-value">{formatNum(totals.critical)}</strong>
+            <span className="sv-sec-kpi-sub is-high-accent">
+              {t("security.highCount", "{count} high").replace("{count}", formatNum(totals.high))}
+            </span>
           </div>
           <div className="sv-sec-share-track" aria-hidden="true">
             {totals.critical > 0 ? <span className="is-critical" style={{ flex: totals.critical }} /> : null}
@@ -343,18 +360,22 @@ export function SecurityPage({
           onClick={() => setFilterSynced(filter === "at_risk" ? "all" : "at_risk")}
         >
           <div className="sv-sec-kpi-top">
-            <span className="sv-sec-kpi-label">At-risk workloads</span>
-            <span className="sv-sec-kpi-meta">{totals.totalServices} total</span>
+            <span className="sv-sec-kpi-label">{t("security.atRiskWorkloads", "At-risk workloads")}</span>
+            <span className="sv-sec-kpi-meta">
+              {t("security.totalCount", "{count} total").replace("{count}", formatNum(totals.totalServices))}
+            </span>
           </div>
           <div className="sv-sec-kpi-val-row">
-            <strong className="sv-sec-kpi-value">{formatNumber(counts.atRisk)}</strong>
-            <span className="sv-sec-kpi-sub">{filter === "at_risk" ? "Filtered" : "Click to filter"}</span>
+            <strong className="sv-sec-kpi-value">{formatNum(counts.atRisk)}</strong>
+            <span className="sv-sec-kpi-sub">
+              {filter === "at_risk" ? t("security.filtered", "Filtered") : t("security.clickToFilter", "Click to filter")}
+            </span>
           </div>
           <progress
             className="sv-sec-progress is-risk"
             value={counts.atRisk}
             max={Math.max(1, totals.totalServices)}
-            aria-label="At-risk workloads share"
+            aria-label={t("security.atRiskWorkloads", "At-risk workloads")}
           />
         </button>
 
@@ -365,20 +386,24 @@ export function SecurityPage({
           onClick={() => setFilterSynced(filter === "eosl" ? "all" : "eosl")}
         >
           <div className="sv-sec-kpi-top">
-            <span className="sv-sec-kpi-label">End-of-life OS</span>
+            <span className="sv-sec-kpi-label">{t("security.eolOs", "End-of-life OS")}</span>
             {totals.unsupportedOs > 0 ? <AlertTriangle size={14} className="sv-sec-eosl-icon" aria-hidden="true" /> : null}
           </div>
           <div className="sv-sec-kpi-val-row">
-            <strong className="sv-sec-kpi-value">{formatNumber(totals.unsupportedOs)}</strong>
+            <strong className="sv-sec-kpi-value">{formatNum(totals.unsupportedOs)}</strong>
             <span className="sv-sec-kpi-sub">
-              {filter === "eosl" ? "Filtered" : totals.unsupportedOs > 0 ? "Base upgrade needed" : "All supported"}
+              {filter === "eosl"
+                ? t("security.filtered", "Filtered")
+                : totals.unsupportedOs > 0
+                  ? t("security.baseUpgradeNeeded", "Base upgrade needed")
+                  : t("security.allSupported", "All supported")}
             </span>
           </div>
           <progress
             className="sv-sec-progress is-eosl"
             value={totals.unsupportedOs}
             max={Math.max(1, totals.scannedServices)}
-            aria-label="End-of-life operating systems share"
+            aria-label={t("security.eolOs", "End-of-life OS")}
           />
         </button>
       </section>
@@ -392,15 +417,15 @@ export function SecurityPage({
               type="search"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search workload, project, image, or OS…"
-              aria-label="Filter security scan results"
+              placeholder={searchPlaceholder}
+              aria-label={searchPlaceholder}
             />
             {search ? (
               <button
                 type="button"
                 className="sv-activity-clear-btn"
                 onClick={() => setSearch("")}
-                aria-label="Clear search"
+                aria-label={t("security.clearSearch", "Clear search")}
               >
                 <X size={13} aria-hidden="true" />
               </button>
@@ -416,7 +441,7 @@ export function SecurityPage({
                 onFiltersChange?.({ filter: undefined, q: undefined });
               }}
             >
-              Reset
+              {t("common.reset", "Reset")}
             </button>
           ) : null}
         </div>
@@ -485,18 +510,20 @@ export function SecurityPage({
       <div className="sv-sec-matrix-card">
         {query.isPending && items.length === 0 ? (
           <div style={{ padding: 16 }}>
-            <Skeleton kind="table" label="Loading security scan results" />
+            <Skeleton kind="table" label={t("security.loadingResults", "Loading security scan results")} />
           </div>
         ) : items.length === 0 ? (
           <div className="sv-security-empty">
             <ShieldCheck size={28} aria-hidden="true" />
             <strong>
-              {hasFilters ? "No workloads match these filters" : "No workloads available to scan"}
+              {hasFilters
+                ? t("security.emptyMatchingTitle", "No workloads match these filters")
+                : t("security.emptyTitle", "No workloads available to scan")}
             </strong>
             <p>
               {hasFilters
-                ? "Switch back to All or clear your search query."
-                : "Deploy a service to inspect its container image for CVE advisories."}
+                ? t("security.emptyMatchingDesc", "Switch back to All or clear your search query.")
+                : t("security.emptyDesc", "Deploy a service to inspect its container image for CVE advisories.")}
             </p>
           </div>
         ) : (
@@ -504,19 +531,20 @@ export function SecurityPage({
             ref={setContainerEl}
             className="sv-sec-matrix-wrap"
             role="region"
+            tabIndex={0}
             aria-labelledby={tableCaptionId}
           >
             <table className="sv-sec-matrix" role="table">
               <caption id={tableCaptionId} className="sr-only">
-                Container image vulnerability matrix
+                {t("security.tableCaption", "Container image vulnerability matrix")}
               </caption>
               <thead role="rowgroup">
                 <tr role="row">
-                  <th scope="col" role="columnheader" className="sv-mcol-workload">WORKLOAD</th>
-                  <th scope="col" role="columnheader" className="sv-mcol-os">BASE OS</th>
-                  <th scope="col" role="columnheader" className="sv-mcol-exposure">SEVERITY PROFILE</th>
-                  <th scope="col" role="columnheader" className="sv-mcol-scanned">SCANNED</th>
-                  <th scope="col" role="columnheader" className="sv-mcol-actions">ACTIONS</th>
+                  <th scope="col" role="columnheader" className="sv-mcol-workload">{colWorkloadLabel}</th>
+                  <th scope="col" role="columnheader" className="sv-mcol-os">{colBaseOsLabel}</th>
+                  <th scope="col" role="columnheader" className="sv-mcol-exposure">{colSeverityLabel}</th>
+                  <th scope="col" role="columnheader" className="sv-mcol-scanned">{colScannedLabel}</th>
+                  <th scope="col" role="columnheader" className="sv-mcol-actions">{colActionsLabel}</th>
                 </tr>
               </thead>
               <tbody ref={setBodyEl} role="rowgroup">
@@ -527,10 +555,11 @@ export function SecurityPage({
                 ) : null}
                 {visibleItems.map((item) => {
                   const scan = item.latestScan;
+                  const isCompose = item.workloadKind === "compose";
                   const isScanning = Boolean(item.activeScan) || scanningServiceId === item.serviceId;
                   const isClean = Boolean(scan && scan.totalCount === 0 && !scan.osEosl);
                   const sourceText = item.builtFromSource
-                    ? "Built from source"
+                    ? t("security.builtFromSource", "Built from source")
                     : item.image;
                   const osLabel = scan ? formatOsLabel(scan.osFamily, scan.osName) : null;
                   const minorCount = scan ? scan.mediumCount + scan.lowCount + scan.unknownCount : 0;
@@ -553,14 +582,26 @@ export function SecurityPage({
                           />
                           <div className="sv-sec-workload-copy">
                             <div className="sv-sec-workload-head">
-                              <Link
-                                to="/services/$serviceId"
-                                params={{ serviceId: item.serviceId }}
-                                search={{ tab: "security" }}
-                                className="sv-sec-workload-link"
-                              >
-                                {item.serviceName}
-                              </Link>
+                              {isCompose ? (
+                                <Link
+                                  to="/projects/$projectId"
+                                  params={{ projectId: item.projectId }}
+                                  search={{ tab: "compose", workload: item.serviceId }}
+                                  className="sv-sec-workload-link"
+                                >
+                                  {item.serviceName}
+                                </Link>
+                              ) : (
+                                <Link
+                                  to="/services/$serviceId"
+                                  params={{ serviceId: item.serviceId }}
+                                  search={{ tab: "security" }}
+                                  className="sv-sec-workload-link"
+                                >
+                                  {item.serviceName}
+                                </Link>
+                              )}
+                              {isCompose ? <span className="sv-sec-compose-pill">Compose</span> : null}
                               <Link
                                 to="/projects/$projectId"
                                 params={{ projectId: item.projectId }}
@@ -580,41 +621,41 @@ export function SecurityPage({
                         </div>
                       </th>
 
-                      <td role="cell" className="sv-sec-cell-os">
+                      <td role="cell" className="sv-sec-cell-os" data-label={colBaseOsLabel}>
                         {osLabel ? (
                           <span className="sv-sec-os-wrap">
                             <span className="sv-sec-os-name">{osLabel}</span>
                             {scan?.osEosl ? (
-                              <span className="sv-sec-eol-tag" title="Base OS reached End of Service Life">
-                                EOL
+                              <span className="sv-sec-eol-tag" title={t("security.eolTooltip", "Base OS reached End of Service Life")}>
+                                {t("security.eolTag", "EOL")}
                               </span>
                             ) : null}
                           </span>
                         ) : (
-                          <span className="sv-sec-muted-val">—</span>
+                          <span className="sv-sec-muted-val">-</span>
                         )}
                       </td>
 
-                      <td role="cell" className="sv-sec-cell-exposure">
+                      <td role="cell" className="sv-sec-cell-exposure" data-label={colSeverityLabel}>
                         {scan ? (
                           isClean ? (
                             <span className="sv-sec-clean-chip">
                               <Check size={12} aria-hidden="true" />
-                              <span>Clean</span>
+                              <span>{t("security.cleanLabel", "Clean")}</span>
                             </span>
                           ) : scan.totalCount === 0 && scan.osEosl ? (
-                            <span className="sv-sec-eol-only">0 CVEs · EOL base</span>
+                            <span className="sv-sec-eol-only">{t("security.eolOnly", "0 CVEs · EOL base")}</span>
                           ) : (
                             <div className="sv-sec-exposure-stack">
                               <div className="sv-sec-sev-nums">
                                 <span className={`sv-sec-num ${scan.criticalCount > 0 ? "is-critical" : "is-zero"}`}>
-                                  <strong>{formatNumber(scan.criticalCount)}</strong> C
+                                  <strong>{formatNum(scan.criticalCount)}</strong> {t("security.sevCriticalShort", "C")}
                                 </span>
                                 <span className={`sv-sec-num ${scan.highCount > 0 ? "is-high" : "is-zero"}`}>
-                                  <strong>{formatNumber(scan.highCount)}</strong> H
+                                  <strong>{formatNum(scan.highCount)}</strong> {t("security.sevHighShort", "H")}
                                 </span>
                                 <span className={`sv-sec-num ${minorCount > 0 ? "is-minor" : "is-zero"}`}>
-                                  <strong>{formatNumber(minorCount)}</strong> M/L
+                                  <strong>{formatNum(minorCount)}</strong> {t("security.sevMinorShort", "M/L")}
                                 </span>
                               </div>
                               <div className="sv-sec-mini-bar" aria-hidden="true">
@@ -627,62 +668,99 @@ export function SecurityPage({
                               </div>
                             </div>
                           )
+                        ) : !isCompose && !item.isDeployed && !item.activeScan ? (
+                          <span className="sv-sec-muted-val">{t("security.notDeployed", "Not deployed")}</span>
                         ) : item.lastFailedScan ? (
-                          <span className="sv-sec-failed-tag" title={item.lastFailedScan.error}>
-                            Scan failed
-                          </span>
+                          <div className="sv-sec-failed-stack">
+                            <span className="sv-sec-failed-tag">{t("security.scanFailed", "Scan failed")}</span>
+                            {item.lastFailedScan.error ? (
+                              <span className="sv-sec-failed-reason" title={item.lastFailedScan.error}>
+                                {item.lastFailedScan.error}
+                              </span>
+                            ) : null}
+                          </div>
                         ) : (
-                          <span className="sv-sec-muted-val">Unscanned</span>
+                          <span className="sv-sec-muted-val">{t("security.unscannedLabel", "Unscanned")}</span>
                         )}
                       </td>
 
-                      <td role="cell" className="sv-sec-cell-scanned">
+                      <td role="cell" className="sv-sec-cell-scanned" data-label={colScannedLabel}>
                         <div className="sv-sec-time-stack">
                           <span
                             className="sv-sec-time-val"
-                            title={scan?.finishedAt ? new Date(scan.finishedAt).toLocaleString() : undefined}
+                            title={scan?.finishedAt ? formatDateTimeLocalized(scan.finishedAt, locale, true) : undefined}
                           >
                             {item.activeScan
                               ? item.activeScan.status === "running"
-                                ? "Scanning…"
-                                : "Queued"
+                                ? `${t("security.scanning", "Scanning")}...`
+                                : t("security.queued", "Queued")
                               : scan?.finishedAt
-                                ? relativeTimeCompact(scan.finishedAt)
-                                : "Never"}
+                                ? formatRelativeTimeLocalized(scan.finishedAt, locale)
+                                : t("security.never", "Never")}
                           </span>
-                          {item.stale ? <span className="sv-sec-stale-dot">Changed</span> : null}
+                          {item.stale ? <span className="sv-sec-stale-dot">{t("security.changed", "Changed")}</span> : null}
                         </div>
                       </td>
 
-                      <td role="cell" className="sv-sec-cell-actions">
+                      <td role="cell" className="sv-sec-cell-actions" data-label={colActionsLabel}>
                         <div className="sv-sec-row-actions">
                           {item.canWrite ? (
-                            <button
-                              type="button"
-                              className="sv-activity-action-link sv-sec-scan-btn"
-                              disabled={isScanning}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                scanOne.mutate(item.serviceId);
-                              }}
-                            >
-                              {isScanning ? (
-                                <LoaderCircle size={12} className="spin" aria-hidden="true" />
-                              ) : (
-                                <RefreshCw size={12} aria-hidden="true" />
-                              )}
-                              <span>{isScanning ? (item.activeScan?.status === "queued" ? "Queued" : "Scanning") : "Scan"}</span>
-                            </button>
+                            !isCompose && !item.isDeployed && !isScanning ? (
+                              <Link
+                                to="/services/$serviceId"
+                                params={{ serviceId: item.serviceId }}
+                                search={{ tab: "overview" }}
+                                className="sv-activity-action-link sv-sec-scan-btn"
+                              >
+                                <Rocket size={12} aria-hidden="true" />
+                                <span>{t("security.deploy", "Deploy")}</span>
+                              </Link>
+                            ) : (
+                              <button
+                                type="button"
+                                className="sv-activity-action-link sv-sec-scan-btn"
+                                disabled={isScanning}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  scanOne.mutate(item);
+                                }}
+                              >
+                                {isScanning ? (
+                                  <LoaderCircle size={12} className="spin" aria-hidden="true" />
+                                ) : (
+                                  <RefreshCw size={12} aria-hidden="true" />
+                                )}
+                                <span>
+                                  {isScanning
+                                    ? item.activeScan?.status === "queued"
+                                      ? t("security.queued", "Queued")
+                                      : t("security.scanning", "Scanning")
+                                    : t("security.scan", "Scan")}
+                                </span>
+                              </button>
+                            )
                           ) : null}
-                          <Link
-                            to="/services/$serviceId"
-                            params={{ serviceId: item.serviceId }}
-                            search={{ tab: "security" }}
-                            className="sv-activity-action-link"
-                          >
-                            <span>Audit</span>
-                            <ArrowUpRight size={12} aria-hidden="true" />
-                          </Link>
+                          {isCompose ? (
+                            <Link
+                              to="/projects/$projectId"
+                              params={{ projectId: item.projectId }}
+                              search={{ tab: "compose", workload: item.serviceId }}
+                              className="sv-activity-action-link"
+                            >
+                              <span>{t("security.audit", "Audit")}</span>
+                              <ArrowUpRight size={12} aria-hidden="true" />
+                            </Link>
+                          ) : (
+                            <Link
+                              to="/services/$serviceId"
+                              params={{ serviceId: item.serviceId }}
+                              search={{ tab: "security" }}
+                              className="sv-activity-action-link"
+                            >
+                              <span>{t("security.audit", "Audit")}</span>
+                              <ArrowUpRight size={12} aria-hidden="true" />
+                            </Link>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -700,8 +778,16 @@ export function SecurityPage({
 
         <div ref={setSentinelEl} className="sv-activity-footer-bar">
           <span className="sv-activity-footer-meta">
-            Showing {items.length} of {totalMatching} {totalMatching === 1 ? "workload" : "workloads"}
-            {query.isFetching && !query.isFetchingNextPage ? " · Refreshing…" : ""}
+            {t("security.showingWorkloads", "Showing {shown} of {total} {unit}")
+              .replace("{shown}", formatNum(items.length))
+              .replace("{total}", formatNum(totalMatching))
+              .replace(
+                "{unit}",
+                totalMatching === 1
+                  ? t("security.workloadSingular", "workload")
+                  : t("security.workloadPlural", "workloads"),
+              )}
+            {query.isFetching && !query.isFetchingNextPage ? ` · ${t("common.refreshing", "Refreshing...")}` : ""}
           </span>
           {query.hasNextPage ? (
             <button
@@ -713,14 +799,14 @@ export function SecurityPage({
               {query.isFetchingNextPage ? (
                 <>
                   <LoaderCircle size={13} className="spin" aria-hidden="true" />
-                  <span>Loading more…</span>
+                  <span>{t("common.loadingMore", "Loading more...")}</span>
                 </>
               ) : (
-                <span>Load more</span>
+                <span>{t("common.loadMore", "Load more")}</span>
               )}
             </button>
           ) : items.length > 0 ? (
-            <span className="sv-activity-footer-end">All workloads loaded</span>
+            <span className="sv-activity-footer-end">{t("security.allWorkloadsLoaded", "All workloads loaded")}</span>
           ) : null}
         </div>
       </div>

@@ -539,7 +539,7 @@ describe('servus-blueprint/v1 dynamic catalog, remote fixture blueprints, and Co
     expect(syncFail.statusCode).toBe(502);
   });
 
-  it('deploys remote fixture blueprints, validates inline configs with Docker Compose CLI, and keeps secrets out of responses', async () => {
+  it('deploys remote fixture blueprints into project services + managed databases and keeps Compose mode available', async () => {
     const remoteBlueprints = createRemoteFixtureBlueprints();
     const remote = await startCatalogServer(remoteBlueprints);
     const { app, store, project, headers } = await createPanelFixture({ apiOrigin: remote.origin });
@@ -556,23 +556,23 @@ describe('servus-blueprint/v1 dynamic catalog, remote fixture blueprints, and Co
         },
       });
       expect(res.statusCode).toBe(202);
-      const body = res.json() as { workload: { id: string; domains: Array<{ hostname: string }> } };
-      expect(body.workload.domains.length).toBe(blueprint.id === 'nginx-site' ? 2 : 1);
-
-      const row = store.db.prepare('SELECT configuration FROM compose_workloads WHERE id=?').get(body.workload.id) as {
-        configuration: string;
+      const body = res.json() as {
+        mode: string;
+        primaryServiceId: string;
+        services: Array<{
+          id: string;
+          name: string;
+          kind?: string;
+          domains?: Array<{ hostname: string; port: number }>;
+          mounts?: Array<{ type: string; target: string }>;
+          environment?: Array<{ name: string; value?: string; secret?: boolean; secretRef?: string }>;
+        }>;
       };
-      const config = JSON.parse(store.vault.open(row.configuration)) as { source: { yaml: string }; domains: Array<{ hostname: string; service: string; port: number }> };
-      expect(config.source.yaml).not.toMatch(/\{\{|\}\}/);
-      const parsed = parseComposeDefinition(config.source.yaml, 'inline');
-      const compiled = compileComposeDefinition(
-        parsed,
-        { source: { type: 'inline', yaml: config.source.yaml }, domains: config.domains },
-        body.workload.id,
-        project.id,
-      );
+      expect(body.mode).toBe('services');
+      const primary = body.services.find(s => s.id === body.primaryServiceId)!;
+      expect(primary).toBeDefined();
+      expect((primary.domains ?? []).length).toBe(blueprint.id === 'nginx-site' ? 2 : 1);
 
-      // Verify secret values never leaked into the HTTP response
       for (const secretSpec of blueprint.secrets) {
         expect(secretSpec.key.length).toBeGreaterThan(0);
       }
@@ -580,29 +580,57 @@ describe('servus-blueprint/v1 dynamic catalog, remote fixture blueprints, and Co
       expect(res.body).not.toContain('dbPassword');
 
       if (blueprint.id === 'planka') {
-        expect((parsed.services.app?.environment as Record<string, string>).DEFAULT_ADMIN_PASSWORD).toMatch(/^[A-Za-z0-9]{20}$/);
+        const stored = store.getService(primary.id, true)!;
+        const adminPassEnv = stored.environment!.find(e => e.name === 'DEFAULT_ADMIN_PASSWORD')!;
+        expect(store.vault.getServiceSecret(adminPassEnv.secretRef!, stored.id, 'environment')).toMatch(/^[A-Za-z0-9]{20}$/);
       }
       if (blueprint.id === 'directus') {
-        expect(parsed.services.app?.environment).toMatchObject({
-          DB_CLIENT: 'pg',
-          DB_HOST: 'postgres',
-          DB_PORT: '5432',
-        });
-        expect((parsed.services.app?.environment as Record<string, string>).ADMIN_PASSWORD).toMatch(/^[A-Za-z0-9]{20}$/);
+        expect(primary.environment).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ name: 'DB_CLIENT', value: 'pg' }),
+            expect.objectContaining({ name: 'DB_HOST', value: 'directus-inst-postgres' }),
+            expect.objectContaining({ name: 'DB_PORT', value: '5432' }),
+          ]),
+        );
+        const pgDb = body.services.find(s => s.name === 'directus-inst-postgres')!;
+        expect(pgDb.kind).toBe('postgres');
       }
-
       if (blueprint.files.length > 0) {
-        expect(Object.keys(compiled.definition.configs ?? {})).toEqual(blueprint.files.map(file => file.key));
-        // Validate compiled Compose JSON against the real Docker Compose CLI
-        const validated = execFileSync('docker', ['compose', '--file', '-', 'config'], {
-          input: JSON.stringify(compiled.definition),
-          encoding: 'utf8',
-        });
-        expect(validated).toContain(blueprint.files[0]!.target);
+        expect(primary.mounts?.some(m => m.type === 'file' && m.target === blueprint.files[0]!.target)).toBe(true);
       }
     }
 
-    // Verify Planka explicit adminPassword override
+    // Explicitly verify deployMode='compose' still compiles & passes real Docker Compose CLI
+    const composeRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${project.id}/templates/nginx-site`,
+      headers: { ...headers, 'idempotency-key': 'deploy-compose-nginx' },
+      payload: {
+        name: 'nginx-compose',
+        hostname: 'compose-nginx.example.test',
+        domains: { preview: 'compose-preview.example.test' },
+        deployMode: 'compose',
+      },
+    });
+    expect(composeRes.statusCode).toBe(202);
+    const composeRow = store.db
+      .prepare('SELECT configuration FROM compose_workloads WHERE id=?')
+      .get((composeRes.json() as { workload: { id: string } }).workload.id) as { configuration: string };
+    const composeConfig = JSON.parse(store.vault.open(composeRow.configuration)) as { source: { yaml: string }; domains: Array<{ hostname: string; service: string; port: number }> };
+    const validated = execFileSync('docker', ['compose', '--file', '-', 'config'], {
+      input: JSON.stringify(
+        compileComposeDefinition(
+          parseComposeDefinition(composeConfig.source.yaml, 'inline'),
+          { source: { type: 'inline', yaml: composeConfig.source.yaml }, domains: composeConfig.domains },
+          (composeRes.json() as { workload: { id: string } }).workload.id,
+          project.id,
+        ).definition,
+      ),
+      encoding: 'utf8',
+    });
+    expect(validated).toContain('/etc/nginx/conf.d/default.conf');
+
+    // Verify Planka explicit adminPassword override in services mode
     const plankaCustom = await app.inject({
       method: 'POST',
       url: `/api/v1/projects/${project.id}/templates/planka`,
@@ -613,16 +641,11 @@ describe('servus-blueprint/v1 dynamic catalog, remote fixture blueprints, and Co
       },
     });
     expect(plankaCustom.statusCode).toBe(202);
-    const plankaCustomRow = store.db
-      .prepare('SELECT configuration FROM compose_workloads WHERE id=?')
-      .get((plankaCustom.json() as { workload: { id: string } }).workload.id) as { configuration: string };
-    const plankaCustomParsed = parseComposeDefinition(
-      (JSON.parse(store.vault.open(plankaCustomRow.configuration)) as { source: { yaml: string } }).source.yaml,
-      'inline',
-    );
-    expect((plankaCustomParsed.services.app?.environment as Record<string, string>).DEFAULT_ADMIN_PASSWORD).toBe('CustomPass123!');
+    const plankaCustomSvc = store.getService((plankaCustom.json() as { primaryServiceId: string }).primaryServiceId, true)!;
+    const customPassEnv = plankaCustomSvc.environment!.find(e => e.name === 'DEFAULT_ADMIN_PASSWORD')!;
+    expect(store.vault.getServiceSecret(customPassEnv.secretRef!, plankaCustomSvc.id, 'environment')).toBe('CustomPass123!');
 
-    // Verify Directus conditional MariaDB + disabled cache variant
+    // Verify Directus conditional MariaDB + disabled cache variant in services mode
     const directusMaria = await app.inject({
       method: 'POST',
       url: `/api/v1/projects/${project.id}/templates/directus`,
@@ -638,20 +661,24 @@ describe('servus-blueprint/v1 dynamic catalog, remote fixture blueprints, and Co
       },
     });
     expect(directusMaria.statusCode).toBe(202);
-    const mariaRow = store.db
-      .prepare('SELECT configuration FROM compose_workloads WHERE id=?')
-      .get((directusMaria.json() as { workload: { id: string } }).workload.id) as { configuration: string };
-    const mariaYaml = (JSON.parse(store.vault.open(mariaRow.configuration)) as { source: { yaml: string } }).source.yaml;
-    const mariaParsed = parseComposeDefinition(mariaYaml, 'inline');
-    expect(Object.keys(mariaParsed.services).sort()).toEqual(['app', 'mariadb']);
-    expect(mariaParsed.services.app?.mem_limit).toBe('512m');
-    expect(mariaParsed.services.app?.environment).toMatchObject({
-      ADMIN_EMAIL: 'cms@example.test',
-      DB_CLIENT: 'mysql',
-      DB_HOST: 'mariadb',
-      DB_PORT: '3306',
-    });
-    expect((mariaParsed.services.app?.environment as Record<string, string>).REDIS).toBeUndefined();
+    const mariaBody = directusMaria.json() as {
+      primaryServiceId: string;
+      services: Array<{ id: string; name: string; kind?: string; resources?: { memoryMb?: number }; environment?: Array<{ name: string; value?: string }> }>;
+    };
+    expect(mariaBody.services.map(s => s.name).sort()).toEqual(['directus-maria', 'directus-maria-mariadb']);
+    const mariaApp = mariaBody.services.find(s => s.id === mariaBody.primaryServiceId)!;
+    const mariaDb = mariaBody.services.find(s => s.name === 'directus-maria-mariadb')!;
+    expect(mariaDb.kind).toBe('mariadb');
+    expect(mariaApp.resources?.memoryMb).toBe(512);
+    expect(mariaApp.environment).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'ADMIN_EMAIL', value: 'cms@example.test' }),
+        expect.objectContaining({ name: 'DB_CLIENT', value: 'mysql' }),
+        expect.objectContaining({ name: 'DB_HOST', value: 'directus-maria-mariadb' }),
+        expect.objectContaining({ name: 'DB_PORT', value: '3306' }),
+      ]),
+    );
+    expect(mariaApp.environment!.find(e => e.name === 'REDIS')).toBeUndefined();
   });
 
   it('auto-generates HTTPS subdomains from ready HostDomainManager and rejects autoDomain when unavailable', async () => {
@@ -696,10 +723,11 @@ describe('servus-blueprint/v1 dynamic catalog, remote fixture blueprints, and Co
       },
     });
     expect(autoRes.statusCode).toBe(202);
-    const domains = (autoRes.json() as { workload: { domains: Array<{ hostname: string; https: boolean }> } }).workload.domains;
+    const primary = (autoRes.json() as { primaryServiceId: string; services: Array<{ id: string; domains: Array<{ hostname: string; port: number; https: boolean; primary?: boolean }> }> });
+    const domains = primary.services.find(s => s.id === primary.primaryServiceId)!.domains;
     expect(domains).toEqual([
-      { hostname: 'blueprints-landing.abc123.host.servus.run', service: 'web', port: 80, https: true },
-      { hostname: 'blueprints-landing-preview.abc123.host.servus.run', service: 'web', port: 80, https: true },
+      { hostname: 'blueprints-landing.abc123.host.servus.run', port: 80, primary: true, https: true },
+      { hostname: 'blueprints-landing-preview.abc123.host.servus.run', port: 80, primary: false, https: true },
     ]);
   });
 
@@ -906,7 +934,7 @@ services:
       (await app.inject({ method: 'POST', url: '/api/v1/templates/parse', headers, payload: { content: badNestedBraces } })).statusCode,
     ).toBe(400);
 
-    // Deploy custom JSON blueprint with autoDomain and validate via real Docker Compose CLI
+    // Deploy custom JSON blueprint with autoDomain into regular project services
     const customDeployPayload = {
       content: sampleJsonText,
       name: 'custom-web',
@@ -920,13 +948,21 @@ services:
       payload: customDeployPayload,
     });
     expect(deployJsonRes.statusCode).toBe(202);
-    expect(deployJsonRes.body).not.toContain('INTERNAL_TOKEN');
-    const customWorkload = (deployJsonRes.json() as { workload: { id: string; domains: Array<{ hostname: string; https: boolean }> } }).workload;
-    expect(customWorkload.domains).toEqual([
-      { hostname: 'blueprints-custom-web.xyz789.host.servus.run', service: 'web', port: 80, https: true },
+    const customBody = deployJsonRes.json() as {
+      mode: string;
+      primaryServiceId: string;
+      services: Array<{ id: string; domains: Array<{ hostname: string; port: number; https: boolean; primary?: boolean }>; mounts?: Array<{ type: string; target: string }>; environment?: Array<{ name: string; value?: string; secret?: boolean; secretRef?: string }> }>;
+    };
+    expect(customBody.mode).toBe('services');
+    const customPrimary = customBody.services.find(s => s.id === customBody.primaryServiceId)!;
+    expect(customPrimary.domains).toEqual([
+      { hostname: 'blueprints-custom-web.xyz789.host.servus.run', port: 80, primary: true, https: true },
     ]);
+    const returnedTokenEnv = customPrimary.environment!.find(e => e.name === 'INTERNAL_TOKEN')!;
+    expect(returnedTokenEnv).toMatchObject({ name: 'INTERNAL_TOKEN', secret: true, secretRef: expect.any(String) });
+    expect(returnedTokenEnv.value).toBeUndefined();
 
-    // Idempotent replay returns same workload ID
+    // Idempotent replay returns same primary service ID
     const replayRes = await app.inject({
       method: 'POST',
       url: `/api/v1/projects/${project.id}/templates/custom`,
@@ -934,26 +970,18 @@ services:
       payload: customDeployPayload,
     });
     expect(replayRes.statusCode).toBe(202);
-    expect((replayRes.json() as { workload: { id: string } }).workload.id).toBe(customWorkload.id);
+    expect((replayRes.json() as { primaryServiceId: string }).primaryServiceId).toBe(customBody.primaryServiceId);
 
-    const customRow = store.db.prepare('SELECT configuration FROM compose_workloads WHERE id=?').get(customWorkload.id) as { configuration: string };
-    const customConfig = JSON.parse(store.vault.open(customRow.configuration)) as { source: { yaml: string }; domains: Array<{ hostname: string; service: string; port: number }> };
-    const customParsed = parseComposeDefinition(customConfig.source.yaml, 'inline');
-    expect((customParsed.services.web?.environment as Record<string, string>).APP_TITLE).toBe('Custom Servus Page');
-    expect((customParsed.services.web?.environment as Record<string, string>).INTERNAL_TOKEN).toMatch(/^[a-f0-9]{48}$/);
-    const compiledCustom = compileComposeDefinition(
-      customParsed,
-      { source: { type: 'inline', yaml: customConfig.source.yaml }, domains: customConfig.domains },
-      customWorkload.id,
-      project.id,
-    );
-    const cliValidated = execFileSync('docker', ['compose', '--file', '-', 'config'], {
-      input: JSON.stringify(compiledCustom.definition),
-      encoding: 'utf8',
-    });
-    expect(cliValidated).toContain('/usr/share/nginx/html/index.html');
+    const savedCustom = store.getService(customBody.primaryServiceId, true)!;
+    expect(savedCustom.environment?.find(e => e.name === 'APP_TITLE')?.value).toBe('Custom Servus Page');
+    const tokenEnv = savedCustom.environment!.find(e => e.name === 'INTERNAL_TOKEN')!;
+    expect(tokenEnv.secret).toBe(true);
+    const sealedToken = store.vault.getServiceSecret(tokenEnv.secretRef!, savedCustom.id, 'environment');
+    expect(sealedToken).toMatch(/^[a-f0-9]{48}$/);
+    expect(deployJsonRes.body).not.toContain(sealedToken);
+    expect(savedCustom.mounts?.some(m => m.type === 'file' && m.target === '/usr/share/nginx/html/index.html')).toBe(true);
 
-    // Deploy custom YAML blueprint
+    // Deploy custom YAML blueprint -> converts Redis cache to managed redis service
     const deployYamlRes = await app.inject({
       method: 'POST',
       url: `/api/v1/projects/${project.id}/templates/custom`,
@@ -961,13 +989,13 @@ services:
       payload: { content: sampleYamlText, name: 'custom-redis' },
     });
     expect(deployYamlRes.statusCode).toBe(202);
-    const yamlWorkloadId = (deployYamlRes.json() as { workload: { id: string } }).workload.id;
-    const yamlRow = store.db.prepare('SELECT configuration FROM compose_workloads WHERE id=?').get(yamlWorkloadId) as { configuration: string };
-    const yamlParsed = parseComposeDefinition(
-      (JSON.parse(store.vault.open(yamlRow.configuration)) as { source: { yaml: string } }).source.yaml,
-      'inline',
-    );
-    expect(yamlParsed.services.cache?.image).toBe('redis:7.4-alpine');
+    const yamlBody = deployYamlRes.json() as {
+      primaryServiceId: string;
+      services: Array<{ id: string; kind?: string; image: string }>;
+    };
+    const redisSvc = yamlBody.services.find(s => s.id === yamlBody.primaryServiceId)!;
+    expect(redisSvc.kind).toBe('redis');
+    expect(redisSvc.image).toBe('redis:7.4-alpine');
 
     // Enforce CSRF (403) and project write access RBAC for read-only viewer member (404 per panel projectAccess)
     const missingCsrfRes = await app.inject({
@@ -992,5 +1020,106 @@ services:
       payload: customDeployPayload,
     });
     expect(forbiddenRes.statusCode).toBe(404);
+  });
+
+  it('normalizes legacy blueprint metadata, skips incompatible future minPanelVersion entries, and rejects malformed v1 blueprints', async () => {
+    const { createHash } = await import('node:crypto');
+    const { canonicalJson } = await import('../../src/shared/template-blueprint.js');
+    const { TemplateCatalogManager } = await import('../../src/server/templates-catalog.js');
+
+    const normalizedLegacy = servusBlueprintSchema.parse({
+      ...createRemoteFixtureBlueprints()[0]!,
+      inputs: [
+        { key: 'mode', label: 'Mode', type: 'text', default: 'fast', group: 'general' },
+      ],
+      files: [
+        {
+          key: 'conf',
+          service: 'web',
+          target: '/etc/nginx/conf.d/extra.conf',
+          content: 'server {}',
+          when: { domainAssigned: 'primary' },
+        },
+      ],
+    });
+    expect(normalizedLegacy.inputs[0]!.group).toBe('basic');
+    expect(normalizedLegacy.files[0]!.when).toEqual({ domainPresent: 'primary' });
+
+    const validRemote = createRemoteFixtureBlueprints()[4]!; // planka
+    const futureUnsupported = {
+      schemaVersion: 'servus-blueprint/v1',
+      id: 'future-only-app',
+      name: 'Future Only App',
+      minPanelVersion: '0.2.0',
+      futurePanelField: { unsupported: true },
+    };
+
+    let catalogTemplates: unknown[] = [validRemote, futureUnsupported];
+    const customServer = createServer((req, res) => {
+      if (req.url !== '/catalog.json') {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      const sha256 = createHash('sha256').update(canonicalJson(catalogTemplates)).digest('hex');
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          schemaVersion: 'servus-catalog/v1',
+          catalogVersion: '2026-12-06.1',
+          generatedAt: new Date().toISOString(),
+          sha256,
+          templates: catalogTemplates,
+        }),
+      );
+    });
+    await new Promise<void>(done => customServer.listen(0, '127.0.0.1', done));
+    const addr = customServer.address();
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind custom catalog server');
+    cleanup.push(() => new Promise<void>(done => customServer.close(() => done())));
+
+    const persistDir = mkdtempSync(join(tmpdir(), 'servus-tpl-future-'));
+    cleanup.push(async () => rmSync(persistDir, { recursive: true, force: true }));
+    const catalogUrl = `http://127.0.0.1:${addr.port}/catalog.json`;
+    const fixture = await createPanelFixture({ catalogUrl, dataDir: persistDir });
+
+    const res = await fixture.app.inject({ url: '/api/v1/templates', headers: fixture.headers });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      templates: Array<{ id: string; source: string }>;
+      catalog: { source: string; remoteCount: number; lastError?: string };
+    };
+    expect(body.catalog.source).toBe('remote');
+    expect(body.templates.some(t => t.id === validRemote.id && t.source === 'remote')).toBe(true);
+    expect(body.templates.some(t => t.id === 'future-only-app')).toBe(false);
+    expect(body.catalog.lastError).toContain('Skipped 1 incompatible remote blueprint(s): future-only-app (requires_panel_0.2.0)');
+
+    // Reloading persisted disk cache offline must still pass integrity check via cachedTemplatesSha256
+    const offlineManager = new TemplateCatalogManager({
+      dataDir: persistDir,
+      catalogUrl,
+      allowLocalHttp: true,
+      fetch: (async () => {
+        throw new Error('offline');
+      }) as typeof fetch,
+    });
+    const reloaded = await offlineManager.getCatalog(false);
+    expect(reloaded.status.source).toBe('cache');
+    expect(reloaded.blueprints.some(b => b.id === validRemote.id)).toBe(true);
+
+    // Malformed / unpinned :latest blueprint targeting current panel must still fail sync with 502
+    catalogTemplates = [
+      {
+        ...validRemote,
+        services: validRemote.services.map(s => (s.name === 'app' ? { ...s, image: 'nginx:latest' } : s)),
+      },
+    ];
+    const badSync = await fixture.app.inject({
+      method: 'POST',
+      url: '/api/v1/templates/sync',
+      headers: fixture.headers,
+    });
+    expect(badSync.statusCode).toBe(502);
   });
 });

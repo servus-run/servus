@@ -54,7 +54,7 @@ def installation_summary(values, ssh_host='YOUR_SERVER_IP'):
     if bind=='127.0.0.1' and origin.startswith(('http://localhost:','http://127.0.0.1:')):
         print('\nOn your computer, open an SSH tunnel and keep it running:\n  ssh -N -L 127.0.0.1:'+port+':127.0.0.1:'+port+' root@'+ssh_host+'\nThen open: http://127.0.0.1:'+port)
     else:print('\nOpen the configured panel origin: '+origin)
-    print('\nFirst visit: enter your email and a password of at least 8 characters, then choose Create administrator.\nOn an existing installation, sign in with your account.')
+    print('\nFirst visit: connect your Servus account via https://app.servus.run (or enter your email and a password of at least 8 characters and choose Create administrator when SERVUS_REQUIRE_ACCOUNT=false).\nOn an existing installation, sign in with your linked account.')
     manage='sudo docker compose --env-file /etc/servus/servus.env -f /opt/servus/current/deployment/compose.yaml -p servus '
     print('\nService status:\n  '+manage+'ps\nRecent logs:\n  '+manage+'logs --tail=100')
     print('\nHost services:\n  sudo systemctl status servus-supervisor.service servus-updater.service\nConfiguration: /etc/servus/servus.env\nData directory: '+values.get('SERVUS_DATA_DIR','/var/lib/servus'))

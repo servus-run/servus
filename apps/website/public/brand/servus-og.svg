@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1200" y2="630" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0a1622"/>
+      <stop offset="60%" stop-color="#112834"/>
+      <stop offset="100%" stop-color="#1b434d"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="20%" r="70%">
+      <stop offset="0%" stop-color="#6eb6b2" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#6eb6b2" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect width="1200" height="630" fill="url(#glow)"/>
+  <g transform="translate(96, 155) scale(0.24)">
+    <path d="M300.555 0.783691C411.012 0.783691 500.555 90.3268 500.555 200.784C500.555 311.241 411.012 400.784 300.555 400.784H100.555L129.844 371.494C175.119 326.219 236.526 300.784 300.555 300.784C355.783 300.784 400.555 256.012 400.555 200.784C400.555 145.555 355.783 100.784 300.555 100.784H200.555C145.326 100.784 100.555 145.555 100.555 200.784V400.784L0.554688 500.784V200.784C0.554688 90.3268 90.0977 0.783691 200.555 0.783691H300.555Z" fill="#6eb6b2"/>
+  </g>
+  <text x="96" y="345" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="68" font-weight="700" letter-spacing="-2">Servus</text>
+  <text x="96" y="405" fill="#cbd5e1" font-family="system-ui, -apple-system, sans-serif" font-size="30" font-weight="450">Self-hosted Docker deployment panel for Linux amd64 &amp; arm64</text>
+  <text x="96" y="460" fill="#86c7c2" font-family="ui-monospace, monospace" font-size="22">20 blueprints · Railpack · Trivy CVE · S3/R2 backups · Remote HTTP MCP</text>
+</svg>

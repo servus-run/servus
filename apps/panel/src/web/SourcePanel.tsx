@@ -1,4 +1,4 @@
-import { useId, useState, type InputHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -14,8 +14,10 @@ import {
   Hammer,
   Info,
   LockKeyhole,
+  Rocket,
   RotateCcw,
   ShieldCheck,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import type {
@@ -28,7 +30,14 @@ import type { SourceUploadRecord } from "../shared/host-admin.js";
 import { validEnvFilePath } from "../shared/build-options.js";
 import { imageRegistry, parseSshRepository } from "../shared/source-credentials.js";
 import { api, errorMessage, RequestError } from "./api.js";
-import { FeatureError, FeatureLoading, useServiceSave } from "./feature-ui.js";
+import {
+  FeatureError,
+  FeatureLoading,
+  formatShellArgs,
+  splitShellArgs,
+  useDirtyFormGuard,
+  useServiceSave,
+} from "./feature-ui.js";
 import { useGithubConnection } from "./GithubSettings.js";
 import { GithubSourcePicker } from "./GithubSourcePicker.js";
 import { RegistryFields, SshFields } from "./SourceCredentialFields.js";
@@ -155,6 +164,11 @@ function sourceDraft(
       })(),
     registryUsername: service.registry?.username ?? "",
     registryPassword: "",
+    commandText: formatShellArgs(service.command),
+    entrypointText: formatShellArgs(service.entrypoint),
+    workingDir: service.workingDir ?? "",
+    user: service.user ?? "",
+    readOnly: Boolean(service.readOnly),
   };
 }
 
@@ -186,6 +200,13 @@ function parseBuildResources(draft: SourceDraft): BuildResourceConfig | undefine
 }
 
 function draftKey(draft: SourceDraft) {
+  const runtimeKey = [
+    draft.commandText,
+    draft.entrypointText,
+    draft.workingDir,
+    draft.user,
+    draft.readOnly,
+  ];
   if (draft.type === "image") {
     return JSON.stringify([
       draft.type,
@@ -194,6 +215,7 @@ function draftKey(draft: SourceDraft) {
       ...(draft.registryEnabled
         ? [draft.registryServer, draft.registryUsername, draft.registryPassword]
         : []),
+      ...runtimeKey,
     ]);
   }
   if (draft.type === "dockerfile") {
@@ -205,6 +227,7 @@ function draftKey(draft: SourceDraft) {
       draft.buildCpuQuotaPercent,
       draft.buildMemoryMb,
       draft.buildTimeoutSeconds,
+      ...runtimeKey,
     ]);
   }
   if (draft.type === "upload") {
@@ -220,6 +243,7 @@ function draftKey(draft: SourceDraft) {
       draft.buildCpuQuotaPercent,
       draft.buildMemoryMb,
       draft.buildTimeoutSeconds,
+      ...runtimeKey,
     ]);
   }
   return JSON.stringify([
@@ -240,6 +264,7 @@ function draftKey(draft: SourceDraft) {
     draft.knownHosts,
     draft.rotateSsh,
     draft.githubCommitStatus,
+    ...runtimeKey,
   ]);
 }
 
@@ -344,7 +369,67 @@ function SourceField({
   );
 }
 
-export function SourcePanel({ service, admin }: { service: Service; admin: boolean }) {
+function commandArgsError(value: string): string {
+  if (!value.trim()) return "";
+  try {
+    const parsed = splitShellArgs(value);
+    if (parsed.length > 64) return "Use at most 64 command arguments.";
+    if (parsed.some((arg) => arg.length > 4096 || arg.includes("\0"))) {
+      return "Command arguments must be under 4096 characters without NUL bytes.";
+    }
+    return "";
+  } catch (error) {
+    return error instanceof Error ? error.message : "Invalid command arguments.";
+  }
+}
+
+function workingDirError(value: string, hadSaved: boolean): string {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return hadSaved
+      ? "Saved working directory cannot be cleared to blank; enter an absolute path such as /app."
+      : "";
+  }
+  if (
+    trimmed.length < 2 ||
+    trimmed.length > 255 ||
+    !trimmed.startsWith("/") ||
+    trimmed.includes("\0") ||
+    trimmed.split("/").includes("..") ||
+    trimmed === "/" ||
+    trimmed.startsWith("/var/run/docker.sock") ||
+    trimmed.startsWith("/proc") ||
+    trimmed.startsWith("/sys")
+  ) {
+    return "Use an absolute container path outside protected directories (for example, /app).";
+  }
+  return "";
+}
+
+function containerUserError(value: string, hadSaved: boolean): string {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return hadSaved
+      ? "Saved container user cannot be cleared to blank; enter a user such as root or 1000:1000."
+      : "";
+  }
+  if (trimmed.length > 64 || !/^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?$/.test(trimmed)) {
+    return "Use a container username or UID[:GID] such as node or 1000:1000.";
+  }
+  return "";
+}
+
+export function SourcePanel({
+  service,
+  admin,
+  onDeploy,
+  deployPending = false,
+}: {
+  service: Service;
+  admin: boolean;
+  onDeploy?: () => void;
+  deployPending?: boolean;
+}) {
   const id = useId();
   const queryClient = useQueryClient();
   const [savedService, setSavedService] = useState(service);
@@ -354,6 +439,7 @@ export function SourcePanel({ service, admin }: { service: Service; admin: boole
   const [showGitToken, setShowGitToken] = useState(false);
   const [copiedSha, setCopiedSha] = useState(false);
   const [uploadValidationError, setUploadValidationError] = useState<string | null>(null);
+  const [runtimeValidationError, setRuntimeValidationError] = useState<string | null>(null);
   const [buildSettingsOpen, setBuildSettingsOpen] = useState(
     () =>
       savedDraft.context !== "." ||
@@ -362,6 +448,16 @@ export function SourcePanel({ service, admin }: { service: Service; admin: boole
         savedDraft.buildCpuQuotaPercent ||
           savedDraft.buildMemoryMb ||
           savedDraft.buildTimeoutSeconds,
+      ),
+  );
+  const [overridesOpen, setOverridesOpen] = useState(
+    () =>
+      Boolean(
+        savedDraft.commandText ||
+          savedDraft.entrypointText ||
+          savedDraft.workingDir ||
+          savedDraft.user ||
+          savedDraft.readOnly,
       ),
   );
 
@@ -387,10 +483,37 @@ export function SourcePanel({ service, admin }: { service: Service; admin: boole
     buildCpuQuotaPercent,
     buildMemoryMb,
     buildTimeoutSeconds,
+    commandText,
+    entrypointText,
+    workingDir,
+    user,
+    readOnly,
   } = draft;
+
+  const isDatabase = Boolean(service.kind && service.kind !== "app");
+  const dirty = draftKey(draft) !== draftKey(savedDraft);
+  useDirtyFormGuard(dirty);
+  const save = useServiceSave(service, undefined, dirty);
+  const serviceSyncRef = useRef({ id: service.id, revision: service.revision });
+
+  useEffect(() => {
+    const sameService = serviceSyncRef.current.id === service.id;
+    const sameRevision = serviceSyncRef.current.revision === service.revision;
+    if (sameService && sameRevision) return;
+    if (!sameService || !dirty) {
+      serviceSyncRef.current = { id: service.id, revision: service.revision };
+      const next = sourceDraft(service);
+      setSavedService(service);
+      setSavedDraft(next);
+      setDraft(next);
+      setFormVersion((value) => value + 1);
+      setRuntimeValidationError(null);
+    }
+  }, [service, dirty]);
 
   const update = (patch: Partial<SourceDraft>) => {
     setDraft((value) => ({ ...value, ...patch }));
+    setRuntimeValidationError(null);
     save.reset();
     checkSource.reset();
   };
@@ -447,9 +570,17 @@ export function SourcePanel({ service, admin }: { service: Service; admin: boole
   const github = useGithubConnection(admin);
   const sharedManagedByAdmin =
     !admin && current.type === "git" && Boolean(current.sharedGithub || current.ssh);
-  const isDatabase = Boolean(service.kind && service.kind !== "app");
-  const dirty = draftKey(draft) !== draftKey(savedDraft);
-  const save = useServiceSave(service);
+  const isGitLike = type === "github" || type === "git";
+  const commandErr = !isDatabase ? commandArgsError(commandText) : "";
+  const entrypointErr = !isDatabase ? commandArgsError(entrypointText) : "";
+  const workingDirErr = !isDatabase ? workingDirError(workingDir, Boolean(savedService.workingDir)) : "";
+  const userErr = !isDatabase ? containerUserError(user, Boolean(savedService.user)) : "";
+  const activeOverrideCount =
+    (commandText.trim() ? 1 : 0) +
+    (entrypointText.trim() ? 1 : 0) +
+    (workingDir.trim() ? 1 : 0) +
+    (user.trim() ? 1 : 0) +
+    (readOnly ? 1 : 0);
   const checkSource = useMutation({
     mutationFn: (source: {
       repository: string;
@@ -504,6 +635,7 @@ export function SourcePanel({ service, admin }: { service: Service; admin: boole
     setDraft(savedDraft);
     setFormVersion((value) => value + 1);
     setUploadValidationError(null);
+    setRuntimeValidationError(null);
     save.reset();
     checkSource.reset();
   };
@@ -558,7 +690,6 @@ export function SourcePanel({ service, admin }: { service: Service; admin: boole
     SOURCE_BUILDERS.find((item) => item.value === builder)?.label ?? "Dockerfile";
   const showBuildCard = type !== "image" && !isDatabase;
   const showDockerfileField = builder === "dockerfile" || builder === "auto";
-  const isGitLike = type === "github" || type === "git";
 
   return (
     <form
@@ -647,6 +778,34 @@ export function SourcePanel({ service, admin }: { service: Service; admin: boole
                               }
                             : {}),
                   };
+        const firstRuntimeError = commandErr || entrypointErr || workingDirErr || userErr;
+        if (firstRuntimeError) {
+          setOverridesOpen(true);
+          setRuntimeValidationError(firstRuntimeError);
+          return;
+        }
+        const parsedCommand = !isDatabase && commandText.trim() ? splitShellArgs(commandText) : [];
+        const parsedEntrypoint =
+          !isDatabase && entrypointText.trim() ? splitShellArgs(entrypointText) : [];
+        const trimmedWorkingDir = workingDir.trim();
+        const trimmedUser = user.trim();
+        const runtimePatch = !isDatabase
+          ? {
+              ...(parsedCommand.length > 0
+                ? { command: parsedCommand }
+                : savedService.command?.length
+                  ? { command: [] }
+                  : {}),
+              ...(parsedEntrypoint.length > 0
+                ? { entrypoint: parsedEntrypoint }
+                : savedService.entrypoint?.length
+                  ? { entrypoint: [] }
+                  : {}),
+              ...(trimmedWorkingDir ? { workingDir: trimmedWorkingDir } : {}),
+              ...(trimmedUser ? { user: trimmedUser } : {}),
+              ...(readOnly || savedService.readOnly !== undefined ? { readOnly } : {}),
+            }
+          : {};
         const registry =
           type === "image" && draft.registryEnabled
             ? {
@@ -662,14 +821,17 @@ export function SourcePanel({ service, admin }: { service: Service; admin: boole
             ...(type === "image" ? { image } : {}),
             source,
             ...(!isDatabase ? { registry } : {}),
+            ...runtimePatch,
           },
           {
             onSuccess: (value) => {
               const next = sourceDraft(value, type);
+              serviceSyncRef.current = { id: value.id, revision: value.revision };
               setSavedService(value);
               setSavedDraft(next);
               setDraft(next);
               setFormVersion((version) => version + 1);
+              setRuntimeValidationError(null);
               checkSource.reset();
             },
           },
@@ -1458,10 +1620,104 @@ export function SourcePanel({ service, admin }: { service: Service; admin: boole
             </div>
           </section>
         ) : null}
+
+        {!isDatabase ? (
+          <details
+            className="surface sv-source-card sv-source-overrides"
+            open={
+              overridesOpen ||
+              Boolean(commandErr || entrypointErr || workingDirErr || userErr)
+            }
+            onToggle={(event) => setOverridesOpen(event.currentTarget.open)}
+          >
+            <summary className="sv-source-overrides-summary">
+              <div className="sv-source-card-title-group">
+                <div className="sv-source-card-icon">
+                  <Terminal size={18} aria-hidden="true" />
+                </div>
+                <div>
+                  <h3>Execution &amp; Runtime Overrides</h3>
+                  <p>
+                    Override container command, entrypoint, working directory, user, or root filesystem permissions.
+                  </p>
+                </div>
+              </div>
+              <span className="sv-source-builder-badge">
+                {activeOverrideCount > 0
+                  ? `${activeOverrideCount} active`
+                  : "Image defaults"}
+              </span>
+            </summary>
+
+            <div className="sv-source-card-body sv-source-overrides-body">
+              <SourceField
+                label="Command override"
+                name="command-override"
+                className="mono"
+                value={commandText}
+                placeholder='npm run start -- --port "3000"'
+                error={commandErr || undefined}
+                help="Overrides Docker CMD. Arguments are shell-split with single and double quote support."
+                onChange={(event) => update({ commandText: event.target.value })}
+              />
+
+              <SourceField
+                label="Entrypoint override"
+                name="entrypoint-override"
+                className="mono"
+                value={entrypointText}
+                placeholder="/bin/sh -c"
+                error={entrypointErr || undefined}
+                help="Overrides Docker ENTRYPOINT. Leave blank to keep the container image entrypoint."
+                onChange={(event) => update({ entrypointText: event.target.value })}
+              />
+
+              <div className="sv-source-resources-grid">
+                <SourceField
+                  label="Working directory"
+                  name="working-dir"
+                  className="mono"
+                  value={workingDir}
+                  maxLength={255}
+                  placeholder="/app"
+                  error={workingDirErr || undefined}
+                  help="Absolute container path outside /proc, /sys, or /var/run/docker.sock."
+                  onChange={(event) => update({ workingDir: event.target.value })}
+                />
+                <SourceField
+                  label="Container user"
+                  name="container-user"
+                  className="mono"
+                  value={user}
+                  maxLength={64}
+                  placeholder="node or 1000:1000"
+                  error={userErr || undefined}
+                  help="Username or UID[:GID] to run container processes as."
+                  onChange={(event) => update({ user: event.target.value })}
+                />
+              </div>
+
+              <ToggleRow
+                name="read-only-rootfs"
+                title="Read-only root filesystem"
+                description="Mount the container root filesystem read-only. Store writable state in persistent mounts."
+                checked={readOnly}
+                disabled={busy || sharedManagedByAdmin}
+                onChange={(checked) => update({ readOnly: checked })}
+              />
+            </div>
+          </details>
+        ) : null}
       </fieldset>
 
       <div className="source-save-error">
-        <FeatureError error={save.error} />
+        <FeatureError
+          error={
+            runtimeValidationError
+              ? new Error(runtimeValidationError)
+              : save.error
+          }
+        />
       </div>
 
       <footer className="configuration-footer source-footer sv-source-footer">
@@ -1469,14 +1725,14 @@ export function SourcePanel({ service, admin }: { service: Service; admin: boole
           <Info size={17} aria-hidden="true" />
           <div aria-live="polite" aria-atomic="true">
             <strong>
-              {save.isSuccess
+              {save.isSuccess && !dirty
                 ? "Configuration saved"
                 : dirty
                   ? "You have unsaved changes"
                   : "Configuration is up to date"}
             </strong>
             <p>
-              {save.isSuccess
+              {save.isSuccess && !dirty
                 ? "Deploy this service to apply the saved configuration."
                 : "Saving does not change the running deployment."}
             </p>
@@ -1487,7 +1743,7 @@ export function SourcePanel({ service, admin }: { service: Service; admin: boole
             <button
               type="button"
               className="button"
-              disabled={busy || sharedManagedByAdmin}
+              disabled={busy || deployPending || sharedManagedByAdmin}
               onClick={discard}
             >
               <RotateCcw size={15} aria-hidden="true" />
@@ -1501,6 +1757,7 @@ export function SourcePanel({ service, admin }: { service: Service; admin: boole
             disabled={
               !dirty ||
               busy ||
+              deployPending ||
               sharedManagedByAdmin ||
               !githubReady ||
               uploadMissing ||
@@ -1516,6 +1773,23 @@ export function SourcePanel({ service, admin }: { service: Service; admin: boole
               </>
             )}
           </button>
+          {save.isSuccess && !dirty && onDeploy ? (
+            <button
+              type="button"
+              className="button"
+              disabled={busy || deployPending}
+              onClick={onDeploy}
+            >
+              {deployPending ? (
+                <FeatureLoading label="Deploying" />
+              ) : (
+                <>
+                  <Rocket size={15} aria-hidden="true" />
+                  Deploy now
+                </>
+              )}
+            </button>
+          ) : null}
         </div>
       </footer>
     </form>

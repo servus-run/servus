@@ -1,10 +1,44 @@
 import { randomUuid } from "./random-uuid.js";
 import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Upload } from "lucide-react";
+import { Database, Upload } from "lucide-react";
+import type { DatabaseBackup } from "../shared/backups.js";
 import type { Service } from "../shared/types.js";
 import { api, RequestError } from "./api.js";
-import { FeatureError, FeatureLoading, FeatureModal } from "./feature-ui.js";
+import { FeatureError, FeatureLoading } from "./feature-ui.js";
+import { SideDrawer } from "./SideDrawer.js";
+import { FileDropzone } from "./ui/index.js";
+
+export function databaseRestoreExtension(kind: Service["kind"]): ".dump" | ".rdb" | ".archive" | ".sql" {
+  switch (kind) {
+    case "postgres":
+      return ".dump";
+    case "redis":
+      return ".rdb";
+    case "mongodb":
+      return ".archive";
+    case "mysql":
+    case "mariadb":
+    default:
+      return ".sql";
+  }
+}
+
+export function databaseKindLabel(kind: Service["kind"]): string {
+  switch (kind) {
+    case "postgres":
+      return "PostgreSQL";
+    case "redis":
+      return "Redis 7";
+    case "mongodb":
+      return "MongoDB";
+    case "mysql":
+      return "MySQL";
+    case "mariadb":
+    default:
+      return "MariaDB";
+  }
+}
 
 type RestoreOperation = {
   operationId: string;
@@ -18,26 +52,68 @@ type RestoreOperation = {
 
 type RecoveryOperation = {status:"requested" | "dispatching" | "awaiting_completion" | "completed" | "recovery_required"};
 
-export function DatabaseRestore({ service, admin }: { service: Service; admin: boolean }) {
-  const [open, setOpen] = useState(false);
+export function DatabaseRestore({
+  service,
+  admin,
+  open: controlledOpen,
+  initialBackupId,
+  onOpenChange,
+}: {
+  service: Service;
+  admin: boolean;
+  open?: boolean;
+  initialBackupId?: string | null;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const isOpen = controlledOpen ?? uncontrolledOpen;
+  const setOpen = (next: boolean) => {
+    setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
   return <>
     <div className="detail-row">
       <span>Restore database</span>
-      <button className="button button-small" type="button" onClick={() => setOpen(true)}><Upload size={15} /> Restore</button>
+      <button className="button button-small" type="button" onClick={() => setOpen(true)}><Upload size={15} aria-hidden="true" /> Restore</button>
     </div>
-    {open && <RestoreDialog service={service} admin={admin} onClose={() => setOpen(false)} />}
+    {isOpen && (
+      <RestoreDialog
+        key={`${service.id}:${initialBackupId ?? "upload"}`}
+        service={service}
+        admin={admin}
+        initialBackupId={initialBackupId}
+        onClose={() => setOpen(false)}
+      />
+    )}
   </>;
 }
 
-function RestoreDialog({ service, admin, onClose }: { service: Service; admin: boolean; onClose: () => void }) {
-  const dialogId=useId(),isRedis=service.kind==="redis";
+function RestoreDialog({
+  service,
+  admin,
+  initialBackupId,
+  onClose,
+}: {
+  service: Service;
+  admin: boolean;
+  initialBackupId?: string | null;
+  onClose: () => void;
+}) {
+  const dialogId = useId(), isRedis = service.kind === "redis";
+  const [sourceMode, setSourceMode] = useState<"backup" | "upload">(() => (initialBackupId ? "backup" : "upload"));
+  const [selectedBackupId, setSelectedBackupId] = useState<string>(() => initialBackupId ?? "");
   const [file, setFile] = useState<File | null>(null);
   const [confirmed, setConfirmed] = useState(false);
-  const [rollbackConfirmed,setRollbackConfirmed]=useState(false);
+  const [rollbackConfirmed, setRollbackConfirmed] = useState(false);
   const [uploadInProgress, setUploadInProgress] = useState(false);
   const client = useQueryClient();
   const key = ["database-restore", service.id];
-  const base = `/services/${service.id}/database-restore`;
+  const base = `/services/${encodeURIComponent(service.id)}/database-restore`;
+  const backupsQuery = useQuery({
+    queryKey: ["database-backups", service.id],
+    queryFn: () => api<{ backups: DatabaseBackup[] }>(`/services/${encodeURIComponent(service.id)}/backups`),
+    retry: false,
+  });
   const status = useQuery({
     queryKey: key,
     queryFn: () => api<{operation: RestoreOperation | null}>(base, {csrf:true}),
@@ -51,15 +127,27 @@ function RestoreDialog({ service, admin, onClose }: { service: Service; admin: b
     },
   });
   const action = useMutation({
-    mutationFn: async (input: {type: "upload"; file: File} | {type: "prepare" | "commit" | "cancel" | "rollback" | "recover"; operationId: string}) => {
+    mutationFn: async (input: {type: "upload"; file: File} | {type: "backup"; backupId: string} | {type: "prepare" | "commit" | "cancel" | "rollback" | "recover"; operationId: string}) => {
       if (input.type === "upload") {
         const id = randomUuid().replaceAll("-", "");
         return api(`${base}/${id}/upload`, {method:"POST", binary:input.file});
       }
+      if (input.type === "backup") {
+        return api(`/services/${encodeURIComponent(service.id)}/backups/${encodeURIComponent(input.backupId)}/restore`, {
+          method: "POST",
+          body: {},
+        });
+      }
       return api(`${base}/${input.operationId}/${input.type}`, {method:"POST", body:input.type === "commit" || input.type === "rollback" ? {confirm:true} : {}});
     },
-    onMutate:input=>{if(input.type==='upload'){cancelUpload.reset();setUploadInProgress(true);}},
-    onSettled: () => { setUploadInProgress(false); setConfirmed(false);setRollbackConfirmed(false); void client.invalidateQueries({queryKey:key}); },
+    onMutate:input=>{if(input.type==='upload'||input.type==='backup'){cancelUpload.reset();setUploadInProgress(true);}},
+    onSettled: () => {
+      setUploadInProgress(false);
+      setConfirmed(false);
+      setRollbackConfirmed(false);
+      void client.invalidateQueries({queryKey:key});
+      void client.invalidateQueries({queryKey:["service", service.id]});
+    },
   });
   const cancelUpload = useMutation({
     mutationFn:(operationId:string)=>api(`${base}/${operationId}/cancel`,{method:"POST",body:{}}),
@@ -90,23 +178,128 @@ function RestoreDialog({ service, admin, onClose }: { service: Service; admin: b
   const recoveryPending=!!recoveryPhase && recoveryPhase!=="completed";
   const readyForFile = (!operation || phase === "completed" || phase === "cancelled") && !recoveryPending && !operation?.redisRecoveryRequired;
   const busy = action.isPending || status.isFetching || !!status.error;
-  const extension = service.kind === "postgres" ? ".dump" : isRedis ? ".rdb" : ".sql";
+  const extension = databaseRestoreExtension(service.kind);
+  const kindLabel = databaseKindLabel(service.kind);
+  const succeededBackups = (backupsQuery.data?.backups ?? []).filter((backup) => backup.status === "succeeded");
+  const effectiveBackupId =
+    succeededBackups.find((backup) => backup.id === selectedBackupId)?.id ??
+    succeededBackups[0]?.id ??
+    "";
+  const effectiveSourceMode = succeededBackups.length > 0 ? sourceMode : "upload";
+  const activeStep =
+    !operation || phase === "completed" || phase === "cancelled" || phase === "uploading"
+      ? 1
+      : phase === "reserved" || phase === "importing" || phase === "discarding"
+        ? 2
+        : 3;
   const fileValid = !!file && file.size > 0 && file.size <= 2 * 1024 ** 3;
-  return <FeatureModal title="Restore database" description={`Restore a ${extension} export to this ${service.kind === "postgres" ? "PostgreSQL" : isRedis ? "Redis 7" : "MariaDB"} database.`} onClose={onClose}>
-    <div className="restore-dialog">
+  return <SideDrawer size="md" icon={<Database size={17} />} title="Restore database" description={`Restore a ${extension} export to this ${kindLabel} database.`} onClose={onClose}>
+    <div className="sv-side-drawer-body">
+      <div className="restore-dialog">
+      <ol className="restore-steps" aria-label="Restore progress">
+        <li className={activeStep > 1 ? "is-done" : activeStep === 1 ? "is-current" : ""}>
+          <span>1</span> Select source
+        </li>
+        <li className={activeStep > 2 ? "is-done" : activeStep === 2 ? "is-current" : ""}>
+          <span>2</span> Prepare &amp; verify
+        </li>
+        <li className={phase === "completed" ? "is-done" : activeStep === 3 ? "is-current" : ""}>
+          <span>3</span> Replace data
+        </li>
+      </ol>
+      <p className="feature-helper">
+        Steps 1-2 stage and verify the export in isolation without changing live database data. Step 3 switches the active database.
+      </p>
       <FeatureError error={status.error ?? cancelUpload.error ?? recover.error ?? (cancelUpload.isSuccess && phase === "cancelled" ? null : action.error)} />
       {status.isPending ? <FeatureLoading label="Checking restore status" /> : status.data && !status.error ? <>
         {phase === "completed" && !operation?.redisRecoveryRequired && <p role="status">The database was restored.</p>}
         {phase === "cancelled" && <p role="status">{operation?.rolledBack ? "The restore was rolled back. The previous database is running." : "The restore was cancelled."}</p>}
         {readyForFile && <>
-          <label className="restore-file-label" htmlFor={`${dialogId}-file`}>Export file
-            <input id={`${dialogId}-file`} type="file" accept={extension} required aria-describedby={`${dialogId}-file-hint`} disabled={busy} onChange={event => setFile(event.target.files?.[0] ?? null)} />
-          </label>
-          <p className="feature-helper" id={`${dialogId}-file-hint`}>Use an export from the same database type. Maximum file size: 2 GiB.{isRedis && " Redis restores validate the RDB in an isolated copy and preserve absolute key expiration times."}</p>
-          {file && !fileValid && <p className="error-notice" role="alert">Choose a non-empty file no larger than 2 GiB.</p>}
-          <button className="button button-primary" type="button" disabled={busy || !fileValid} onClick={() => file && action.mutate({type:"upload",file})}>
-            {busy ? <FeatureLoading label="Uploading" /> : "Upload export"}
-          </button>
+          {succeededBackups.length > 0 ? (
+            <div className="sv-segmented" role="group" aria-label="Restore source">
+              <button
+                type="button"
+                aria-pressed={effectiveSourceMode === "backup"}
+                className={effectiveSourceMode === "backup" ? "is-active" : ""}
+                disabled={busy}
+                onClick={() => {
+                  setSourceMode("backup");
+                  action.reset();
+                }}
+              >
+                Saved backup ({succeededBackups.length})
+              </button>
+              <button
+                type="button"
+                aria-pressed={effectiveSourceMode === "upload"}
+                className={effectiveSourceMode === "upload" ? "is-active" : ""}
+                disabled={busy}
+                onClick={() => {
+                  setSourceMode("upload");
+                  action.reset();
+                }}
+              >
+                Upload file
+              </button>
+            </div>
+          ) : null}
+          {effectiveSourceMode === "backup" && succeededBackups.length > 0 ? (
+            <>
+              <label className="restore-file-label" htmlFor={`${dialogId}-backup`}>
+                Saved backup
+                <select
+                  id={`${dialogId}-backup`}
+                  value={effectiveBackupId}
+                  disabled={busy}
+                  onChange={(event) => setSelectedBackupId(event.target.value)}
+                >
+                  {succeededBackups.map((backup) => (
+                    <option key={backup.id} value={backup.id}>
+                      {backup.name} ({new Date(backup.createdAt).toLocaleString()}
+                      {backup.size !== null ? ` - ${(backup.size / 1024 / 1024).toFixed(2)} MiB` : ""}
+                      {backup.encrypted ? " - Encrypted" : ""})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p className="feature-helper">
+                Streams and decrypts the verified backup directly on the server without downloading it to your browser.
+              </p>
+              <button
+                className="button button-primary"
+                type="button"
+                disabled={busy || !effectiveBackupId}
+                onClick={() => effectiveBackupId && action.mutate({ type: "backup", backupId: effectiveBackupId })}
+              >
+                {busy ? <FeatureLoading label="Staging backup" /> : "Stage backup for restore"}
+              </button>
+            </>
+          ) : (
+            <>
+              <FileDropzone
+                accept={extension}
+                inputAriaLabel="Export file"
+                label={file ? `${file.name} (${(file.size / 1024 / 1024).toFixed(2)} MiB)` : `Drop a ${extension} export file here or choose from disk`}
+                hint={`Use a ${extension} export from ${kindLabel}. Maximum file size: 2 GiB.${isRedis ? " Redis restores validate the RDB in an isolated copy and preserve absolute key expiration times." : ""}`}
+                buttonLabel={file ? "Replace file" : "Choose file"}
+                hasValue={Boolean(file)}
+                busy={uploadInProgress}
+                disabled={busy}
+                error={file && !fileValid ? "Choose a non-empty file no larger than 2 GiB." : null}
+                onSelectFile={(nextFile) => {
+                  setFile(nextFile);
+                  action.reset();
+                }}
+                onRemove={() => {
+                  setFile(null);
+                  action.reset();
+                }}
+              />
+              <button className="button button-primary" type="button" disabled={busy || !fileValid} onClick={() => file && action.mutate({type:"upload",file})}>
+                {busy ? <FeatureLoading label="Uploading" /> : "Upload export"}
+              </button>
+            </>
+          )}
         </>}
         {phase === "reserved" && <>
           <p role="status">The export is uploaded. Prepare it before replacing the database.</p>
@@ -160,6 +353,12 @@ function RestoreDialog({ service, admin, onClose }: { service: Service; admin: b
           <p>Restore ID: <code>{operation?.operationId}</code></p>
         </div>}
       </> : <button className="button" type="button" onClick={() => void status.refetch()}>Check status again</button>}
+      </div>
     </div>
-  </FeatureModal>;
+    <div className="sv-side-drawer-footer">
+      <div className="sv-side-drawer-footer-actions">
+        <button className="button" type="button" onClick={onClose}>Close</button>
+      </div>
+    </div>
+  </SideDrawer>;
 }

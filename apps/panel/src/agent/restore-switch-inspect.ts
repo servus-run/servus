@@ -1,6 +1,6 @@
 import type Docker from 'dockerode';
 import type { RestoreJournal } from './restore-journal.js';
-import { inspectRestoreSourceAttachments, verifyRestoreSourceVolume } from './restore-source-volume.js';
+import { hasVerifiedDatabaseMounts, inspectRestoreSourceAttachments, verifyRestoreSourceVolume } from './restore-source-volume.js';
 
 export type RestoreSwitchInspection = {serviceId:string;operationId:string;serviceDockerId:string;serviceVersion:number;sourceContainerId:string;sourceVolume:string;candidateContainerId:string;candidateVolume:string;imageId:string;nodeId:string};
 
@@ -23,11 +23,11 @@ export async function inspectRestoreSwitch(options:{docker:Docker;journal:Restor
   if(candidateVol.Name!==candidateVolume||candidateVol.Driver!=='local'||!match(candidateVol.Labels,candidateLabels))throw new Error('Restore candidate volume ownership cannot be verified.');
   const candidate=await options.docker.getContainer(candidateVolume).inspect();
   const tmpfs=candidate.HostConfig.Tmpfs??{};
-  if(!/^[a-f0-9]{64}$/.test(candidate.Id)||!candidate.State.Running||candidate.HostConfig.NetworkMode!=='none'||candidate.HostConfig.Privileged!==false||candidate.HostConfig.PidMode==='host'||candidate.HostConfig.IpcMode==='host'||(candidate.HostConfig.CapAdd?.length??0)>0||Object.keys(tmpfs).length!==1||tmpfs['/run/secrets']!=='rw,noexec,nosuid,nodev,size=1m,mode=0700'||candidate.Config.Labels?.['panel.owner']!=='self-hosted-panel'||!match(candidate.Config.Labels,candidateLabels)||candidate.Mounts.length!==1||!candidate.Mounts.some(m=>m.Type==='volume'&&m.Name===candidateVolume&&m.Destination===dataPath&&m.RW))throw new Error('Restore candidate container cannot be verified.');
+  if(!/^[a-f0-9]{64}$/.test(candidate.Id)||!candidate.State.Running||candidate.HostConfig.NetworkMode!=='none'||candidate.HostConfig.Privileged!==false||candidate.HostConfig.PidMode==='host'||candidate.HostConfig.IpcMode==='host'||(candidate.HostConfig.CapAdd?.length??0)>0||Object.keys(tmpfs).length!==1||tmpfs['/run/secrets']!=='rw,noexec,nosuid,nodev,size=1m,mode=0700'||candidate.Config.Labels?.['panel.owner']!=='self-hosted-panel'||!match(candidate.Config.Labels,candidateLabels)||!hasVerifiedDatabaseMounts(candidate.Mounts,candidateVolume,dataPath))throw new Error('Restore candidate container cannot be verified.');
   const candidateAttachments=await options.docker.listContainers({all:true,filters:{volume:[candidateVolume]}});
   if(candidateAttachments.length!==1||candidateAttachments[0]?.Id!==candidate.Id)throw new Error('Database volume attachments cannot be safely switched.');
   const source=await inspectRestoreSourceAttachments({docker:options.docker,serviceId:record.service_id,volumeName:sourceVolume,dataPath});
-  if(!/^[a-f0-9]{64}$/.test(source.Id)||!source.State.Running||source.Config.Labels?.['panel.owner']!=='self-hosted-panel'||source.Config.Labels?.['panel.service']!==record.service_id||source.Config.Labels?.['com.docker.swarm.service.name']!==serviceName||source.Mounts.length!==1||!source.Mounts.some(m=>m.Type==='volume'&&m.Name===sourceVolume&&m.Destination===dataPath&&m.RW))throw new Error('Running source database cannot be verified.');
+  if(!/^[a-f0-9]{64}$/.test(source.Id)||!source.State.Running||source.Config.Labels?.['panel.owner']!=='self-hosted-panel'||source.Config.Labels?.['panel.service']!==record.service_id||source.Config.Labels?.['com.docker.swarm.service.name']!==serviceName||!hasVerifiedDatabaseMounts(source.Mounts,sourceVolume,dataPath))throw new Error('Running source database cannot be verified.');
   const image=await options.docker.getImage(containerSpec.Image).inspect();
   if(!/^sha256:[a-f0-9]{64}$/.test(image.Id)||source.Image!==image.Id||candidate.Image!==image.Id)throw new Error('Database image identity does not match.');
   const current=await options.docker.getService(serviceName).inspect();

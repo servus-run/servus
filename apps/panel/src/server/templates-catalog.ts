@@ -1,12 +1,106 @@
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { z } from 'zod';
 import {
+  canonicalJson,
+  servusBlueprintSchema,
   servusCatalogSchema,
+  validateBlueprintIntegrity,
   type ServusBlueprintV1,
   type TemplateCatalogStatus,
 } from '../shared/template-blueprint.js';
 import { BUNDLED_BLUEPRINTS } from '../shared/templates.js';
 import { computeCatalogSha256, verifyBlueprintCompilesSafely } from './blueprint-compiler.js';
+import { BUILD_INFO } from './generated-build-info.js';
+
+const rawCatalogEnvelopeSchema = z
+  .object({
+    schemaVersion: z.literal('servus-catalog/v1'),
+    catalogVersion: z.string().min(1).max(64),
+    generatedAt: z.string().datetime(),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    templates: z.array(z.unknown()).min(1).max(200),
+  })
+  .strict();
+
+function compareSemverTriple(a: string, b: string): number {
+  const parse = (raw: string) =>
+    raw
+      .split('-', 1)[0]!
+      .split('.')
+      .slice(0, 3)
+      .map(part => Number.parseInt(part, 10) || 0);
+  const [aMaj = 0, aMin = 0, aPat = 0] = parse(a);
+  const [bMaj = 0, bMin = 0, bPat = 0] = parse(b);
+  if (aMaj !== bMaj) return aMaj < bMaj ? -1 : 1;
+  if (aMin !== bMin) return aMin < bMin ? -1 : 1;
+  if (aPat !== bPat) return aPat < bPat ? -1 : 1;
+  return 0;
+}
+
+function parseCatalogWithTolerance(rawJson: unknown): {
+  catalogVersion: string;
+  sha256: string;
+  cachedTemplatesSha256: string;
+  templates: ServusBlueprintV1[];
+  skipped: Array<{ id: string; reason: string }>;
+} {
+  const envelope = rawCatalogEnvelopeSchema.parse(rawJson);
+  const rawSha = createHash('sha256').update(canonicalJson(envelope.templates)).digest('hex');
+
+  const validTemplates: ServusBlueprintV1[] = [];
+  const seenIds = new Set<string>();
+  const skipped: Array<{ id: string; reason: string }> = [];
+
+  for (let i = 0; i < envelope.templates.length; i++) {
+    const rawItem = envelope.templates[i];
+    const hintId =
+      rawItem && typeof rawItem === 'object' && typeof (rawItem as { id?: unknown }).id === 'string'
+        ? (rawItem as { id: string }).id
+        : `#${i}`;
+
+    const minPanelVersion =
+      rawItem && typeof rawItem === 'object' && typeof (rawItem as { minPanelVersion?: unknown }).minPanelVersion === 'string'
+        ? (rawItem as { minPanelVersion: string }).minPanelVersion
+        : undefined;
+    if (
+      minPanelVersion &&
+      /^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(minPanelVersion) &&
+      compareSemverTriple(BUILD_INFO.version, minPanelVersion) < 0
+    ) {
+      if (seenIds.has(hintId)) {
+        throw new Error('Remote templates catalog contains duplicate blueprint IDs.');
+      }
+      seenIds.add(hintId);
+      skipped.push({ id: hintId, reason: `requires_panel_${minPanelVersion}` });
+      continue;
+    }
+
+    const blueprint = servusBlueprintSchema.parse(rawItem);
+    if (seenIds.has(blueprint.id)) {
+      throw new Error('Remote templates catalog contains duplicate blueprint IDs.');
+    }
+    validateBlueprintIntegrity(blueprint);
+    verifyBlueprintCompilesSafely(blueprint);
+    seenIds.add(blueprint.id);
+    validTemplates.push(blueprint);
+  }
+
+  const normalizedSha =
+    validTemplates.length > 0 && skipped.length === 0 ? computeCatalogSha256(validTemplates) : null;
+  if (rawSha !== envelope.sha256 && normalizedSha !== envelope.sha256) {
+    throw new Error('Remote templates catalog checksum mismatch.');
+  }
+
+  return {
+    catalogVersion: envelope.catalogVersion,
+    sha256: envelope.sha256,
+    cachedTemplatesSha256: computeCatalogSha256(validTemplates),
+    templates: validTemplates,
+    skipped,
+  };
+}
 
 export interface TemplateCatalogOptions {
   dataDir?: string;
@@ -24,6 +118,7 @@ interface PersistedTemplateCache {
   etag?: string;
   catalogVersion: string;
   sha256: string;
+  cachedTemplatesSha256?: string;
   syncedAt: string;
   templates: ServusBlueprintV1[];
 }
@@ -101,24 +196,22 @@ export class TemplateCatalogManager {
           : typeof raw.apiOrigin === 'string'
             ? `${raw.apiOrigin}/api/templates/catalog`
             : undefined;
-      if (cachedUrl !== this.catalogUrl || typeof raw.syncedAt !== 'string') return;
-      const parsed = servusCatalogSchema.parse({
-        schemaVersion: 'servus-catalog/v1',
-        catalogVersion: raw.catalogVersion,
-        generatedAt: raw.syncedAt,
-        sha256: raw.sha256,
-        templates: raw.templates,
-      });
-      if (computeCatalogSha256(parsed.templates) !== parsed.sha256) return;
-      for (const blueprint of parsed.templates) verifyBlueprintCompilesSafely(blueprint);
+      if (cachedUrl !== this.catalogUrl || typeof raw.syncedAt !== 'string' || typeof raw.sha256 !== 'string' || typeof raw.catalogVersion !== 'string') return;
+      const templates = z.array(servusBlueprintSchema).parse(raw.templates);
+      const expectedLocalSha = raw.cachedTemplatesSha256 ?? raw.sha256;
+      if (computeCatalogSha256(templates) !== expectedLocalSha) return;
+      for (const blueprint of templates) verifyBlueprintCompilesSafely(blueprint);
       this.cache = {
         ...(this.apiOrigin ? { apiOrigin: this.apiOrigin } : {}),
         catalogUrl: this.catalogUrl,
         ...(typeof raw.etag === 'string' ? { etag: raw.etag } : {}),
-        catalogVersion: parsed.catalogVersion,
-        sha256: parsed.sha256,
+        catalogVersion: raw.catalogVersion,
+        sha256: raw.sha256,
+        ...(typeof raw.cachedTemplatesSha256 === 'string'
+          ? { cachedTemplatesSha256: raw.cachedTemplatesSha256 }
+          : {}),
         syncedAt: raw.syncedAt,
-        templates: parsed.templates,
+        templates,
       };
     } catch {
       this.cache = undefined;
@@ -206,17 +299,7 @@ export class TemplateCatalogManager {
       throw new Error('Remote templates catalog exceeds maximum allowed size.');
     }
 
-    const parsed = servusCatalogSchema.parse(JSON.parse(bodyText));
-    const expectedSha = computeCatalogSha256(parsed.templates);
-    if (expectedSha !== parsed.sha256) {
-      throw new Error('Remote templates catalog checksum mismatch.');
-    }
-    if (new Set(parsed.templates.map(item => item.id)).size !== parsed.templates.length) {
-      throw new Error('Remote templates catalog contains duplicate blueprint IDs.');
-    }
-    for (const blueprint of parsed.templates) {
-      verifyBlueprintCompilesSafely(blueprint);
-    }
+    const parsed = parseCatalogWithTolerance(JSON.parse(bodyText));
 
     const etag = response.headers.get('etag') ?? undefined;
     const syncedAt = new Date(this.now()).toISOString();
@@ -226,13 +309,20 @@ export class TemplateCatalogManager {
       ...(etag ? { etag } : {}),
       catalogVersion: parsed.catalogVersion,
       sha256: parsed.sha256,
+      cachedTemplatesSha256: parsed.cachedTemplatesSha256,
       syncedAt,
       templates: parsed.templates,
     };
     this.cache = nextCache;
     this.persistDiskCache(nextCache);
     this.lastCheckedAt = this.now();
-    this.lastError = undefined;
+    this.lastError =
+      parsed.skipped.length > 0
+        ? `Skipped ${parsed.skipped.length} incompatible remote blueprint(s): ${parsed.skipped
+            .slice(0, 5)
+            .map(item => `${item.id} (${item.reason})`)
+            .join(', ')}`
+        : undefined;
     return 'updated';
   }
 

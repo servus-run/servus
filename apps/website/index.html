@@ -3,14 +3,46 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#090b0f" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7fafc" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#090b0f" />
     <meta
       name="description"
-      content="Self-hosted Docker deployment panel for a single Linux VPS. Deploy apps, Compose stacks, and private databases with Traefik HTTPS, encrypted S3/R2 backups, metrics, logs, and alerts."
+      content="Self-hosted Docker deployment panel for Linux amd64 and arm64 VPS servers. Deploy from Git, Railpack, Nixpacks, Buildpacks, or 20 blueprints with Traefik HTTPS, Trivy CVE scans, encrypted S3/R2 backups, and remote HTTP MCP."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Servus" />
+    <meta property="og:url" content="https://servus.run/" />
+    <meta property="og:title" content="Servus - Self-hosted deployment panel for your Linux server" />
+    <meta
+      property="og:description"
+      content="Deploy Docker apps, Compose stacks, 20 blueprints, and private databases on Ubuntu or Debian (amd64 & arm64) with automatic HTTPS, Trivy CVE scans, and encrypted backups."
+    />
+    <meta property="og:image" content="https://servus.run/brand/servus-og.svg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Servus - Self-hosted deployment panel for your Linux server" />
+    <meta
+      name="twitter:description"
+      content="Self-hosted Docker Swarm control plane for Linux amd64 and arm64 VPS hosts. PolyForm Noncommercial free tier with optional per-server Pro and Business licenses."
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="canonical" href="https://servus.run/" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Servus",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux (Ubuntu, Debian; amd64, arm64)",
+        "url": "https://servus.run/",
+        "license": "https://servus.run/#pricing",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
     <title>Servus - Self-hosted deployment panel for your Linux server</title>
   </head>
   <body>

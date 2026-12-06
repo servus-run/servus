@@ -39,7 +39,10 @@ export const composeConfigSchema = z.object({
 }).strict();
 export type ComposeConfiguration = z.infer<typeof composeConfigSchema>;
 export type ComposeOperationType = 'deploy' | 'start' | 'stop' | 'restart' | 'destroy';
-export interface ComposeWorkload { id: string; projectId: string; name: string; revision: number; deployedRevision: number | null; state: 'pending' | 'running' | 'stopped' | 'failed' | 'deleted'; sourceType: 'inline' | 'git'; domains: z.infer<typeof composeDomainSchema>[]; createdAt: string; updatedAt: string; lastError: string | null }
+export type ComposeServiceKind = 'app' | 'postgres' | 'mariadb' | 'mysql' | 'redis' | 'mongodb' | 'database';
+export interface ComposeServiceSummary { name: string; image: string | null; kind: ComposeServiceKind }
+export interface ComposeContainerStatus { id: string; service: string; image: string; state: string; health: string }
+export interface ComposeWorkload { id: string; projectId: string; name: string; revision: number; deployedRevision: number | null; state: 'pending' | 'running' | 'stopped' | 'failed' | 'deleted'; sourceType: 'inline' | 'git'; domains: z.infer<typeof composeDomainSchema>[]; services?: ComposeServiceSummary[]; createdAt: string; updatedAt: string; lastError: string | null }
 export interface ComposeAction { id: string; workloadId: string; projectId: string; type: ComposeOperationType; status: 'queued' | 'running' | 'succeeded' | 'failed'; revision: number; error: string | null; createdAt: string; updatedAt: string; logs: string }
 export interface ComposeApplyRequest { operationId: string; workloadId: string; projectId: string; revision: number; type: ComposeOperationType; configuration: ComposeConfiguration; certificateRetry?: {hostname:string}; allowPublishedPorts?: boolean }
 export interface ComposeApplyResult { state: 'running' | 'stopped' | 'deleted'; revision: number; logs: string }

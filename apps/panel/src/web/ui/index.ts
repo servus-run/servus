@@ -39,3 +39,6 @@ export {
   EmptyState,
 } from "./SettingsPrimitives.js";
 export type { SettingsSectionProps, StatusPillTone } from "./SettingsPrimitives.js";
+
+export { ConfirmDialog } from "./ConfirmDialog.js";
+export type { ConfirmDialogProps } from "./ConfirmDialog.js";

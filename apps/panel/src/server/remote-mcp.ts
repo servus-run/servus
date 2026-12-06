@@ -6,10 +6,11 @@ import { entityIdSchema } from '../shared/snowflake.js';
 import { redactMcpPayload, redactSecretPatterns } from '../shared/mcp-redaction.js';
 import { BUILD_INFO } from './generated-build-info.js';
 import type { ApiTokens } from './api-tokens.js';
+import type { EntitlementChecker } from './servus-account.js';
 import type { Store } from './store.js';
 import { AppError } from './errors.js';
 
-function createHttpMcpServer(app: FastifyInstance, authorization: string, store?: Store) {
+function createHttpMcpServer(app: FastifyInstance, authorization: string, store?: Store, entitlements?: EntitlementChecker) {
   const server = new McpServer({ name: 'servus', version: BUILD_INFO.version || '0.3.0' });
   const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
   const mutate = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
@@ -19,11 +20,15 @@ function createHttpMcpServer(app: FastifyInstance, authorization: string, store?
     options: { method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: unknown; key?: string } = {},
   ) => {
     try {
+      const method = options.method ?? 'GET';
+      if (method !== 'GET') {
+        entitlements?.requireFeature('remote_mcp_deploy');
+      }
       const headers: Record<string, string> = { authorization };
       if (options.key) headers['idempotency-key'] = options.key;
       if (options.body !== undefined) headers['content-type'] = 'application/json';
       const response = await app.inject({
-        method: options.method ?? 'GET',
+        method,
         url: `/api/v1${path}`,
         headers,
         payload: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -97,8 +102,14 @@ function createHttpMcpServer(app: FastifyInstance, authorization: string, store?
   return server;
 }
 
-export function registerRemoteMcp(app: FastifyInstance, apiTokens: ApiTokens, store?: Store) {
+export function registerRemoteMcp(app: FastifyInstance, apiTokens: ApiTokens, store?: Store, entitlements?: EntitlementChecker) {
   const handle = async (req: FastifyRequest, reply: import('fastify').FastifyReply) => {
+    if (entitlements) {
+      const licenseState = entitlements.state();
+      if (licenseState.enforced && !licenseState.linked) {
+        throw new AppError('ACCOUNT_LINK_REQUIRED', 'Link this server with your servus.run account before using remote MCP.', 401);
+      }
+    }
     // Authenticate bearer token strictly without session cookies
     apiTokens.authenticate(req);
     const authorization = req.headers.authorization;
@@ -112,7 +123,7 @@ export function registerRemoteMcp(app: FastifyInstance, apiTokens: ApiTokens, st
       });
     }
 
-    const server = createHttpMcpServer(app, authorization, store);
+    const server = createHttpMcpServer(app, authorization, store, entitlements);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

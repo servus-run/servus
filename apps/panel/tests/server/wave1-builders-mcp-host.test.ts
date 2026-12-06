@@ -248,7 +248,7 @@ describe('Wave 1: Auto-builders, inline Dockerfile, code uploads, Remote MCP, an
     expect(prune.statusCode).toBe(200);
     expect((prune.json() as { totalReclaimedBytes: number }).totalReclaimedBytes).toBe(500);
 
-    // Removed host administrator console endpoints must not be exposed
+    // Removed synchronous host console exec endpoint stays unexposed; interactive WS ticket is admin-only
     const removedExec = await app.inject({
       method: 'POST',
       url: '/api/v1/host/console/exec',
@@ -256,18 +256,20 @@ describe('Wave 1: Auto-builders, inline Dockerfile, code uploads, Remote MCP, an
       payload: { command: 'echo ok', timeoutSeconds: 5 },
     });
     expect(removedExec.statusCode).toBe(404);
-    const removedTicket = await app.inject({
+    const hostTicket = await app.inject({
       method: 'POST',
       url: '/api/v1/host/console-ticket',
       headers,
       payload: { shell: '/bin/sh' },
     });
-    expect(removedTicket.statusCode).toBe(404);
+    expect(hostTicket.statusCode).toBe(200);
+    expect(hostTicket.json()).toEqual({ ticket: expect.stringMatching(/^[a-f0-9]{64}$/) });
 
     const events = await app.inject({ method: 'GET', url: '/api/v1/host/events?q=host.', headers });
     expect(events.statusCode).toBe(200);
     const ops = (events.json() as { events: Array<{ operation: string }> }).events.map((e) => e.operation);
     expect(ops).toContain('host.docker.prune');
+    expect(ops).toContain('host.console.grant');
 
     // Member cannot access host admin endpoints
     const memberUser = store.createUser('member@example.com', 'hash', 'member');
@@ -278,6 +280,13 @@ describe('Wave 1: Auto-builders, inline Dockerfile, code uploads, Remote MCP, an
       headers: { cookie: `panel_session=${memberSession.token}` },
     });
     expect(memberRes.statusCode).toBe(403);
+    const memberTicket = await app.inject({
+      method: 'POST',
+      url: '/api/v1/host/console-ticket',
+      headers: { cookie: `panel_session=${memberSession.token}`, 'x-csrf-token': memberSession.csrfToken },
+      payload: { shell: '/bin/sh' },
+    });
+    expect(memberTicket.statusCode).toBe(403);
 
     // Unused gzipSync reference check
     expect(gzipSync(Buffer.from('ok'))[0]).toBe(0x1f);

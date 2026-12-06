@@ -173,13 +173,14 @@ it('enforces project isolation, live membership and API token revocation on /met
   // Unauthenticated access denied
   expect((await app.inject({ url: `/api/v1/services/${serviceA.id}/metrics/history` })).statusCode).toBe(401);
 
-  // Invalid window rejected
-  expect((await app.inject({ url: `/api/v1/services/${serviceA.id}/metrics/history?window=7d`, headers: adminHeaders })).statusCode).toBe(400);
+  // Invalid window rejected; 7d window supported
+  expect((await app.inject({ url: `/api/v1/services/${serviceA.id}/metrics/history?window=30d`, headers: adminHeaders })).statusCode).toBe(400);
+  expect((await app.inject({ url: `/api/v1/services/${serviceA.id}/metrics/history?window=7d`, headers: adminHeaders })).statusCode).toBe(200);
 
   // Valid admin read
   const ok = await app.inject({ url: `/api/v1/services/${serviceA.id}/metrics/history?window=6h`, headers: adminHeaders });
   expect(ok.statusCode).toBe(200);
-  expect(ok.json()).toMatchObject({ serviceId: serviceA.id, window: '6h', intervalSeconds: 60, retentionHours: 24, samples: [] });
+  expect(ok.json()).toMatchObject({ serviceId: serviceA.id, window: '6h', intervalSeconds: 60, retentionHours: 168, samples: [] });
 
   // Viewer can read own project, not foreign project
   const viewer = store.createUser('viewer@example.test', 'fixture-hash');

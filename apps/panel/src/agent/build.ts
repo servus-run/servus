@@ -12,6 +12,7 @@ import { gitCredentials } from './git-credentials.js';
 import { gitSshCredentials } from './git-ssh.js';
 import { parseSshRepository } from '../shared/source-credentials.js';
 import { writeGeneratedEnv } from './generated-env.js';
+import { buildxResourceArgs, computeBuildGuardrails, lowerChildPriority } from './host-resources.js';
 
 export class SourceCheckError extends Error {
   constructor(readonly code:'SOURCE_REPOSITORY_OR_BRANCH'|'SOURCE_CONTEXT'|'SOURCE_DOCKERFILE',message:string) {super(message);this.name='SourceCheckError';}
@@ -66,6 +67,7 @@ async function run(command: string, args: string[], cwd: string, log: string, va
   };
   return new Promise((resolvePromise, reject) => {
     const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+    lowerChildPriority(child.pid);
     let output = '', pending = '', line = '', failed = false, cancelled = false, written = 0;
     const killGroup = () => {
       try { if (child.pid && process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); } catch { /* Process already exited. */ }
@@ -170,8 +172,7 @@ async function runDockerBuild(
   const image = `panel-build:${operationId}`;
   const args = ['--host', `unix://${dockerSocket}`, 'buildx', 'build', '--load', '--progress=plain', '--label', 'panel.owner=self-hosted-panel', '--label', `panel.service=${service.id}`, '-t', image, '-f', dockerfile];
   if (forceRebuild) args.push('--no-cache', '--pull');
-  if (buildResources?.memoryMb) args.push('--memory', `${buildResources.memoryMb}m`);
-  if (buildResources?.cpuQuotaPercent) args.push('--cpu-period', '100000', '--cpu-quota', String(buildResources.cpuQuotaPercent * 1000));
+  args.push(...buildxResourceArgs(computeBuildGuardrails(buildResources)));
   const buildTimeoutMs = (buildResources?.timeoutSeconds ?? 600) * 1000;
   for (const item of service.environment || []) {
     if (item.secretRef) {

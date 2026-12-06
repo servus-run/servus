@@ -1,20 +1,34 @@
 import { useEffect, useId, useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Check,
+  Activity,
   Cpu,
+  GitBranch,
   HardDrive,
   Layers,
-  LoaderCircle,
   Minus,
+  Network,
   Plus,
   RefreshCw,
-  RotateCcw,
   X,
 } from "lucide-react";
-import type { RestartPolicy, RuntimeStatus, Service, ServicePatch } from "../shared/types.js";
+import type {
+  DeploymentStrategyConfig,
+  RestartPolicy,
+  RuntimeStatus,
+  Service,
+  ServicePatch,
+} from "../shared/types.js";
 import { api } from "./api.js";
-import { FeatureError } from "./feature-ui.js";
+import {
+  FeatureError,
+  formatShellArgs,
+  SaveFooter,
+  splitShellArgs,
+  useDirtyFormGuard,
+  useServiceSave,
+} from "./feature-ui.js";
+import { ToggleRow } from "./ui/index.js";
 import "./ResourcesPanel.css";
 
 const CPU_PRESETS = [
@@ -74,52 +88,66 @@ function formatMemory(mb: number): string {
 export function ResourcesPanel({
   service,
   canWrite = true,
+  onDeploy,
+  deployPending = false,
 }: {
   service: Service;
   canWrite?: boolean;
+  onDeploy?: () => void;
+  deployPending?: boolean;
 }) {
   const id = useId();
   const client = useQueryClient();
   const database = !!service.kind && service.kind !== "app";
   const maxReplicas = database ? 1 : 5;
+  const hasWritableMount = (service.mounts ?? []).some(
+    (mount) => !(mount.readOnly ?? mount.type === "file"),
+  );
+  const allowStartFirst = !database && !hasWritableMount;
+  const hasPublishedPorts = (service.ports?.length ?? 0) > 0;
+  const allowDnsrr = !database && !hasPublishedPorts;
 
-  const [cpuText, setCpuText] = useState(
-    service.resources?.cpu !== undefined ? String(service.resources.cpu) : "",
+  const initialCpu = service.resources?.cpu !== undefined ? String(service.resources.cpu) : "";
+  const initialMemory =
+    service.resources?.memoryMb !== undefined ? String(service.resources.memoryMb) : "";
+  const initialPolicy: RestartPolicy = service.restartPolicy ?? "always";
+  const initialHealthEnabled = Boolean(service.healthcheck?.command?.length);
+  const initialHealthCommand = formatShellArgs(service.healthcheck?.command);
+  const initialHealthInterval = String(service.healthcheck?.intervalSeconds ?? 30);
+  const initialHealthTimeout = String(service.healthcheck?.timeoutSeconds ?? 5);
+  const initialHealthRetries = String(service.healthcheck?.retries ?? 3);
+  const initialHealthStartPeriod = String(service.healthcheck?.startPeriodSeconds ?? 0);
+  const initialDeployOrder: NonNullable<DeploymentStrategyConfig["order"]> = allowStartFirst
+    ? (service.deploymentStrategy?.order ?? "start-first")
+    : "stop-first";
+  const initialDeployParallelism = String(
+    database ? 1 : (service.deploymentStrategy?.parallelism ?? 1),
   );
-  const [memoryText, setMemoryText] = useState(
-    service.resources?.memoryMb !== undefined ? String(service.resources.memoryMb) : "",
-  );
+  const initialFailureAction: NonNullable<DeploymentStrategyConfig["failureAction"]> =
+    service.deploymentStrategy?.failureAction ?? "rollback";
+  const initialMonitorSeconds = String(service.deploymentStrategy?.monitorSeconds ?? 15);
+  const initialEndpointMode: "vip" | "dnsrr" = allowDnsrr
+    ? (service.endpointMode ?? "vip")
+    : "vip";
+
+  const [cpuText, setCpuText] = useState(initialCpu);
+  const [memoryText, setMemoryText] = useState(initialMemory);
   const [replicas, setReplicas] = useState(service.replicas);
-  const [restartPolicy, setRestartPolicy] = useState<RestartPolicy>(
-    service.restartPolicy ?? "always",
-  );
-
-  // Sync draft when revision changes externally or after save
-  useEffect(() => {
-    setCpuText(service.resources?.cpu !== undefined ? String(service.resources.cpu) : "");
-    setMemoryText(service.resources?.memoryMb !== undefined ? String(service.resources.memoryMb) : "");
-    setReplicas(service.replicas);
-    setRestartPolicy(service.restartPolicy ?? "always");
-  }, [service.id, service.revision, service.resources?.cpu, service.resources?.memoryMb, service.replicas, service.restartPolicy]);
-
-  const runtime = useQuery({
-    queryKey: ["runtime"],
-    queryFn: () => api<RuntimeStatus>("/runtime"),
-    staleTime: 30_000,
-  });
-
-  const save = useMutation({
-    mutationFn: (patch: Omit<ServicePatch, "expectedRevision">) =>
-      api<Service>(`/services/${service.id}`, {
-        method: "PATCH",
-        body: { ...patch, expectedRevision: service.revision },
-      }),
-    onSuccess: (updated) => {
-      client.setQueryData(["service", service.id], updated);
-      void client.invalidateQueries({ queryKey: ["project", service.projectId] });
-      void client.invalidateQueries({ queryKey: ["service-changes", service.id] });
-    },
-  });
+  const [restartPolicy, setRestartPolicy] = useState<RestartPolicy>(initialPolicy);
+  const [healthEnabled, setHealthEnabled] = useState(initialHealthEnabled);
+  const [healthCommandText, setHealthCommandText] = useState(initialHealthCommand);
+  const [healthIntervalText, setHealthIntervalText] = useState(initialHealthInterval);
+  const [healthTimeoutText, setHealthTimeoutText] = useState(initialHealthTimeout);
+  const [healthRetriesText, setHealthRetriesText] = useState(initialHealthRetries);
+  const [healthStartPeriodText, setHealthStartPeriodText] = useState(initialHealthStartPeriod);
+  const [deployOrder, setDeployOrder] =
+    useState<NonNullable<DeploymentStrategyConfig["order"]>>(initialDeployOrder);
+  const [deployParallelismText, setDeployParallelismText] = useState(initialDeployParallelism);
+  const [failureAction, setFailureAction] =
+    useState<NonNullable<DeploymentStrategyConfig["failureAction"]>>(initialFailureAction);
+  const [monitorSecondsText, setMonitorSecondsText] = useState(initialMonitorSeconds);
+  const [endpointMode, setEndpointMode] = useState<"vip" | "dnsrr">(initialEndpointMode);
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   const parsedCpu = useMemo(() => {
     const t = cpuText.trim().replace(",", ".");
@@ -135,15 +163,77 @@ export function ResourcesPanel({
     return Number.isFinite(n) ? n : undefined;
   }, [memoryText]);
 
-  const initialCpu = service.resources?.cpu !== undefined ? String(service.resources.cpu) : "";
-  const initialMemory = service.resources?.memoryMb !== undefined ? String(service.resources.memoryMb) : "";
-  const initialPolicy: RestartPolicy = service.restartPolicy ?? "always";
+  const healthDirty =
+    healthEnabled !== initialHealthEnabled ||
+    (healthEnabled &&
+      (healthCommandText.trim() !== initialHealthCommand.trim() ||
+        healthIntervalText.trim() !== initialHealthInterval ||
+        healthTimeoutText.trim() !== initialHealthTimeout ||
+        healthRetriesText.trim() !== initialHealthRetries ||
+        healthStartPeriodText.trim() !== initialHealthStartPeriod));
+
+  const strategyDirty =
+    deployOrder !== initialDeployOrder ||
+    deployParallelismText.trim() !== initialDeployParallelism ||
+    failureAction !== initialFailureAction ||
+    monitorSecondsText.trim() !== initialMonitorSeconds;
 
   const isDirty =
     cpuText.trim() !== initialCpu ||
     memoryText.trim() !== initialMemory ||
     replicas !== service.replicas ||
-    restartPolicy !== initialPolicy;
+    restartPolicy !== initialPolicy ||
+    healthDirty ||
+    strategyDirty ||
+    endpointMode !== initialEndpointMode;
+
+  useDirtyFormGuard(isDirty);
+
+  // Sync draft when revision changes externally or after save
+  useEffect(() => {
+    setCpuText(initialCpu);
+    setMemoryText(initialMemory);
+    setReplicas(service.replicas);
+    setRestartPolicy(initialPolicy);
+    setHealthEnabled(initialHealthEnabled);
+    setHealthCommandText(initialHealthCommand);
+    setHealthIntervalText(initialHealthInterval);
+    setHealthTimeoutText(initialHealthTimeout);
+    setHealthRetriesText(initialHealthRetries);
+    setHealthStartPeriodText(initialHealthStartPeriod);
+    setDeployOrder(initialDeployOrder);
+    setDeployParallelismText(initialDeployParallelism);
+    setFailureAction(initialFailureAction);
+    setMonitorSecondsText(initialMonitorSeconds);
+    setEndpointMode(initialEndpointMode);
+    setValidationError(null);
+  }, [
+    service.id,
+    service.revision,
+    initialCpu,
+    initialMemory,
+    service.replicas,
+    initialPolicy,
+    initialHealthEnabled,
+    initialHealthCommand,
+    initialHealthInterval,
+    initialHealthTimeout,
+    initialHealthRetries,
+    initialHealthStartPeriod,
+    initialDeployOrder,
+    initialDeployParallelism,
+    initialFailureAction,
+    initialMonitorSeconds,
+    initialEndpointMode,
+  ]);
+
+  const runtime = useQuery({
+    queryKey: ["runtime"],
+    queryFn: () => api<RuntimeStatus>("/runtime"),
+    staleTime: 30_000,
+  });
+
+  const save = useServiceSave(service, undefined, isDirty);
 
   const totalCpu = parsedCpu !== undefined ? parsedCpu * replicas : undefined;
   const totalMemory = parsedMemory !== undefined ? parsedMemory * replicas : undefined;
@@ -152,12 +242,28 @@ export function ResourcesPanel({
     ? Math.round(runtime.data.memoryBytes / (1024 * 1024))
     : undefined;
 
-  const resetDraft = () => {
+  const clearStatus = () => {
     save.reset();
+    setValidationError(null);
+  };
+
+  const resetDraft = () => {
+    clearStatus();
     setCpuText(initialCpu);
     setMemoryText(initialMemory);
     setReplicas(service.replicas);
     setRestartPolicy(initialPolicy);
+    setHealthEnabled(initialHealthEnabled);
+    setHealthCommandText(initialHealthCommand);
+    setHealthIntervalText(initialHealthInterval);
+    setHealthTimeoutText(initialHealthTimeout);
+    setHealthRetriesText(initialHealthRetries);
+    setHealthStartPeriodText(initialHealthStartPeriod);
+    setDeployOrder(initialDeployOrder);
+    setDeployParallelismText(initialDeployParallelism);
+    setFailureAction(initialFailureAction);
+    setMonitorSecondsText(initialMonitorSeconds);
+    setEndpointMode(initialEndpointMode);
   };
 
   const disabled = !canWrite || save.isPending;
@@ -168,7 +274,9 @@ export function ResourcesPanel({
       aria-labelledby={`${id}-heading`}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!canWrite) return;
+        if (!canWrite || !isDirty) return;
+        setValidationError(null);
+
         const hasLimits = parsedCpu !== undefined || parsedMemory !== undefined;
         const resourcesPayload = hasLimits
           ? {
@@ -179,10 +287,90 @@ export function ResourcesPanel({
             ? null
             : undefined;
 
-        save.mutate({
+        let healthcheckPayload: ServicePatch["healthcheck"];
+        if (healthEnabled) {
+          const command = splitShellArgs(healthCommandText);
+          if (command.length === 0) {
+            setValidationError("Enter a healthcheck command before saving.");
+            return;
+          }
+          if (command.length > 16) {
+            setValidationError("Healthcheck command accepts up to 16 arguments.");
+            return;
+          }
+          if (command.some((part) => part.length > 256)) {
+            setValidationError("Each healthcheck argument must be 256 characters or fewer.");
+            return;
+          }
+          const intervalSeconds = Math.round(Number(healthIntervalText));
+          const timeoutSeconds = Math.round(Number(healthTimeoutText));
+          const retries = Math.round(Number(healthRetriesText));
+          const startPeriodSeconds = Math.round(Number(healthStartPeriodText));
+          if (!Number.isFinite(intervalSeconds) || intervalSeconds < 5 || intervalSeconds > 300) {
+            setValidationError("Healthcheck interval must be between 5 and 300 seconds.");
+            return;
+          }
+          if (!Number.isFinite(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 60) {
+            setValidationError("Healthcheck timeout must be between 1 and 60 seconds.");
+            return;
+          }
+          if (!Number.isFinite(retries) || retries < 1 || retries > 20) {
+            setValidationError("Healthcheck retries must be between 1 and 20.");
+            return;
+          }
+          if (!Number.isFinite(startPeriodSeconds) || startPeriodSeconds < 0 || startPeriodSeconds > 300) {
+            setValidationError("Healthcheck start period must be between 0 and 300 seconds.");
+            return;
+          }
+          healthcheckPayload = {
+            command,
+            intervalSeconds,
+            timeoutSeconds,
+            retries,
+            startPeriodSeconds,
+          };
+        }
+
+        const parallelism = Math.round(Number(deployParallelismText));
+        const monitorSeconds = Math.round(Number(monitorSecondsText));
+        if (!Number.isFinite(parallelism) || parallelism < 1 || parallelism > 5) {
+          setValidationError("Rollout parallelism must be between 1 and 5.");
+          return;
+        }
+        if (!Number.isFinite(monitorSeconds) || monitorSeconds < 5 || monitorSeconds > 300) {
+          setValidationError("Failure monitor window must be between 5 and 300 seconds.");
+          return;
+        }
+
+        const effectiveOrder: NonNullable<DeploymentStrategyConfig["order"]> = allowStartFirst
+          ? deployOrder
+          : "stop-first";
+        const effectiveEndpointMode: "vip" | "dnsrr" = allowDnsrr ? endpointMode : "vip";
+
+        const patch: Omit<ServicePatch, "expectedRevision"> = {
           replicas: Math.min(maxReplicas, Math.max(1, Math.round(replicas || 1))),
           ...(resourcesPayload !== undefined ? { resources: resourcesPayload } : {}),
           restartPolicy,
+          ...(healthcheckPayload ? { healthcheck: healthcheckPayload } : {}),
+          ...(strategyDirty || service.deploymentStrategy !== undefined
+            ? {
+                deploymentStrategy: {
+                  order: effectiveOrder,
+                  parallelism: database ? 1 : parallelism,
+                  failureAction,
+                  monitorSeconds,
+                },
+              }
+            : {}),
+          ...(effectiveEndpointMode !== initialEndpointMode || service.endpointMode !== undefined
+            ? { endpointMode: effectiveEndpointMode }
+            : {}),
+        };
+
+        save.mutate(patch, {
+          onSuccess: () => {
+            void client.invalidateQueries({ queryKey: ["project", service.projectId] });
+          },
         });
       }}
     >
@@ -491,58 +679,340 @@ export function ResourcesPanel({
         </div>
       </fieldset>
 
-      <FeatureError error={save.error} />
+      {/* Healthcheck, deployment strategy and endpoint mode */}
+      <fieldset className="sv-res-fieldset" disabled={disabled}>
+        <legend className="sv-res-legend">Healthcheck and rollout behavior</legend>
+        <div className="sv-res-scaling-grid">
+          {/* Healthcheck */}
+          <div className="sv-res-card">
+            <div className="sv-res-card-head">
+              <div className="sv-res-card-title">
+                <span className="sv-res-card-icon" aria-hidden="true">
+                  <Activity size={14} />
+                </span>
+                <span className="sv-res-card-label">Container healthcheck</span>
+              </div>
+              <span className={`sv-res-pill${healthEnabled ? " is-set" : ""}`}>
+                {healthEnabled ? "Enabled" : "Image default"}
+              </span>
+            </div>
 
-      <div className="sv-res-footer">
-        <span
-          className={`sv-res-footer-note${
-            isDirty ? " is-dirty" : save.isSuccess ? " is-saved" : ""
-          }`}
-          role="status"
-        >
-          {save.isSuccess && !isDirty ? (
-            <>
-              <Check size={14} aria-hidden="true" />
-              Saved · deploy to apply changes
-            </>
-          ) : isDirty ? (
-            <>
-              <span className="sv-res-status-dot" aria-hidden="true" />
-              Unsaved changes · deploy after saving to apply
-            </>
-          ) : (
-            "Saving updates configuration only; deploy to apply to running containers."
-          )}
-        </span>
+            {service.healthcheck ? (
+              <p className="sv-res-help">
+                Custom healthcheck probe is configured. Update the probe command or timings below.
+              </p>
+            ) : (
+              <ToggleRow
+                title="Enable custom healthcheck"
+                description="Run a periodic probe command inside each container to verify readiness."
+                checked={healthEnabled}
+                disabled={disabled}
+                onChange={(checked) => {
+                  clearStatus();
+                  setHealthEnabled(checked);
+                }}
+              />
+            )}
 
-        {canWrite ? (
-          <div className="sv-res-footer-actions">
-            {isDirty ? (
-              <button
-                type="button"
-                className="sv-res-btn-ghost"
-                disabled={save.isPending}
-                onClick={resetDraft}
-              >
-                <RotateCcw size={13} aria-hidden="true" />
-                Reset
-              </button>
+            {healthEnabled ? (
+              <div className="sv-res-advanced-fields">
+                <div className="sv-res-field-stack">
+                  <label className="sv-res-mini-label" htmlFor={`${id}-hc-command`}>
+                    Probe command
+                  </label>
+                  <div className="sv-res-input-wrap">
+                    <input
+                      id={`${id}-hc-command`}
+                      type="text"
+                      value={healthCommandText}
+                      placeholder="curl -fsS http://127.0.0.1:3000/health"
+                      onChange={(event) => {
+                        clearStatus();
+                        setHealthCommandText(event.target.value);
+                      }}
+                    />
+                  </div>
+                </div>
+                <div className="sv-res-mini-grid">
+                  <div className="sv-res-field-stack">
+                    <label className="sv-res-mini-label" htmlFor={`${id}-hc-interval`}>
+                      Interval (s)
+                    </label>
+                    <div className="sv-res-input-wrap">
+                      <input
+                        id={`${id}-hc-interval`}
+                        type="number"
+                        min={5}
+                        max={300}
+                        value={healthIntervalText}
+                        onChange={(event) => {
+                          clearStatus();
+                          setHealthIntervalText(event.target.value);
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="sv-res-field-stack">
+                    <label className="sv-res-mini-label" htmlFor={`${id}-hc-timeout`}>
+                      Timeout (s)
+                    </label>
+                    <div className="sv-res-input-wrap">
+                      <input
+                        id={`${id}-hc-timeout`}
+                        type="number"
+                        min={1}
+                        max={60}
+                        value={healthTimeoutText}
+                        onChange={(event) => {
+                          clearStatus();
+                          setHealthTimeoutText(event.target.value);
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="sv-res-field-stack">
+                    <label className="sv-res-mini-label" htmlFor={`${id}-hc-retries`}>
+                      Retries
+                    </label>
+                    <div className="sv-res-input-wrap">
+                      <input
+                        id={`${id}-hc-retries`}
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={healthRetriesText}
+                        onChange={(event) => {
+                          clearStatus();
+                          setHealthRetriesText(event.target.value);
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="sv-res-field-stack">
+                    <label className="sv-res-mini-label" htmlFor={`${id}-hc-start`}>
+                      Start period (s)
+                    </label>
+                    <div className="sv-res-input-wrap">
+                      <input
+                        id={`${id}-hc-start`}
+                        type="number"
+                        min={0}
+                        max={300}
+                        value={healthStartPeriodText}
+                        onChange={(event) => {
+                          clearStatus();
+                          setHealthStartPeriodText(event.target.value);
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
             ) : null}
-            <button
-              type="submit"
-              className="sv-res-btn-primary"
-              disabled={save.isPending}
-            >
-              {save.isPending ? (
-                <LoaderCircle size={14} className="spin" aria-hidden="true" />
-              ) : (
-                <Check size={14} aria-hidden="true" />
-              )}
-              {save.isPending ? "Saving..." : "Save configuration"}
-            </button>
           </div>
-        ) : null}
-      </div>
+
+          {/* Deployment strategy */}
+          <div className="sv-res-card">
+            <div className="sv-res-card-head">
+              <div className="sv-res-card-title">
+                <span className="sv-res-card-icon" aria-hidden="true">
+                  <GitBranch size={14} />
+                </span>
+                <span className="sv-res-card-label">Deployment strategy</span>
+              </div>
+              <span className="sv-res-pill is-set">
+                {deployOrder === "start-first" && allowStartFirst ? "Start-first" : "Stop-first"}
+              </span>
+            </div>
+
+            <div className="sv-res-advanced-fields">
+              <div className="sv-res-radio-pair">
+                <label className="sv-res-policy-opt">
+                  <span className="sv-res-policy-top">
+                    <input
+                      type="radio"
+                      name="deployOrder"
+                      value="start-first"
+                      disabled={!allowStartFirst}
+                      checked={deployOrder === "start-first" && allowStartFirst}
+                      onChange={() => {
+                        clearStatus();
+                        setDeployOrder("start-first");
+                      }}
+                    />
+                    <strong>Start-first</strong>
+                  </span>
+                  <small>Start the replacement task before stopping the old task.</small>
+                </label>
+                <label className="sv-res-policy-opt">
+                  <span className="sv-res-policy-top">
+                    <input
+                      type="radio"
+                      name="deployOrder"
+                      value="stop-first"
+                      checked={deployOrder === "stop-first" || !allowStartFirst}
+                      onChange={() => {
+                        clearStatus();
+                        setDeployOrder("stop-first");
+                      }}
+                    />
+                    <strong>Stop-first</strong>
+                  </span>
+                  <small>Stop existing task before launching the updated container.</small>
+                </label>
+              </div>
+              {!allowStartFirst ? (
+                <p className="sv-res-help">
+                  {database
+                    ? "Managed databases require stop-first deployment order."
+                    : "Services with writable persistent mounts require stop-first deployment order."}
+                </p>
+              ) : null}
+
+              <div className="sv-res-mini-grid">
+                <div className="sv-res-field-stack">
+                  <label className="sv-res-mini-label" htmlFor={`${id}-ds-failure`}>
+                    Failure action
+                  </label>
+                  <select
+                    id={`${id}-ds-failure`}
+                    className="sv-res-select"
+                    value={failureAction}
+                    onChange={(event) => {
+                      clearStatus();
+                      setFailureAction(
+                        event.target.value as NonNullable<DeploymentStrategyConfig["failureAction"]>,
+                      );
+                    }}
+                  >
+                    <option value="rollback">Rollback</option>
+                    <option value="pause">Pause</option>
+                    <option value="continue">Continue</option>
+                  </select>
+                </div>
+                <div className="sv-res-field-stack">
+                  <label className="sv-res-mini-label" htmlFor={`${id}-ds-parallelism`}>
+                    Parallelism
+                  </label>
+                  <div className="sv-res-input-wrap">
+                    <input
+                      id={`${id}-ds-parallelism`}
+                      type="number"
+                      min={1}
+                      max={database ? 1 : 5}
+                      disabled={database}
+                      value={deployParallelismText}
+                      onChange={(event) => {
+                        clearStatus();
+                        setDeployParallelismText(event.target.value);
+                      }}
+                    />
+                  </div>
+                </div>
+                <div className="sv-res-field-stack">
+                  <label className="sv-res-mini-label" htmlFor={`${id}-ds-monitor`}>
+                    Monitor (s)
+                  </label>
+                  <div className="sv-res-input-wrap">
+                    <input
+                      id={`${id}-ds-monitor`}
+                      type="number"
+                      min={5}
+                      max={300}
+                      value={monitorSecondsText}
+                      onChange={(event) => {
+                        clearStatus();
+                        setMonitorSecondsText(event.target.value);
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </fieldset>
+
+      {/* Endpoint mode */}
+      <fieldset className="sv-res-fieldset" disabled={disabled}>
+        <legend className="sv-res-legend">Service discovery endpoint mode</legend>
+        <div className="sv-res-card">
+          <div className="sv-res-card-head">
+            <div className="sv-res-card-title">
+              <span className="sv-res-card-icon" aria-hidden="true">
+                <Network size={14} />
+              </span>
+              <span className="sv-res-card-label">Endpoint mode</span>
+            </div>
+            <span className="sv-res-pill is-set">
+              {endpointMode === "dnsrr" && allowDnsrr ? "DNSRR" : "VIP"}
+            </span>
+          </div>
+
+          <div className="sv-res-radio-pair">
+            <label className="sv-res-policy-opt">
+              <span className="sv-res-policy-top">
+                <input
+                  type="radio"
+                  name="endpointMode"
+                  value="vip"
+                  checked={endpointMode === "vip" || !allowDnsrr}
+                  onChange={() => {
+                    clearStatus();
+                    setEndpointMode("vip");
+                  }}
+                />
+                <strong>Virtual IP (VIP)</strong>
+              </span>
+              <small>Swarm assigns a stable virtual IP load-balanced across healthy tasks.</small>
+            </label>
+            <label className="sv-res-policy-opt">
+              <span className="sv-res-policy-top">
+                <input
+                  type="radio"
+                  name="endpointMode"
+                  value="dnsrr"
+                  disabled={!allowDnsrr}
+                  checked={endpointMode === "dnsrr" && allowDnsrr}
+                  onChange={() => {
+                    clearStatus();
+                    setEndpointMode("dnsrr");
+                  }}
+                />
+                <strong>DNS Round Robin (DNSRR)</strong>
+              </span>
+              <small>DNS returns individual container task IPs directly without Swarm VIP.</small>
+            </label>
+          </div>
+          {!allowDnsrr ? (
+            <p className="sv-res-help">
+              {database
+                ? "Managed databases require VIP endpoint mode."
+                : "Services with published host ports require VIP endpoint mode."}
+            </p>
+          ) : null}
+        </div>
+      </fieldset>
+
+      <FeatureError error={validationError ?? save.error} />
+
+      {canWrite ? (
+        <SaveFooter
+          pending={save.isPending}
+          saved={save.isSuccess}
+          disabled={!isDirty}
+          dirty={isDirty}
+          onDiscard={resetDraft}
+          onDeploy={onDeploy}
+          deployPending={deployPending}
+        />
+      ) : (
+        <div className="sv-res-footer">
+          <span className="sv-res-footer-note" role="status">
+            Read-only access. Contact a project editor to change service resource settings.
+          </span>
+        </div>
+      )}
     </form>
   );
 }

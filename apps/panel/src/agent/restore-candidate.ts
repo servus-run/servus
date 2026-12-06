@@ -54,8 +54,8 @@ export async function createRestoreCandidate(options: {
       Mounts: [{ Type: 'volume', Source: volumeName, Target: dataPath }] } }), options.signal);
   if (!idPattern.test(candidate.id)) throw new Error('Invalid restore candidate identity.');
   await dockerStep(() => candidate.start(), options.signal);
-  await writeSecret(options.dockerSocket, candidate.id, 'panel-db-password', options.password, options.signal);
-  if (options.kind === 'mariadb' || options.kind === 'mysql') await writeSecret(options.dockerSocket, candidate.id, 'panel-db-root-password', options.rootPassword!, options.signal);
+  await writeSecret(options.dockerSocket, candidate.id, 'panel-db-password', options.password, options.kind, options.signal);
+  if (options.kind === 'mariadb' || options.kind === 'mysql') await writeSecret(options.dockerSocket, candidate.id, 'panel-db-root-password', options.rootPassword!, options.kind, options.signal);
   const ready = options.kind === 'postgres'
     ? 'PGPASSWORD="$(cat /run/secrets/panel-db-password)"; export PGPASSWORD; exec psql -X -w -h 127.0.0.1 -U "$1" -d "$2" -v ON_ERROR_STOP=1 -tA -c "SELECT 1"'
     : options.kind === 'mariadb'
@@ -87,8 +87,10 @@ async function dockerStep<T>(start: () => Promise<T>, signal?: AbortSignal): Pro
   try { return await Promise.race([start(), interrupted]); }
   finally { if (timer) clearTimeout(timer); if (abort) signal?.removeEventListener('abort', abort); }
 }
-async function writeSecret(socket: string, containerId: string, name: 'panel-db-password' | 'panel-db-root-password', value: string, signal?: AbortSignal) {
-  const command = 'set -eu; umask 077; cat > "$1.tmp"; test -s "$1.tmp"; mv "$1.tmp" "$1"';
+async function writeSecret(socket: string, containerId: string, name: 'panel-db-password' | 'panel-db-root-password', value: string, kind: Kind, signal?: AbortSignal) {
+  const command = kind === 'mongodb'
+    ? 'set -eu; umask 077; chmod 0711 /run/secrets; cat > "$1.tmp"; test -s "$1.tmp"; chgrp mongodb "$1.tmp"; chmod 0440 "$1.tmp"; mv "$1.tmp" "$1"'
+    : 'set -eu; umask 077; cat > "$1.tmp"; test -s "$1.tmp"; mv "$1.tmp" "$1"';
   if (!await dockerCommand(socket, ['exec', '-i', containerId, 'sh', '-c', command, 'restore-secret', `/run/secrets/${name}`], value, signal)) throw new Error('Restore candidate secret could not be installed.');
 }
 function dockerCommand(socket: string, args: string[], input?: string, signal?: AbortSignal): Promise<boolean> {

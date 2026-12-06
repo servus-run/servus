@@ -4,6 +4,7 @@ import {copyFileSync,existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,rea
 import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import type {ComposeDefinition} from './compose-configuration.js';
 import type {ComposeApplyRequest} from '../shared/compose.js';
+import {buildxResourceArgs,computeBuildGuardrails} from './host-resources.js';
 
 export interface ComposeBuiltImage {id:string;tag:string;operationId:string;inputHash:string}
 export type ComposeBuiltImages=Record<string,ComposeBuiltImage>;
@@ -84,7 +85,7 @@ export async function buildComposeImages(options:{docker:Docker;request:ComposeA
     }
     const file=join(directory,'Dockerfile');writeFileSync(file,contents,{mode:0o600});
     if(dockerfileIgnore!==undefined)writeFileSync(file+'.dockerignore',dockerfileIgnore,{mode:0o600});
-    const args=['--host',`unix://${options.dockerSocket}`,'buildx','build','--builder','default','--load','--progress=plain','--file',file,'--tag',tag];
+    const args=['--host',`unix://${options.dockerSocket}`,'buildx','build','--builder','default','--load','--progress=plain','--file',file,'--tag',tag,...buildxResourceArgs(computeBuildGuardrails())];
     for(const[key,value]of Object.entries(imageLabels(request,name,identity)))args.push('--label',`${key}=${value}`);
     if(options.commit)args.push('--label',`panel.source.commit=${options.commit}`);
     for(const[key,value]of Object.entries(build.args??{}))args.push('--build-arg',`${key}=${String(value)}`);

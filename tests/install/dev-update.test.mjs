@@ -192,9 +192,54 @@ test('render_dev_compose generates standalone dev compose without supervisor bin
   assert.ok(yaml.includes('SERVUS_HOST_DOMAINS_AUTOMATIC'));
   assert.ok(yaml.includes('PANEL_UPDATER_APPLY_ENABLED: "false"'));
   assert.ok(yaml.includes('entrypoint: [/usr/local/bin/node]'));
+  assert.ok(yaml.includes('cpu_shares: 2048'));
+  assert.ok(yaml.includes('cpu_shares: 1024'));
+  assert.ok(yaml.includes('oom_score_adj: -500'));
+  assert.ok(yaml.includes('oom_score_adj: -300'));
   assert.equal(yaml.includes('PANEL_SUPERVISOR_SOCKET'), false);
   assert.equal(yaml.includes('PANEL_SUPERVISOR_SECRET_FILE'), false);
   assert.equal(yaml.includes('lifecycle-gate.sh'), false);
+});
+
+test('dev_build_resource_args and scripts/harden-host.sh compute bounded host limits without root', () => {
+  const res = spawnSync(
+    'bash',
+    ['-c', 'set -Eeuo pipefail; source "$1"; SERVUS_HOST_CPUS=2 SERVUS_HOST_MEM_MB=1895 SERVUS_CGROUP_ROOT=/nonexistent dev_build_resource_args', 'dev-args', devUpdateScript],
+    { env: { ...process.env, SERVUS_DEV_UPDATE_LIBRARY: '1' }, encoding: 'utf8' },
+  );
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual(res.stdout.trim().split('\n'), [
+    '--cpu-shares',
+    '256',
+    '--cpu-period',
+    '100000',
+    '--cpu-quota',
+    '100000',
+    '--memory',
+    '947m',
+  ]);
+
+  const hardenHostScript = fileURLToPath(new URL('../../scripts/harden-host.sh', import.meta.url));
+  const helpRes = spawnSync('bash', [hardenHostScript, '--help'], { encoding: 'utf8' });
+  assert.equal(helpRes.status, 0, helpRes.stderr);
+  assert.match(helpRes.stdout, /servus-builds\.slice/);
+
+  const dryRes = spawnSync('bash', [hardenHostScript, '--dry-run'], {
+    env: { ...process.env, SERVUS_HOST_CPUS: '2', SERVUS_HOST_MEM_MB: '1895' },
+    encoding: 'utf8',
+  });
+  assert.equal(dryRes.status, 0, dryRes.stderr);
+  assert.match(dryRes.stdout, /CPUQuota=120% MemoryHigh=947M MemoryMax=1231M TasksMax=512/);
+  assert.match(dryRes.stdout, /CPUWeight=500 IOWeight=500 OOMScoreAdjust=-900/);
+  assert.match(dryRes.stdout, /vm\.swappiness=10/);
+
+  const calcRes = spawnSync(
+    'bash',
+    ['-c', 'set -Eeuo pipefail; source "$1"; compute_build_slice_limits 1 1024; compute_build_slice_limits 4 8192', 'harden-calc', hardenHostScript],
+    { env: { ...process.env, SERVUS_HARDEN_HOST_LIBRARY: '1' }, encoding: 'utf8' },
+  );
+  assert.equal(calcRes.status, 0, calcRes.stderr);
+  assert.deepEqual(calcRes.stdout.trim().split('\n'), ['60 512 665', '280 5734 6553']);
 });
 
 test('dev-push-vps.sh --pack-only creates a clean source archive compatible with dev-update', () => {
@@ -235,4 +280,14 @@ test('dev update tooling stays isolated from customer installer and signed relea
   assert.equal(manifest.includes('dev-push-vps.sh'), false);
   const installer = readFileSync(installScript, 'utf8');
   assert.equal(installer.includes('dev-update'), false);
+});
+
+test('dev-push-vps.sh documents --fast-dist and rejects conflicting actions', () => {
+  const helpRes = spawnSync('bash', [devPushScript, '--help'], { encoding: 'utf8' });
+  assert.equal(helpRes.status, 0, helpRes.stderr);
+  assert.match(helpRes.stdout, /--fast-dist/);
+
+  const conflictRes = spawnSync('bash', [devPushScript, '--fast-dist', '--status'], { encoding: 'utf8' });
+  assert.notEqual(conflictRes.status, 0);
+  assert.match(conflictRes.stderr, /Specify at most one action/);
 });

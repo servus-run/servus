@@ -1,11 +1,13 @@
 import { useId, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Cloud, HardDrive, Pencil, Plus, Trash2 } from "lucide-react";
+import { CheckCircle2, Cloud, HardDrive, Pencil, PlugZap, Plus, Trash2, XCircle } from "lucide-react";
 import type { BackupStorageProfile } from "../shared/storage-target.js";
-import { api } from "./api.js";
-import { FeatureError, FeatureLoading, FeatureModal } from "./feature-ui.js";
+import { api, errorMessage } from "./api.js";
+import { FeatureError, FeatureLoading } from "./feature-ui.js";
+import { SideDrawer } from "./SideDrawer.js";
 import {
   CheckboxTile,
+  ConfirmDialog,
   EmptyState,
   Field,
   FieldGrid,
@@ -13,9 +15,28 @@ import {
   PasswordInput,
   Select,
   SettingsSection,
+  StatusPill,
   TextArea,
   TextInput,
 } from "./ui/index.js";
+
+interface BackupProfileUsage {
+  serviceId: string;
+  serviceName: string;
+  projectId: string;
+  projectName: string;
+  scope: "database" | "volume";
+  mountTarget?: string;
+}
+
+type ProfileWithUsage = BackupStorageProfile & {
+  usageCount?: number;
+  usedByServices?: BackupProfileUsage[];
+};
+
+type TestFeedback =
+  | { ok: true; latencyMs: number; message: string }
+  | { ok: false; message: string };
 
 type Draft = {
   id?: string;
@@ -66,11 +87,11 @@ const blank: Draft = {
 
 function describeDestination(dest: BackupStorageProfile["destination"]): string {
   if (dest.type === "local") return "Local server storage";
-  if (dest.type === "s3") return `${dest.provider === "r2" ? "Cloudflare R2" : "S3 compatible"} · ${dest.bucket}`;
-  if (dest.type === "sftp") return `SFTP · ${dest.username}@${dest.host}:${dest.port}`;
-  if (dest.type === "ftp") return `${dest.tls ? "FTPS" : "FTP"} · ${dest.username}@${dest.host}:${dest.port}`;
-  if (dest.type === "gdrive") return `Google Drive · folder ${dest.folderId}`;
-  return `Dropbox · /${dest.path || "backups"}`;
+  if (dest.type === "s3") return `${dest.provider === "r2" ? "Cloudflare R2" : "S3 compatible"} - ${dest.bucket}`;
+  if (dest.type === "sftp") return `SFTP - ${dest.username}@${dest.host}:${dest.port}`;
+  if (dest.type === "ftp") return `${dest.tls ? "FTPS" : "FTP"} - ${dest.username}@${dest.host}:${dest.port}`;
+  if (dest.type === "gdrive") return `Google Drive - folder ${dest.folderId}`;
+  return `Dropbox - /${dest.path || "backups"}`;
 }
 
 export function BackupStorageSettings() {
@@ -79,11 +100,14 @@ export function BackupStorageSettings() {
   const nameInput = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saved, setSaved] = useState(false);
-  const [removing, setRemoving] = useState<string | null>(null);
+  const [removingProfile, setRemovingProfile] = useState<ProfileWithUsage | null>(null);
+  const [rowTests, setRowTests] = useState<Record<string, TestFeedback>>({});
+  const [testingRowId, setTestingRowId] = useState<string | null>(null);
+  const [draftTest, setDraftTest] = useState<TestFeedback | null>(null);
 
   const query = useQuery({
     queryKey: ["backup-storage"],
-    queryFn: () => api<{ profiles: BackupStorageProfile[] }>("/backup-storage"),
+    queryFn: () => api<{ profiles: ProfileWithUsage[] }>("/backup-storage"),
   });
   const refresh = () => {
     void client.invalidateQueries({ queryKey: ["backup-storage"] });
@@ -156,6 +180,7 @@ export function BackupStorageSettings() {
     onSuccess: () => {
       save.reset();
       setDraft(null);
+      setDraftTest(null);
       setSaved(true);
       refresh();
     },
@@ -164,14 +189,58 @@ export function BackupStorageSettings() {
   const remove = useMutation({
     mutationFn: (profileId: string) => api(`/backup-storage/${profileId}`, { method: "DELETE" }),
     onSuccess: () => {
-      setRemoving(null);
+      setRemovingProfile(null);
       refresh();
     },
   });
 
-  function edit(profile: BackupStorageProfile) {
+  const testRow = useMutation({
+    mutationFn: async (profileId: string) => {
+      setTestingRowId(profileId);
+      return api<{ ok: true; latencyMs: number; message: string }>(
+        `/backup-storage/${encodeURIComponent(profileId)}/test`,
+        { method: "POST", body: {} },
+      );
+    },
+    onSuccess: (res, profileId) => {
+      setRowTests((prev) => ({
+        ...prev,
+        [profileId]: { ok: true, latencyMs: res.latencyMs, message: res.message },
+      }));
+    },
+    onError: (err, profileId) => {
+      setRowTests((prev) => ({
+        ...prev,
+        [profileId]: { ok: false, message: errorMessage(err) },
+      }));
+    },
+    onSettled: () => setTestingRowId(null),
+  });
+
+  const testDraft = useMutation({
+    mutationFn: (d: Draft) =>
+      d.id
+        ? api<{ ok: true; latencyMs: number; message: string }>(
+            `/backup-storage/${encodeURIComponent(d.id)}/test`,
+            { method: "POST", body: { destination: buildDestination(d) } },
+          )
+        : api<{ ok: true; latencyMs: number; message: string }>("/backup-storage/test", {
+            method: "POST",
+            body: { destination: buildDestination(d) },
+          }),
+    onSuccess: (res) => {
+      setDraftTest({ ok: true, latencyMs: res.latencyMs, message: res.message });
+    },
+    onError: (err) => {
+      setDraftTest({ ok: false, message: errorMessage(err) });
+    },
+  });
+
+  function edit(profile: ProfileWithUsage) {
     const { destination } = profile;
     save.reset();
+    testDraft.reset();
+    setDraftTest(null);
     setSaved(false);
     if (destination.type === "s3") {
       setDraft({ ...blank, id: profile.id, name: profile.name, ...destination });
@@ -224,11 +293,14 @@ export function BackupStorageSettings() {
   function update(values: Partial<Draft>) {
     setDraft((current) => (current ? { ...current, ...values } : null));
     if (save.isError) save.reset();
+    if (draftTest) setDraftTest(null);
   }
 
   const previous = draft?.id ? query.data?.profiles.find((profile) => profile.id === draft.id)?.destination : undefined;
   const keepCredentials =
     previous?.type === "s3" && previous.provider === draft?.provider && previous.endpoint === draft?.endpoint;
+  const keepGdriveCredentials = Boolean(draft?.id && previous?.type === "gdrive" && draft.provider === "gdrive");
+  const keepDropboxCredentials = Boolean(draft?.id && previous?.type === "dropbox" && draft.provider === "dropbox");
   const title = draft?.id ? "Edit storage profile" : "New storage profile";
 
   return (
@@ -245,6 +317,8 @@ export function BackupStorageSettings() {
           type="button"
           onClick={() => {
             save.reset();
+            testDraft.reset();
+            setDraftTest(null);
             setSaved(false);
             setDraft({ ...blank });
           }}
@@ -259,62 +333,84 @@ export function BackupStorageSettings() {
         <FeatureLoading label="Loading backup storage" />
       ) : query.data?.profiles.length ? (
         <ul className="settings-list" aria-label="Storage profiles">
-          {query.data.profiles.map((profile) => (
-            <li className="settings-list-item" key={profile.id}>
-              <span className="settings-list-icon">
-                {profile.destination.type === "local" ? (
-                  <HardDrive size={16} aria-hidden="true" />
-                ) : (
-                  <Cloud size={16} aria-hidden="true" />
-                )}
-              </span>
-              <div className="settings-list-copy">
-                <strong>{profile.name}</strong>
-                <span>{describeDestination(profile.destination)}</span>
-              </div>
-              <div className="settings-list-actions">
-                <button
-                  className="button button-small"
-                  type="button"
-                  onClick={() => edit(profile)}
-                  aria-label={`Edit ${profile.name}`}
-                >
-                  <Pencil size={14} aria-hidden="true" />
-                  Edit
-                </button>
-                <button
-                  className="button button-small"
-                  type="button"
-                  onClick={() => setRemoving(profile.id)}
-                  aria-label={`Remove ${profile.name}`}
-                >
-                  <Trash2 size={14} aria-hidden="true" />
-                  Remove
-                </button>
-              </div>
-              {removing === profile.id ? (
-                <div className="settings-inline-confirm">
-                  <p>Remove this profile from the selector? Existing backup files remain accessible.</p>
+          {query.data.profiles.map((profile) => {
+            const usageCount = profile.usageCount ?? 0;
+            const usedTitle =
+              profile.usedByServices && profile.usedByServices.length > 0
+                ? profile.usedByServices.map((u) => `${u.projectName}/${u.serviceName}`).join(", ")
+                : undefined;
+            const testResult = rowTests[profile.id];
+            const isTesting = testingRowId === profile.id;
+            return (
+              <li className="settings-list-item" key={profile.id}>
+                <span className="settings-list-icon">
+                  {profile.destination.type === "local" ? (
+                    <HardDrive size={16} aria-hidden="true" />
+                  ) : (
+                    <Cloud size={16} aria-hidden="true" />
+                  )}
+                </span>
+                <div className="settings-list-copy">
+                  <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                    <strong>{profile.name}</strong>
+                    <StatusPill tone={usageCount > 0 ? "accent" : "neutral"}>
+                      <span title={usedTitle}>
+                        Used by {usageCount} {usageCount === 1 ? "service" : "services"}
+                      </span>
+                    </StatusPill>
+                  </div>
+                  <span>{describeDestination(profile.destination)}</span>
+                  {testResult ? (
+                    <span
+                      role="status"
+                      className={testResult.ok ? "backup-test-result is-ok" : "backup-test-result is-err"}
+                    >
+                      {testResult.ok ? (
+                        <CheckCircle2 size={13} aria-hidden="true" />
+                      ) : (
+                        <XCircle size={13} aria-hidden="true" />
+                      )}
+                      <span>
+                        {testResult.ok
+                          ? `${testResult.message} (${testResult.latencyMs} ms)`
+                          : testResult.message}
+                      </span>
+                    </span>
+                  ) : null}
+                </div>
+                <div className="settings-list-actions">
                   <button
-                    className="button button-danger button-small"
+                    className="button button-small"
                     type="button"
-                    disabled={remove.isPending}
-                    onClick={() => remove.mutate(profile.id)}
+                    disabled={isTesting}
+                    onClick={() => testRow.mutate(profile.id)}
+                    aria-label={`Test connection for ${profile.name}`}
                   >
-                    Remove profile
+                    <PlugZap size={14} aria-hidden="true" />
+                    {isTesting ? "Testing..." : "Test connection"}
                   </button>
                   <button
                     className="button button-small"
                     type="button"
-                    disabled={remove.isPending}
-                    onClick={() => setRemoving(null)}
+                    onClick={() => edit(profile)}
+                    aria-label={`Edit ${profile.name}`}
                   >
-                    Cancel
+                    <Pencil size={14} aria-hidden="true" />
+                    Edit
+                  </button>
+                  <button
+                    className="button button-small"
+                    type="button"
+                    onClick={() => setRemovingProfile(profile)}
+                    aria-label={`Remove ${profile.name}`}
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                    Remove
                   </button>
                 </div>
-              ) : null}
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       ) : !query.error ? (
         <EmptyState
@@ -330,23 +426,47 @@ export function BackupStorageSettings() {
         </p>
       ) : null}
 
+      <ConfirmDialog
+        open={Boolean(removingProfile)}
+        variant="danger"
+        title="Remove storage profile"
+        description={
+          removingProfile
+            ? `Remove "${removingProfile.name}" from the storage profile selector? Existing backup files remain accessible${
+                (removingProfile.usageCount ?? 0) > 0
+                  ? `, and the ${removingProfile.usageCount} linked service(s) will keep their last saved snapshot until changed`
+                  : ""
+              }.`
+            : ""
+        }
+        confirmLabel="Remove profile"
+        busy={remove.isPending}
+        onConfirm={() => {
+          if (removingProfile) remove.mutate(removingProfile.id);
+        }}
+        onClose={() => setRemovingProfile(null)}
+      />
+
       {draft ? (
-        <FeatureModal
+        <SideDrawer
+          size="md"
+          icon={<HardDrive size={17} />}
           title={title}
           description={
             draft.id
               ? "Update the destination or credentials for this storage profile."
               : "Add a destination you can select in backup settings."
           }
-          dismissible={!save.isPending}
-          initialFocus={nameInput}
+          dismissible={!save.isPending && !testDraft.isPending}
           onClose={() => {
             save.reset();
+            testDraft.reset();
+            setDraftTest(null);
             setDraft(null);
           }}
         >
           <form
-            className="settings-modal-form storage-profile-form"
+            className="sv-side-drawer-form storage-profile-form"
             action={`/api/v1/backup-storage${draft.id ? `/${draft.id}` : ""}`}
             method="post"
             aria-label={title}
@@ -355,13 +475,14 @@ export function BackupStorageSettings() {
               if (!save.isPending) save.mutate(draft);
             }}
           >
-            <div className="storage-profile-fields">
+            <div className="sv-side-drawer-body storage-profile-fields">
               <fieldset className="settings-form-fields" disabled={save.isPending}>
                 <Field htmlFor={`${id}-name`} label="Profile name" required>
                   <TextInput
                     ref={nameInput}
                     id={`${id}-name`}
                     name="name"
+                    autoFocus
                     required
                     maxLength={80}
                     value={draft.name}
@@ -597,7 +718,34 @@ export function BackupStorageSettings() {
                   </>
                 ) : draft.provider === "gdrive" ? (
                   <>
-                    <Field htmlFor={`${id}-gd-folder`} label="Google Drive Folder ID" required>
+                    <details className="backup-setup-guide">
+                      <summary>Google Drive OAuth setup guide</summary>
+                      <ol>
+                        <li>
+                          In Google Cloud Console, go to <strong>APIs &amp; Services</strong> and enable the{" "}
+                          <strong>Google Drive API</strong>.
+                        </li>
+                        <li>
+                          Create an <strong>OAuth 2.0 Client ID</strong> (Desktop or Web app) to get your Client ID and
+                          Client Secret.
+                        </li>
+                        <li>
+                          Generate a long-lived refresh token via <code>rclone authorize "drive"</code> (recommended for
+                          unattended schedules) or Google OAuth Playground with scope{" "}
+                          <code>https://www.googleapis.com/auth/drive.file</code>.
+                        </li>
+                        <li>
+                          Open your target folder in Google Drive and copy the Folder ID from the URL:{" "}
+                          <code>https://drive.google.com/drive/folders/&lt;FOLDER_ID&gt;</code>.
+                        </li>
+                      </ol>
+                    </details>
+                    <Field
+                      htmlFor={`${id}-gd-folder`}
+                      label="Google Drive Folder ID"
+                      description="Copied from the end of the Google Drive folder URL."
+                      required
+                    >
                       <TextInput
                         id={`${id}-gd-folder`}
                         mono
@@ -607,41 +755,81 @@ export function BackupStorageSettings() {
                         placeholder="1AbCdEfGhIjKlMnOpQr"
                       />
                     </Field>
-                    <Field htmlFor={`${id}-gd-token`} label="Access token">
+                    <Field
+                      htmlFor={`${id}-gd-token`}
+                      label={`Access token${keepGdriveCredentials ? " (leave blank to keep)" : " (optional if using refresh token)"}`}
+                      description="Short-lived bearer token (ya29...). Use OAuth refresh credentials below for recurring scheduled backups."
+                    >
                       <PasswordInput
                         id={`${id}-gd-token`}
                         value={draft.accessToken}
                         onChange={(e) => update({ accessToken: e.target.value })}
                         placeholder="ya29...."
+                        autoComplete="new-password"
                       />
                     </Field>
                     <FieldGrid columns={2}>
-                      <Field htmlFor={`${id}-gd-refresh`} label="OAuth refresh token (optional)">
+                      <Field
+                        htmlFor={`${id}-gd-refresh`}
+                        label={`OAuth refresh token${keepGdriveCredentials ? " (leave blank to keep)" : ""}`}
+                      >
                         <PasswordInput
                           id={`${id}-gd-refresh`}
                           value={draft.refreshToken}
                           onChange={(e) => update({ refreshToken: e.target.value })}
+                          autoComplete="new-password"
                         />
                       </Field>
-                      <Field htmlFor={`${id}-gd-client`} label="Client ID (optional)">
+                      <Field htmlFor={`${id}-gd-client`} label="OAuth Client ID">
                         <TextInput
                           id={`${id}-gd-client`}
+                          mono
                           value={draft.clientId}
                           onChange={(e) => update({ clientId: e.target.value })}
+                          placeholder="123456-abc.apps.googleusercontent.com"
+                          autoCapitalize="none"
+                          spellCheck={false}
                         />
                       </Field>
                     </FieldGrid>
-                    <Field htmlFor={`${id}-gd-secret`} label="Client secret (optional)">
+                    <Field
+                      htmlFor={`${id}-gd-secret`}
+                      label={`OAuth Client Secret${keepGdriveCredentials ? " (leave blank to keep)" : ""}`}
+                    >
                       <PasswordInput
                         id={`${id}-gd-secret`}
                         value={draft.clientSecret}
                         onChange={(e) => update({ clientSecret: e.target.value })}
+                        autoComplete="new-password"
                       />
                     </Field>
                   </>
                 ) : draft.provider === "dropbox" ? (
                   <>
-                    <Field htmlFor={`${id}-dbx-path`} label="Dropbox folder path">
+                    <details className="backup-setup-guide">
+                      <summary>Dropbox App Console &amp; token setup guide</summary>
+                      <ol>
+                        <li>
+                          Open the <strong>Dropbox App Console</strong> (<code>dropbox.com/developers/apps</code>) and
+                          create a Scoped Access app (App folder or Full Dropbox).
+                        </li>
+                        <li>
+                          Under <strong>Permissions</strong>, enable <code>files.content.write</code>,{" "}
+                          <code>files.content.read</code>, and <code>files.metadata.read</code>, then submit.
+                        </li>
+                        <li>
+                          Run <code>rclone authorize "dropbox"</code> (or OAuth2 with{" "}
+                          <code>token_access_type=offline</code>) using your App Key and App Secret to obtain a
+                          non-expiring refresh token.
+                        </li>
+                        <li>Enter the destination subfolder path inside Dropbox (default: <code>backups</code>).</li>
+                      </ol>
+                    </details>
+                    <Field
+                      htmlFor={`${id}-dbx-path`}
+                      label="Dropbox folder path"
+                      description="Subfolder path inside your Dropbox app root (without a leading slash)."
+                    >
                       <TextInput
                         id={`${id}-dbx-path`}
                         mono
@@ -650,35 +838,51 @@ export function BackupStorageSettings() {
                         placeholder="backups"
                       />
                     </Field>
-                    <Field htmlFor={`${id}-dbx-token`} label="Access token">
+                    <Field
+                      htmlFor={`${id}-dbx-token`}
+                      label={`Access token${keepDropboxCredentials ? " (leave blank to keep)" : " (optional if using refresh token)"}`}
+                      description="Short-lived access token (sl....). Provide refresh token + App Key/Secret for long-term schedules."
+                    >
                       <PasswordInput
                         id={`${id}-dbx-token`}
                         value={draft.accessToken}
                         onChange={(e) => update({ accessToken: e.target.value })}
                         placeholder="sl...."
+                        autoComplete="new-password"
                       />
                     </Field>
                     <FieldGrid columns={2}>
-                      <Field htmlFor={`${id}-dbx-refresh`} label="OAuth refresh token (optional)">
+                      <Field
+                        htmlFor={`${id}-dbx-refresh`}
+                        label={`OAuth refresh token${keepDropboxCredentials ? " (leave blank to keep)" : ""}`}
+                      >
                         <PasswordInput
                           id={`${id}-dbx-refresh`}
                           value={draft.refreshToken}
                           onChange={(e) => update({ refreshToken: e.target.value })}
+                          autoComplete="new-password"
                         />
                       </Field>
-                      <Field htmlFor={`${id}-dbx-key`} label="App key (optional)">
+                      <Field htmlFor={`${id}-dbx-key`} label="App key">
                         <TextInput
                           id={`${id}-dbx-key`}
+                          mono
                           value={draft.clientId}
                           onChange={(e) => update({ clientId: e.target.value })}
+                          autoCapitalize="none"
+                          spellCheck={false}
                         />
                       </Field>
                     </FieldGrid>
-                    <Field htmlFor={`${id}-dbx-secret`} label="App secret (optional)">
+                    <Field
+                      htmlFor={`${id}-dbx-secret`}
+                      label={`App secret${keepDropboxCredentials ? " (leave blank to keep)" : ""}`}
+                    >
                       <PasswordInput
                         id={`${id}-dbx-secret`}
                         value={draft.clientSecret}
                         onChange={(e) => update({ clientSecret: e.target.value })}
+                        autoComplete="new-password"
                       />
                     </Field>
                   </>
@@ -688,30 +892,58 @@ export function BackupStorageSettings() {
 
                 {draft.id ? (
                   <p className="settings-form-note">
-                    Select and save this profile again in each service to apply changes to future backups.
+                    Updates to this profile apply automatically to future backups on linked services.
                   </p>
                 ) : null}
               </fieldset>
+              {draftTest ? (
+                <div
+                  role="status"
+                  className={draftTest.ok ? "backup-test-result is-ok" : "backup-test-result is-err"}
+                >
+                  {draftTest.ok ? (
+                    <CheckCircle2 size={15} aria-hidden="true" />
+                  ) : (
+                    <XCircle size={15} aria-hidden="true" />
+                  )}
+                  <span>
+                    {draftTest.ok ? `${draftTest.message} (${draftTest.latencyMs} ms)` : draftTest.message}
+                  </span>
+                </div>
+              ) : null}
               <FeatureError error={save.error} />
             </div>
-            <div className="settings-modal-actions">
-              <button
-                className="button"
-                type="button"
-                disabled={save.isPending}
-                onClick={() => {
-                  save.reset();
-                  setDraft(null);
-                }}
-              >
-                Cancel
-              </button>
-              <button className="button button-primary" type="submit" disabled={save.isPending}>
-                {save.isPending ? "Saving storage..." : "Save storage profile"}
-              </button>
+            <div className="sv-side-drawer-footer">
+              <div className="sv-side-drawer-footer-actions">
+                <button
+                  className="button"
+                  type="button"
+                  disabled={save.isPending || testDraft.isPending}
+                  onClick={() => testDraft.mutate(draft)}
+                >
+                  <PlugZap size={14} aria-hidden="true" />
+                  {testDraft.isPending ? "Testing..." : "Test connection"}
+                </button>
+                <button
+                  className="button"
+                  type="button"
+                  disabled={save.isPending || testDraft.isPending}
+                  onClick={() => {
+                    save.reset();
+                    testDraft.reset();
+                    setDraftTest(null);
+                    setDraft(null);
+                  }}
+                >
+                  Cancel
+                </button>
+                <button className="button button-primary" type="submit" disabled={save.isPending}>
+                  {save.isPending ? "Saving storage..." : "Save storage profile"}
+                </button>
+              </div>
             </div>
           </form>
-        </FeatureModal>
+        </SideDrawer>
       ) : null}
     </SettingsSection>
   );

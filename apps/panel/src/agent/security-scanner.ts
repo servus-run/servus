@@ -18,6 +18,7 @@ import {
 import type { AgentMaintenanceGate } from './maintenance.js';
 import { listNewerImageTags } from './registry-tags.js';
 import { OWNER } from './runtime.js';
+import { computeScannerLimits } from './host-resources.js';
 
 const execFileAsync = promisify(nodeExecFile);
 const IMAGE_TARGET_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,511}$/;
@@ -267,6 +268,7 @@ export class SecurityScanner {
       DOCKER_HOST: `unix://${this.dockerSocket}`,
       TRIVY_NO_PROGRESS: 'true',
       TRIVY_DISABLE_TELEMETRY: 'true',
+      ...computeScannerLimits(),
     };
   }
 

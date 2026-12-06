@@ -6,10 +6,12 @@ import { AlertsManager } from '../server/alerts.js';
 import { reportGithubCommitStatus, type GithubCommitStatusState } from '../server/github-repositories.js';
 import { readBuildConcurrency } from '../server/workspace-extras.js';
 import { AgentRequestError, agentRequest, applyService, type ApplyResult } from '../agent/client.js';
+import { isHostUnderPressure } from '../agent/host-resources.js';
 import type { ActionType, Service, ServiceState } from '../shared/types.js';
 
 export interface WorkerOptions {
   allowWork?: () => boolean;
+  isHostPressured?: () => boolean;
   apply?: (operationId: string, service: Service, type: ActionType) => Promise<ApplyResult>;
   readState?: (serviceId: string) => Promise<{state:ServiceState;deployedRevision?:number}>;
   wait?: (milliseconds: number) => Promise<void>;
@@ -33,6 +35,7 @@ export class Worker {
   private readonly wait;
   private readonly retryDelayMs;
   private readonly allowWork;
+  private readonly isHostPressured;
   private readonly maxConcurrency;
   private readonly securityStore?: SecurityStore;
   private readonly onDeployFailed;
@@ -47,6 +50,7 @@ export class Worker {
     this.wait = options.wait ?? delay;
     this.retryDelayMs = options.retryDelayMs ?? 1000;
     this.allowWork = options.allowWork ?? (() => true);
+    this.isHostPressured = options.isHostPressured ?? (() => isHostUnderPressure());
     this.maxConcurrency = options.maxConcurrency ?? (() => readBuildConcurrency(store.dataDir));
     this.securityStore = options.securityStore;
     this.onDeployFailed = options.onDeployFailed ?? (async (event) => {
@@ -61,6 +65,7 @@ export class Worker {
   }
 
   private concurrencyLimit(): number {
+    if (this.isHostPressured()) return 1;
     const raw = this.maxConcurrency();
     return Number.isInteger(raw) ? Math.min(8, Math.max(1, raw)) : 1;
   }

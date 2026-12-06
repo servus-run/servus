@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { RestoreJournal } from './restore-journal.js';
 import type { SecretVault } from '../shared/secrets.js';
 import { readRestoreSwitchIntent, type RestoreSwitchPlan } from './restore-switch-intent.js';
-import { inspectRestoreSourceAttachments, verifyRestoreSourceVolume } from './restore-source-volume.js';
+import { hasVerifiedDatabaseMounts, inspectRestoreSourceAttachments, verifyRestoreSourceVolume } from './restore-source-volume.js';
 
 /** Apply a recorded switch. Completion stays fenced until volume binding and recovery are committed. */
 export async function applyRestoreSwitch(options:{docker:Docker;journal:RestoreJournal;vault:SecretVault;serviceId:string;operationId:string;verifyTarget:(plan:RestoreSwitchPlan)=>Promise<void>}):Promise<void> {
@@ -21,14 +21,14 @@ export async function applyRestoreSwitch(options:{docker:Docker;journal:RestoreJ
     const current=await service.inspect(),node=(await options.docker.info()).Swarm?.NodeID;
     if(current.ID!==inspection.serviceDockerId||current.Version?.Index!==inspection.serviceVersion||node!==inspection.nodeId||!isDeepStrictEqual(current.Spec,plan.previousSpec))throw new Error('Original database service changed before the switch.');
     const source=await options.docker.getContainer(inspection.sourceContainerId).inspect();
-    if(!source.State.Running||source.Id!==inspection.sourceContainerId||source.Image!==inspection.imageId||source.Config.Labels?.['panel.owner']!=='self-hosted-panel'||source.Config.Labels?.['panel.service']!==options.serviceId||source.Config.Labels?.['com.docker.swarm.service.name']!==name||source.Mounts.length!==1||!source.Mounts.some(m=>m.Type==='volume'&&m.Name===inspection.sourceVolume&&m.Destination===dataPath&&m.RW))throw new Error('Original database container changed before the switch.');
+    if(!source.State.Running||source.Id!==inspection.sourceContainerId||source.Image!==inspection.imageId||source.Config.Labels?.['panel.owner']!=='self-hosted-panel'||source.Config.Labels?.['panel.service']!==options.serviceId||source.Config.Labels?.['com.docker.swarm.service.name']!==name||!hasVerifiedDatabaseMounts(source.Mounts,inspection.sourceVolume,dataPath))throw new Error('Original database container changed before the switch.');
     await verifyRestoreSourceVolume({docker:options.docker,journal:options.journal,serviceId:options.serviceId,kind:record.kind,volumeName:inspection.sourceVolume,spec:plan.previousSpec});
     await inspectRestoreSourceAttachments({docker:options.docker,serviceId:options.serviceId,volumeName:inspection.sourceVolume,dataPath,expectedRunningId:inspection.sourceContainerId});
     return current;
   };
   const assertCandidate=(info:Awaited<ReturnType<typeof candidate.inspect>>)=>{
     const tmpfs=info.HostConfig.Tmpfs??{};
-    if(info.Id!==inspection.candidateContainerId||info.Image!==inspection.imageId||!match(info.Config.Labels)||info.Config.Labels?.['panel.owner']!=='self-hosted-panel'||info.HostConfig.NetworkMode!=='none'||info.HostConfig.Privileged!==false||info.HostConfig.PidMode==='host'||info.HostConfig.IpcMode==='host'||(info.HostConfig.CapAdd?.length??0)>0||Object.keys(tmpfs).length!==1||tmpfs['/run/secrets']!=='rw,noexec,nosuid,nodev,size=1m,mode=0700'||info.Mounts.length!==1||!info.Mounts.some(m=>m.Type==='volume'&&m.Name===inspection.candidateVolume&&m.Destination===dataPath&&m.RW))throw new Error('Restore candidate changed before the switch.');
+    if(info.Id!==inspection.candidateContainerId||info.Image!==inspection.imageId||!match(info.Config.Labels)||info.Config.Labels?.['panel.owner']!=='self-hosted-panel'||info.HostConfig.NetworkMode!=='none'||info.HostConfig.Privileged!==false||info.HostConfig.PidMode==='host'||info.HostConfig.IpcMode==='host'||(info.HostConfig.CapAdd?.length??0)>0||Object.keys(tmpfs).length!==1||tmpfs['/run/secrets']!=='rw,noexec,nosuid,nodev,size=1m,mode=0700'||!hasVerifiedDatabaseMounts(info.Mounts,inspection.candidateVolume,dataPath))throw new Error('Restore candidate changed before the switch.');
   };
   await assertVolume();
   if(stage()==='pending'){
@@ -41,7 +41,7 @@ export async function applyRestoreSwitch(options:{docker:Docker;journal:RestoreJ
   }
   if(stage()==='candidate_stop'){
     await assertSource();const info=await readCandidate();
-    if(info){assertCandidate(info);if(info.State.Running)await candidate.stop({t:10});const stopped=await readCandidate();if(stopped){assertCandidate(stopped);if(stopped.State.Running)throw new Error('Restore candidate did not stop.');await candidate.remove();}}
+    if(info){assertCandidate(info);if(info.State.Running)await candidate.stop({t:10});const stopped=await readCandidate();if(stopped){assertCandidate(stopped);if(stopped.State.Running)throw new Error('Restore candidate did not stop.');await candidate.remove({ v: true });}}
     if((await options.docker.listContainers({all:true,filters:{volume:[inspection.candidateVolume]}})).length)throw new Error('Restore candidate volume is still attached.');
     await assertVolume();next('candidate_stop','candidate_detached');
   }

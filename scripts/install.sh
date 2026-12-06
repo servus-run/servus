@@ -24,7 +24,7 @@ print_success() {
   if [[ $bind == 127.0.0.1 && $origin == http://localhost:* || $bind == 127.0.0.1 && $origin == http://127.0.0.1:* ]]; then
     printf '\nOn your computer, open an SSH tunnel and keep it running:\n  ssh -N -L 127.0.0.1:%s:127.0.0.1:%s root@%s\nThen open: http://127.0.0.1:%s\n' "$port" "$port" "$ssh_host" "$port"
   else printf '\nOpen the configured panel origin: %s\n' "$origin"; fi
-  printf '\nFirst visit: enter your email and a password of at least 8 characters, then choose Create administrator.\nOn an existing installation, sign in with your account.\n'
+  printf '\nFirst visit: connect your Servus account via https://app.servus.run (or enter your email and a password of at least 8 characters and choose Create administrator when SERVUS_REQUIRE_ACCOUNT=false).\nOn an existing installation, sign in with your linked account.\n'
   printf '\nService status:\n  sudo docker compose --env-file %s -f %s/current/deployment/compose.yaml -p servus ps\nRecent logs:\n  sudo docker compose --env-file %s -f %s/current/deployment/compose.yaml -p servus logs --tail=100\n' "$config" "$install" "$config" "$install"
   printf '\nHost services:\n  sudo systemctl status servus-supervisor.service servus-updater.service\nConfiguration: %s\n' "$config"
 }
@@ -646,6 +646,99 @@ verify_lifecycle_compose() {
   trusted_docker compose --env-file "$env_file" -f "$compose_file" -p servus config --format json |
     python3 -I "$source/apps/updater/validate-compose.py" "$lifecycle_dir" "$expected_image" "$data_dir" "$env_file" "$image_env_file" "$control_dir" "$secret_dir" "$canonical_out"
 }
+harden_host_resources() {
+  local cpus mem_mb build_cpu_quota_pct build_mem_high_mb build_mem_max_mb ssh_unit="" svc root_fs free_mb
+  cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+  [[ $cpus =~ ^[1-9][0-9]*$ ]] || cpus=1
+  mem_mb=$(awk '/^MemTotal:/ { print int($2 / 1024); exit }' /proc/meminfo 2>/dev/null || true)
+  [[ $mem_mb =~ ^[1-9][0-9]*$ ]] || mem_mb=2048
+
+  if (( cpus <= 1 )); then build_cpu_quota_pct=60
+  elif (( cpus == 2 )); then build_cpu_quota_pct=120
+  else
+    local reserve_pct=$(( cpus * 30 ))
+    if (( reserve_pct < 50 )); then reserve_pct=50; fi
+    build_cpu_quota_pct=$(( cpus * 100 - reserve_pct ))
+  fi
+
+  if (( mem_mb <= 2560 )); then
+    build_mem_high_mb=$(( mem_mb * 50 / 100 ))
+    build_mem_max_mb=$(( mem_mb * 65 / 100 ))
+  elif (( mem_mb <= 4096 )); then
+    build_mem_high_mb=$(( mem_mb * 60 / 100 ))
+    build_mem_max_mb=$(( mem_mb * 75 / 100 ))
+  else
+    build_mem_high_mb=$(( mem_mb * 70 / 100 ))
+    build_mem_max_mb=$(( mem_mb * 80 / 100 ))
+  fi
+  (( build_mem_high_mb >= 512 )) || build_mem_high_mb=512
+  (( build_mem_max_mb >= 640 )) || build_mem_max_mb=640
+
+  install -d -m 0755 /etc/systemd/system
+  cat > /etc/systemd/system/servus-builds.slice <<EOF
+[Unit]
+Description=Servus Bounded Build Slice
+
+[Slice]
+CPUAccounting=true
+MemoryAccounting=true
+IOAccounting=true
+TasksAccounting=true
+CPUWeight=20
+IOWeight=20
+CPUQuota=${build_cpu_quota_pct}%
+MemoryHigh=${build_mem_high_mb}M
+MemoryMax=${build_mem_max_mb}M
+TasksMax=512
+EOF
+  chmod 0644 /etc/systemd/system/servus-builds.slice
+
+  for svc in ssh.service sshd.service; do
+    if systemctl cat "$svc" >/dev/null 2>&1; then ssh_unit=$svc; break; fi
+  done
+  if [[ -n $ssh_unit ]]; then
+    install -d -m 0755 "/etc/systemd/system/${ssh_unit}.d"
+    printf '[Service]\nCPUWeight=500\nIOWeight=500\nOOMScoreAdjust=-900\n' > "/etc/systemd/system/${ssh_unit}.d/10-servus-protect.conf"
+    chmod 0644 "/etc/systemd/system/${ssh_unit}.d/10-servus-protect.conf"
+  fi
+  for svc in docker.service containerd.service; do
+    if systemctl cat "$svc" >/dev/null 2>&1; then
+      install -d -m 0755 "/etc/systemd/system/${svc}.d"
+      printf '[Service]\nCPUWeight=400\nIOWeight=400\nOOMScoreAdjust=-500\n' > "/etc/systemd/system/${svc}.d/10-servus-protect.conf"
+      chmod 0644 "/etc/systemd/system/${svc}.d/10-servus-protect.conf"
+    fi
+  done
+
+  systemctl daemon-reload
+  systemctl start servus-builds.slice 2>/dev/null || true
+  if [[ -n $ssh_unit ]]; then systemctl set-property "$ssh_unit" CPUWeight=500 IOWeight=500 2>/dev/null || true; fi
+  for svc in docker.service containerd.service; do
+    if systemctl is-active --quiet "$svc"; then systemctl set-property "$svc" CPUWeight=400 IOWeight=400 2>/dev/null || true; fi
+  done
+
+  install -d -m 0755 /etc/sysctl.d
+  printf 'vm.swappiness=10\nvm.vfs_cache_pressure=50\nvm.oom_kill_allocating_task=0\n' > /etc/sysctl.d/99-servus-stability.conf
+  chmod 0644 /etc/sysctl.d/99-servus-stability.conf
+  if command -v sysctl >/dev/null 2>&1; then sysctl -p /etc/sysctl.d/99-servus-stability.conf >/dev/null 2>&1 || true; fi
+
+  if command -v swapon >/dev/null 2>&1 && command -v mkswap >/dev/null 2>&1 && [[ -z $(swapon --show --noheadings 2>/dev/null || true) ]] && (( mem_mb < 8192 )); then
+    root_fs=$(df -T / 2>/dev/null | awk 'NR==2 { print $2 }' || true)
+    free_mb=$(df -Pm / 2>/dev/null | awk 'NR==2 { print $4 }' || echo 0)
+    if [[ ( $root_fs == ext4 || $root_fs == xfs ) && $free_mb =~ ^[0-9]+$ ]] && (( free_mb >= 8192 )) && [[ ! -e /swapfile ]]; then
+      if ! (fallocate -l 2G /swapfile 2>/dev/null && chmod 0600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile 2>/dev/null); then
+        rm -f /swapfile
+        dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none
+        chmod 0600 /swapfile
+        mkswap /swapfile >/dev/null
+        if ! swapon /swapfile 2>/dev/null; then rm -f /swapfile; fi
+      fi
+      if [[ -e /swapfile ]] && swapon --show 2>/dev/null | grep -q '/swapfile' && [[ -f /etc/fstab ]] && ! grep -Eq '^[^#]*[[:space:]]+/swapfile([[:space:]]|$)|^/swapfile[[:space:]]' /etc/fstab; then
+        printf '/swapfile none swap sw 0 0\n' >> /etc/fstab
+      fi
+    fi
+  fi
+}
+
 install_dependencies() {
   command -v apt-get >/dev/null || fail 'apt-get is required.'
   apt-get update
@@ -663,6 +756,9 @@ install_dependencies() {
   trusted_docker info >/dev/null
   trusted_docker compose version >/dev/null || fail 'Docker Compose plugin is missing. Install docker-compose-plugin, then retry.'
   [[ -S /var/run/docker.sock ]] || fail 'The system Docker socket /var/run/docker.sock is required.'
+  if [[ -d /run/systemd/system && -w /etc/systemd/system && ${SERVUS_SKIP_HOST_HARDENING:-0} != 1 ]]; then
+    harden_host_resources
+  fi
 }
 check_port() {
   local port=$1 role=$2 listener owned=

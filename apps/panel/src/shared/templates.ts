@@ -283,7 +283,7 @@ const rawBundledBlueprints: ServusBlueprintV1[] = [
     icon: 'grafana',
     homepage: 'https://grafana.com',
     license: 'AGPL-3.0',
-    setup: 'The administrator username is admin. View the generated password through the authorized workload configuration view.',
+    setup: 'The administrator username is admin. Reveal or copy the generated administrator password in Service Overview or Environment.',
     inputs: [
       {
         key: 'allowSignUp',
@@ -340,7 +340,7 @@ const rawBundledBlueprints: ServusBlueprintV1[] = [
     publisher: 'coollabsio community image',
     icon: 'minio',
     homepage: 'https://min.io',
-    setup: 'View the generated root credentials through the authorized workload configuration view. This template uses a community-built MinIO image.',
+    setup: 'Reveal or copy the generated root credentials in Service Overview or Environment. This template uses a community-built MinIO image.',
     inputs: [],
     secrets: [
       { key: 'rootUser', format: 'hex', bytes: 16, prefix: 'servus' },

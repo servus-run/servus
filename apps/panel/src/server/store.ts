@@ -43,6 +43,93 @@ const serviceColumns = `id, project_id AS projectId, COALESCE(display_name,name)
 const actionColumns = `id, project_id AS projectId, service_id AS serviceId, type, status, phase, error,
  created_at AS createdAt, updated_at AS updatedAt, finished_at AS finishedAt`;
 
+export interface ConfigurationDiffItem {
+  section: string;
+  field: string;
+  deployed: string;
+  saved: string;
+}
+
+function formatDiffDomain(d: DomainConfig): string {
+  const flags = [d.primary ? 'primary' : '', d.https ? 'https' : 'http', d.pathPrefix && d.pathPrefix !== '/' ? d.pathPrefix : ''].filter(Boolean).join(', ');
+  return `${d.hostname}:${d.port}${flags ? ` (${flags})` : ''}`;
+}
+
+function summarizeServiceDiffs(service: Service, deployed: Service): ConfigurationDiffItem[] {
+  const diffs: ConfigurationDiffItem[] = [];
+  const push = (section: string, field: string, dep: string, sav: string) => {
+    if (dep !== sav) diffs.push({ section, field, deployed: dep, saved: sav });
+  };
+
+  push('Source', 'Image', deployed.image, service.image);
+  const summarizeSource = (s: Service['source']) => {
+    if (!s || s.type === 'image') return 'Docker image';
+    if (s.type === 'dockerfile') return `Inline Dockerfile (${s.dockerfileContent.split('\n').length} lines)`;
+    if (s.type === 'upload') return `Upload (${s.filename ?? s.uploadId}${s.builder ? `, ${s.builder}` : ''})`;
+    return `Git ${s.repository} @ ${s.branch} (${s.context || '.'}, ${s.dockerfile || 'Dockerfile'}${s.builder ? `, ${s.builder}` : ''})`;
+  };
+  push('Source', 'Source definition', summarizeSource(deployed.source), summarizeSource(service.source));
+  push('Source', 'Command', deployed.command?.join(' ') || '(default)', service.command?.join(' ') || '(default)');
+  push('Source', 'Entrypoint', deployed.entrypoint?.join(' ') || '(default)', service.entrypoint?.join(' ') || '(default)');
+  push('Source', 'Working directory', deployed.workingDir || '(default)', service.workingDir || '(default)');
+  push('Source', 'Container user', deployed.user || '(default)', service.user || '(default)');
+  push('Source', 'Read-only rootfs', deployed.readOnly ? 'enabled' : 'disabled', service.readOnly ? 'enabled' : 'disabled');
+
+  const depDomains = (deployed.domains ?? [{ hostname: deployed.hostname, port: deployed.port, primary: true }]).map(formatDiffDomain).join('; ') || '(none)';
+  const savDomains = (service.domains ?? [{ hostname: service.hostname, port: service.port, primary: true }]).map(formatDiffDomain).join('; ') || '(none)';
+  push('Domains', 'Routes', depDomains, savDomains);
+  const depRedirects = (deployed.redirects ?? []).map(r => `${r.regex} -> ${r.replacement}`).join('; ') || '(none)';
+  const savRedirects = (service.redirects ?? []).map(r => `${r.regex} -> ${r.replacement}`).join('; ') || '(none)';
+  push('Domains', 'Redirects', depRedirects, savRedirects);
+  const depPorts = (deployed.ports ?? []).map(p => `${p.publishedPort}->${p.targetPort}/${p.protocol ?? 'tcp'}`).join(', ') || '(none)';
+  const savPorts = (service.ports ?? []).map(p => `${p.publishedPort}->${p.targetPort}/${p.protocol ?? 'tcp'}`).join(', ') || '(none)';
+  push('Domains', 'Published ports', depPorts, savPorts);
+
+  const depEnvMap = new Map((deployed.environment ?? []).map(e => [e.name, e]));
+  const savEnvMap = new Map((service.environment ?? []).map(e => [e.name, e]));
+  const envKeys = new Set([...depEnvMap.keys(), ...savEnvMap.keys()]);
+  for (const key of Array.from(envKeys).sort()) {
+    const dep = depEnvMap.get(key);
+    const sav = savEnvMap.get(key);
+    if (!dep && sav) {
+      diffs.push({ section: 'Environment', field: key, deployed: '(not set)', saved: sav.secret ? '[secret]' : (sav.value ?? '') });
+    } else if (dep && !sav) {
+      diffs.push({ section: 'Environment', field: key, deployed: dep.secret ? '[secret]' : (dep.value ?? ''), saved: '(removed)' });
+    } else if (dep && sav) {
+      if (dep.secret || sav.secret) {
+        if (dep.secret !== sav.secret || dep.secretRef !== sav.secretRef) {
+          diffs.push({ section: 'Environment', field: key, deployed: dep.secret ? '[secret]' : (dep.value ?? ''), saved: sav.secret ? '[updated secret]' : (sav.value ?? '') });
+        }
+      } else if ((dep.value ?? '') !== (sav.value ?? '')) {
+        diffs.push({ section: 'Environment', field: key, deployed: dep.value ?? '', saved: sav.value ?? '' });
+      }
+    }
+  }
+
+  const formatMounts = (ms: Service['mounts']) => (ms ?? []).map(m => `${m.type}:${m.name}->${m.target}`).join(', ') || '(none)';
+  push('Storage', 'Mounts', formatMounts(deployed.mounts), formatMounts(service.mounts));
+
+  push('Resources', 'CPU limit', deployed.resources?.cpu !== undefined ? `${deployed.resources.cpu} vCPU` : '(unlimited)', service.resources?.cpu !== undefined ? `${service.resources.cpu} vCPU` : '(unlimited)');
+  push('Resources', 'Memory limit', deployed.resources?.memoryMb !== undefined ? `${deployed.resources.memoryMb} MiB` : '(unlimited)', service.resources?.memoryMb !== undefined ? `${service.resources.memoryMb} MiB` : '(unlimited)');
+  push('Resources', 'Replicas', String(deployed.replicas), String(service.replicas));
+  push('Resources', 'Restart policy', deployed.restartPolicy ?? 'always', service.restartPolicy ?? 'always');
+  push('Resources', 'Endpoint mode', deployed.endpointMode ?? 'vip', service.endpointMode ?? 'vip');
+  push('Resources', 'Healthcheck', deployed.healthcheck ? deployed.healthcheck.command.join(' ') : '(none)', service.healthcheck ? service.healthcheck.command.join(' ') : '(none)');
+  push('Resources', 'Deployment strategy', deployed.deploymentStrategy ? `${deployed.deploymentStrategy.order}, parallel ${deployed.deploymentStrategy.parallelism}` : '(default)', service.deploymentStrategy ? `${service.deploymentStrategy.order}, parallel ${service.deploymentStrategy.parallelism}` : '(default)');
+
+  const depAccess = normalizedDatabaseAccess(deployed.databaseAccess);
+  const savAccess = normalizedDatabaseAccess(service.databaseAccess);
+  push('External database access', 'Published TCP', depAccess.enabled ? `port ${depAccess.publishedPort ?? 'auto'}` : 'disabled', savAccess.enabled ? `port ${savAccess.publishedPort ?? 'auto'}` : 'disabled');
+  if (deployed.database || service.database) {
+    const depDb = deployed.database ? `${deployed.database.database}/${deployed.database.user}` : '(none)';
+    const savDb = service.database ? `${service.database.database}/${service.database.user}` : '(none)';
+    if (depDb !== savDb || deployed.database?.passwordSecretRef !== service.database?.passwordSecretRef) {
+      diffs.push({ section: 'Database', field: 'Credentials', deployed: depDb, saved: `${savDb}${deployed.database?.passwordSecretRef !== service.database?.passwordSecretRef ? ' [password updated]' : ''}` });
+    }
+  }
+  return diffs;
+}
+
 export class Store {
   readonly db: Database.Database;
   readonly orm;
@@ -197,6 +284,19 @@ export class Store {
         project_services_view TEXT NOT NULL DEFAULT 'list' CHECK(project_services_view IN ('grid','list')),
         updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS job_dependencies (
+        job_action_id TEXT NOT NULL REFERENCES actions(id) ON DELETE CASCADE,
+        depends_on_action_id TEXT NOT NULL REFERENCES actions(id) ON DELETE CASCADE,
+        PRIMARY KEY (job_action_id, depends_on_action_id)
+      );
+      CREATE TABLE IF NOT EXISTS template_deployments (
+        actor_id TEXT NOT NULL REFERENCES users(id),
+        idempotency_key TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        response_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (actor_id, idempotency_key)
+      );
     `);
     this.orm = drizzle(this.db, { schema });
     this.vault = new SecretVault(dataDir);
@@ -336,6 +436,21 @@ export class Store {
   }
   listServices(projectId?: string): Service[] { return this.db.prepare(`SELECT ${serviceColumns} FROM services WHERE deleted_at IS NULL ${projectId ? 'AND project_id=?' : ''} ORDER BY created_at DESC`).all(...(projectId ? [projectId] : [])).map(row=>this.hydrateService(row as Row)!); }
   getService(id: string, includeDeleted=false): Service | undefined { return this.hydrateService(this.db.prepare(`SELECT ${serviceColumns} FROM services WHERE id=? ${includeDeleted?'':'AND deleted_at IS NULL'}`).get(id) as Row|undefined); }
+  private insertServiceRecord(projectId: string, input: ServiceInput): Service {
+    const service: Service = { id: snowflakeId(), projectId, ...input, replicas: input.replicas ?? 1, revision: 1, deployedRevision: null, state: 'pending', lastError: null, createdAt: now(), updatedAt: now() };
+    validateConfiguration(service);
+    assertDatabasePortAvailable(this, service);
+    this.assertApplicationPortsAvailable(service);
+    assertHostDomainOwnership(this, service);
+    if (service.kind && service.kind !== 'app') service.hostname = `${service.id}.internal`;
+    if (service.domains?.length === 0) service.hostname = `${service.id}.internal`;
+    try { this.db.prepare('INSERT INTO services(id,project_id,name,image,port,hostname,replicas,revision,deployed_revision,state,last_error,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(service.id, projectId, service.name, service.image, service.port, service.hostname, service.replicas, 1, null, service.state, null, service.createdAt, service.updatedAt); }
+    catch (error) { this.constraintError(error); }
+    const protectedConfig = this.protectConfiguration(service.id, service);
+    this.db.prepare('UPDATE services SET config=? WHERE id=?').run(JSON.stringify(protectedConfig), service.id);
+    this.reserveDomains({ ...service, ...protectedConfig });
+    return service;
+  }
   createService(projectId: string, input: ServiceInput, actorId: string, idempotencyKey?: string) {
     return this.db.transaction(() => {
       const requestHash = hashToken(JSON.stringify({projectId,input:{...input,replicas:input.replicas ?? 1}}));
@@ -347,21 +462,70 @@ export class Store {
           return {service:JSON.parse(snapshot.snapshot) as Service,action:this.getAction(previous.action_id)!};
         }
       }
-      const service: Service = { id: snowflakeId(), projectId, ...input, replicas: input.replicas ?? 1, revision: 1, deployedRevision: null, state: 'pending', lastError: null, createdAt: now(), updatedAt: now() };
-      validateConfiguration(service);
-      assertDatabasePortAvailable(this,service);
-      this.assertApplicationPortsAvailable(service);
-      assertHostDomainOwnership(this,service);
-      if(service.kind&&service.kind!=='app')service.hostname=`${service.id}.internal`;
-      if(service.domains?.length===0)service.hostname=`${service.id}.internal`;
-      try { this.db.prepare('INSERT INTO services(id,project_id,name,image,port,hostname,replicas,revision,deployed_revision,state,last_error,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(service.id,projectId,service.name,service.image,service.port,service.hostname,service.replicas,1,null,service.state,null,service.createdAt,service.updatedAt); }
-      catch (error) { this.constraintError(error); }
-      const protectedConfig=this.protectConfiguration(service.id,service);
-      this.db.prepare('UPDATE services SET config=? WHERE id=?').run(JSON.stringify(protectedConfig),service.id);
-      this.reserveDomains({...service,...protectedConfig});
+      const service = this.insertServiceRecord(projectId, input);
       const action = this.createAction(service.id, 'deploy', actorId, `initial:${service.id}`);
       if(idempotencyKey)this.db.prepare('INSERT INTO idempotency VALUES (?,?,?,?)').run(actorId,idempotencyKey,requestHash,action.id);
       return { service:this.getService(service.id)!, action };
+    }).immediate();
+  }
+  createServiceStack(
+    projectId: string,
+    items: Array<{ key: string; input: ServiceInput; dependsOnKeys?: string[] }>,
+    actorId: string,
+    options: { idempotencyKey?: string; requestHash?: string; primaryKey?: string; auditOperation?: string } = {},
+  ): { mode: 'services'; primaryServiceId: string; services: Service[]; actions: Action[] } {
+    return this.db.transaction(() => {
+      if (!items.length) throw new AppError('EMPTY_STACK', 'At least one service is required', 400);
+      const requestHash = options.requestHash ?? hashToken(JSON.stringify({ projectId, items }));
+      if (options.idempotencyKey) {
+        const previous = this.db.prepare('SELECT request_hash,response_json FROM template_deployments WHERE actor_id=? AND idempotency_key=?').get(actorId, options.idempotencyKey) as { request_hash: string; response_json: string } | undefined;
+        if (previous) {
+          if (previous.request_hash !== requestHash) {
+            throw new AppError('IDEMPOTENCY_CONFLICT', 'This idempotency key was used for a different operation', 409);
+          }
+          const saved = JSON.parse(previous.response_json) as { primaryServiceId: string; serviceIds: string[]; actionIds: string[] };
+          const services = saved.serviceIds.map(id => this.getService(id)).filter((item): item is Service => Boolean(item));
+          const actions = saved.actionIds.map(id => this.getAction(id)).filter((item): item is Action => Boolean(item));
+          return { mode: 'services' as const, primaryServiceId: saved.primaryServiceId, services, actions };
+        }
+      }
+
+      const byKey = new Map<string, { service: Service; action: Action }>();
+      const serviceIds: string[] = [];
+      const actionIds: string[] = [];
+
+      for (const item of items) {
+        const service = this.insertServiceRecord(projectId, item.input);
+        const action = this.createAction(service.id, 'deploy', actorId, `initial:${service.id}`);
+        for (const depKey of item.dependsOnKeys ?? []) {
+          const dep = byKey.get(depKey);
+          if (!dep) throw new AppError('DEPENDENCY_ORDER', `Service dependency "${depKey}" must precede "${item.key}"`, 400);
+          this.db.prepare('INSERT OR IGNORE INTO job_dependencies(job_action_id,depends_on_action_id) VALUES (?,?)').run(action.id, dep.action.id);
+        }
+        byKey.set(item.key, { service, action });
+        serviceIds.push(service.id);
+        actionIds.push(action.id);
+      }
+
+      const primaryEntry = (options.primaryKey ? byKey.get(options.primaryKey) : undefined) ?? byKey.get(items[items.length - 1]!.key)!;
+      const primaryServiceId = primaryEntry.service.id;
+
+      if (options.idempotencyKey) {
+        this.db.prepare('INSERT INTO template_deployments(actor_id,idempotency_key,request_hash,response_json,created_at) VALUES (?,?,?,?,?)').run(
+          actorId,
+          options.idempotencyKey,
+          requestHash,
+          JSON.stringify({ primaryServiceId, serviceIds, actionIds }),
+          now(),
+        );
+      }
+      if (options.auditOperation) {
+        this.recordAudit(actorId, options.auditOperation, primaryServiceId);
+      }
+
+      const services = serviceIds.map(id => this.getService(id)!);
+      const actions = actionIds.map(id => this.getAction(id)!);
+      return { mode: 'services' as const, primaryServiceId, services, actions };
     }).immediate();
   }
   updateService(id: string, patch: ServicePatch, actorId?:string): Service {
@@ -672,15 +836,24 @@ export class Store {
     const deployed=rows.map(row=>JSON.parse(row.snapshot) as Service).find(snapshot=>snapshot.revision===service.deployedRevision);
     if(!deployed)return {status:'unavailable',sections:[]};
     const sections: [string,(value:Service)=>unknown][]=[
-      ['Source',value=>({image:value.image,source:value.source})],
+      ['Source',value=>({image:value.image,source:value.source,command:value.command,entrypoint:value.entrypoint,user:value.user,workingDir:value.workingDir,readOnly:value.readOnly})],
       ['Domains',value=>({hostname:value.hostname,port:value.port,domains:value.domains,redirects:value.redirects??[],ports:value.ports??[]})],
       ['Environment',value=>value.environment??[]],['Storage',value=>value.mounts??[]],
-      ['Resources',value=>({resources:value.resources,replicas:value.replicas,restartPolicy:value.restartPolicy??'always'})],['Database',value=>value.database],
+      ['Resources',value=>({resources:value.resources,replicas:value.replicas,restartPolicy:value.restartPolicy??'always',endpointMode:value.endpointMode,healthcheck:value.healthcheck,deploymentStrategy:value.deploymentStrategy})],['Database',value=>value.database],
       ['External database access',value=>normalizedDatabaseAccess(value.databaseAccess)],
     ];
     const domains=deployed.domains??[{hostname:deployed.hostname,port:deployed.port,primary:true}];
     const deployedPrimaryDomain=domains.find(domain=>domain.primary)??domains[0]??null;
     return {status:'available',sections:sections.filter(([,select])=>!isDeepStrictEqual(select(service),select(deployed))).map(([label])=>label),deployedPrimaryDomain,deployedDomains:domains};
+  }
+  configurationDiffs(serviceId:string): {status:'not_deployed'|'unavailable'|'available';diffs:ConfigurationDiffItem[]} {
+    const service=this.getService(serviceId);
+    if(!service)throw new AppError('NOT_FOUND','Service not found',404);
+    if(service.deployedRevision===null)return {status:'not_deployed',diffs:[]};
+    const rows=this.db.prepare(`SELECT j.snapshot FROM jobs j JOIN actions a ON a.id=j.action_id WHERE j.service_id=? AND a.type='deploy' AND a.status='succeeded' ORDER BY a.finished_at DESC,a.rowid DESC`).all(serviceId) as {snapshot:string}[];
+    const deployed=rows.map(row=>JSON.parse(row.snapshot) as Service).find(snapshot=>snapshot.revision===service.deployedRevision);
+    if(!deployed)return {status:'unavailable',diffs:[]};
+    return {status:'available',diffs:summarizeServiceDiffs(service, deployed)};
   }
   getEvents(actionId: string): ActionEvent[] { return this.db.prepare('SELECT id,action_id AS actionId,sequence,level,message,created_at AS createdAt FROM action_events WHERE action_id=? ORDER BY sequence DESC LIMIT 500').all(actionId).reverse() as ActionEvent[]; }
   appendEvent(actionId: string, level: ActionEvent['level'], message: string) {
@@ -694,7 +867,16 @@ export class Store {
   }
   claimNextJob(workerId: string, leaseMs: number): ClaimedJob | null {
     return this.db.transaction(() => {
-      const row = this.db.prepare("SELECT j.*,a.type FROM jobs j JOIN actions a ON a.id=j.action_id WHERE j.status='queued' OR (j.status='running' AND j.lease_until<=?) ORDER BY j.created_at LIMIT 1").get(now()) as Row | undefined;
+      const row = this.db.prepare(`
+        SELECT j.*,a.type FROM jobs j JOIN actions a ON a.id=j.action_id
+        WHERE (
+          j.status='queued' AND NOT EXISTS (
+            SELECT 1 FROM job_dependencies d JOIN actions dep ON dep.id=d.depends_on_action_id
+            WHERE d.job_action_id=j.action_id AND dep.status!='succeeded'
+          )
+        ) OR (j.status='running' AND j.lease_until<=?)
+        ORDER BY j.created_at, j.rowid LIMIT 1
+      `).get(now()) as Row | undefined;
       if (!row) return null;
       const until = new Date(Date.now()+leaseMs).toISOString();
       this.db.prepare("UPDATE jobs SET status='running',attempts=attempts+1,worker_id=?,lease_until=? WHERE id=?").run(workerId,until,row.id);
@@ -729,6 +911,29 @@ export class Store {
       this.appendEvent(actionId,'info','Operation completed successfully'); return true;
     }).immediate();
   }
+  private failDependentQueuedJobs(failedActionId: string, reason: string, visited = new Set<string>([failedActionId])) {
+    const safeReason = this.vault.redact(reason).slice(0, 2000);
+    const dependents = this.db.prepare(`
+      SELECT a.id, a.service_id AS serviceId, a.type
+      FROM job_dependencies d
+      JOIN actions a ON a.id = d.job_action_id
+      JOIN jobs j ON j.action_id = a.id
+      WHERE d.depends_on_action_id = ? AND j.status = 'queued'
+    `).all(failedActionId) as Array<{ id: string; serviceId: string; type: ActionType }>;
+    for (const dep of dependents) {
+      if (visited.has(dep.id)) continue;
+      visited.add(dep.id);
+      const changed = this.db.prepare("UPDATE jobs SET status='failed',lease_until=NULL WHERE action_id=? AND status='queued'").run(dep.id).changes;
+      if (!changed) continue;
+      const ts = now();
+      this.db.prepare("UPDATE actions SET status='failed',phase='failed',error=?,updated_at=?,finished_at=? WHERE id=?").run(safeReason, ts, ts, dep.id);
+      this.updateServiceRuntime(dep.serviceId, { state: 'failed', lastError: safeReason });
+      const depService = this.getService(dep.serviceId);
+      if (depService && dep.type === 'deploy') this.reserveDomains(depService);
+      this.appendEvent(dep.id, 'error', safeReason);
+      this.failDependentQueuedJobs(dep.id, safeReason, visited);
+    }
+  }
   failAction(actionId: string, workerId: string, error: string): boolean {
     return this.db.transaction(() => {
       if (!this.ownedAction(actionId,workerId)) return false;
@@ -739,7 +944,9 @@ export class Store {
       this.updateServiceRuntime(action.serviceId,{state:'failed',lastError:error.slice(0,2000)});
       const service=this.getService(action.serviceId);
       if(service&&action.type==='deploy')this.reserveDomains(service);
-      this.appendEvent(actionId,'error',error); return true;
+      this.appendEvent(actionId,'error',error);
+      this.failDependentQueuedJobs(actionId, `Dependency deployment failed: ${error}`);
+      return true;
     }).immediate();
   }
   cancelQueuedAction(actionId: string, actorId: string): Action | null {
@@ -753,6 +960,7 @@ export class Store {
       const service = this.getService(action.serviceId);
       if (service && action.type === 'deploy') this.reserveDomains(service);
       this.appendEvent(actionId, 'warn', 'Action cancelled before execution.');
+      this.failDependentQueuedJobs(actionId, 'Dependency deployment was cancelled.');
       this.recordAudit(actorId, 'action.cancel', actionId);
       return this.getAction(actionId)!;
     }).immediate();
@@ -768,6 +976,7 @@ export class Store {
       const service = this.getService(action.serviceId);
       if (service && action.type === 'deploy') this.reserveDomains(service);
       this.appendEvent(actionId, 'warn', safeReason);
+      this.failDependentQueuedJobs(actionId, `Dependency deployment was cancelled: ${safeReason}`);
       return true;
     }).immediate();
   }
@@ -894,6 +1103,21 @@ export class Store {
       deployedRevision:snapshot.revision,runtimeVerified:false,externalAccess:{saved,deployed:confirmed,pendingChanges:!isDeepStrictEqual(saved,confirmed),host:this.vault.hostConnection()?.ip??this.vault.hostConnection()?.hostname??null}};
     if(reveal&&database.passwordSecretRef){this.requireOwnedSecret(serviceId,database.passwordSecretRef,'database');result.password=this.vault.get(database.passwordSecretRef);}
     return result;
+  }
+  revealEnvironmentSecrets(serviceId: string, name?: string): Record<string, string> {
+    const service = this.getService(serviceId);
+    if (!service) throw new AppError('NOT_FOUND', 'Service not found', 404);
+    const secrets: Record<string, string> = {};
+    for (const env of service.environment ?? []) {
+      if (!env.secret || !env.secretRef) continue;
+      if (name !== undefined && env.name !== name) continue;
+      this.requireOwnedSecret(serviceId, env.secretRef, 'environment');
+      secrets[env.name] = this.vault.get(env.secretRef);
+    }
+    if (name !== undefined && !Object.hasOwn(secrets, name)) {
+      throw new AppError('NOT_FOUND', 'Encrypted environment secret not found', 404);
+    }
+    return secrets;
   }
   recordAudit(actorId:string,operation:string,resourceId:string) {this.db.prepare('INSERT INTO audit_events(id,actor_id,operation,resource_id,created_at) VALUES (?,?,?,?,?)').run(snowflakeId(),actorId,operation,resourceId,now());}
   private assertApplicationPortsAvailable(service: Service) {

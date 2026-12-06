@@ -6,94 +6,323 @@
   gap: 8px;
 }
 
-.dashboard-service-summary {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin: 0 0 14px;
+/* Telemetry skeleton, error card, and inline trend sparklines */
+.sv-telemetry-skeleton,
+.sv-telemetry-error {
+  min-height: 76px;
 }
 
-.dashboard-service-summary > div {
-  display: grid;
-  align-content: space-between;
-  gap: 3px;
-  min-height: 80px;
-  padding: 12px 16px;
-  border: 1px solid var(--dashboard-line);
-  border-radius: 12px;
-  background: var(--dashboard-card);
+.sv-telemetry-skel-label {
+  display: inline-block;
+  width: 64px;
+  height: 12px;
+  border-radius: 6px;
 }
 
-.dashboard-service-summary dt {
-  color: var(--dashboard-muted);
-  font-size: 12px;
+.sv-telemetry-skel-value {
+  display: inline-block;
+  width: 40px;
+  height: 16px;
+  border-radius: 6px;
 }
 
-.dashboard-service-summary dd {
-  margin: 0;
-  font-size: 25px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
+.sv-telemetry-skel-bar {
+  display: inline-block;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
 }
 
-.dashboard-service-summary .has-failure dd { color: var(--dashboard-danger); }
-
-.dashboard-attention {
-  margin-bottom: 16px;
-  border: 1px solid var(--dashboard-line);
-  border-radius: 14px;
-}
-
-.dashboard-attention-header {
+.sv-telemetry-error {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 14px;
-  padding: 11px 16px;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 14px 18px;
+  border-radius: 16px;
+  background: var(--sv-card-bg);
+  border: 1px solid var(--sv-border);
+  color: var(--sv-muted);
+  font-size: 13px;
 }
 
-.dashboard-attention-header h2 { font-size: 16px; }
-.dashboard-attention-header label { margin: 0; }
-
-.dashboard-attention-list { margin: 0; padding: 0; list-style: none; }
-.dashboard-attention-item {
-  display: grid;
-  grid-template-columns: minmax(120px, .8fr) minmax(0, 1.6fr) 172px;
+.sv-telemetry-error-copy {
+  display: inline-flex;
   align-items: center;
-  gap: 8px 14px;
-  min-height: 60px;
-  padding: 9px 16px;
-  border-top: 1px solid var(--dashboard-line);
+  gap: 8px;
+  min-width: 0;
 }
 
-.dashboard-attention-service { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.dashboard-attention-service svg { flex: none; color: var(--dashboard-muted); }
-.dashboard-attention-service > div { min-width: 0; overflow-wrap: anywhere; }
-.dashboard-attention-item strong { font-size: 13px; }
-.dashboard-attention-item small { display: block; color: var(--dashboard-muted); font-size: 12px; }
-.dashboard-attention-reason small {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+.sv-telemetry-error-copy svg {
+  flex: none;
+  color: var(--sv-warn);
+}
+
+.sv-telemetry-trend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.sv-telemetry-sparkline {
+  display: block;
+  flex: none;
+  width: 80px;
+  height: 20px;
+  overflow: visible;
+}
+
+.sv-telemetry-spark-line {
+  fill: none;
+  stroke: var(--sv-primary);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sv-telemetry-spark-area {
+  fill: color-mix(in oklab, var(--sv-primary) 12%, transparent);
+  stroke: none;
+}
+
+.sv-telemetry-sparkline.is-warn .sv-telemetry-spark-line {
+  stroke: var(--sv-warn);
+}
+
+.sv-telemetry-sparkline.is-warn .sv-telemetry-spark-area {
+  fill: color-mix(in oklab, var(--sv-warn) 14%, transparent);
+}
+
+.sv-telemetry-sparkline.is-crit .sv-telemetry-spark-line {
+  stroke: var(--sv-danger);
+}
+
+.sv-telemetry-sparkline.is-crit .sv-telemetry-spark-area {
+  fill: color-mix(in oklab, var(--sv-danger) 14%, transparent);
+}
+
+.sv-telemetry-delta {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--sv-muted);
+  white-space: nowrap;
+}
+
+/* Top 1-click incident strip */
+.sv-incident-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--sv-danger-border);
+  background: var(--sv-danger-soft);
+  min-width: 0;
+}
+
+.sv-incident-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sv-incident-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--sv-danger);
+}
+
+.sv-incident-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sv-incident-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--sv-card-bg);
+  border: 1px solid var(--sv-border);
+  min-width: 0;
+}
+
+.sv-incident-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.sv-incident-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--sv-ink);
+  text-decoration: none;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sv-incident-name:hover strong {
+  text-decoration: underline;
+}
+
+.sv-incident-project {
+  color: var(--sv-muted);
+  font-weight: 500;
+}
+
+.sv-incident-error {
+  font-size: 12px;
+  color: var(--sv-muted);
+  white-space: nowrap;
   overflow: hidden;
-  overflow-wrap: anywhere;
-  margin-top: 3px;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  flex: 1 1 160px;
+  min-width: 0;
 }
 
-.dashboard-overview .dashboard-attention-change { background: #fff3dd; color: #754b13; }
-.dashboard-attention-item .button { justify-self: end; }
-.dashboard-attention-note { padding: 9px 16px 14px; color: var(--dashboard-muted); font-size: 13px; }
+.sv-incident-feedback {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sv-emerald-ink);
+}
+
+.sv-incident-feedback.is-err {
+  color: var(--sv-danger);
+}
+
+.sv-incident-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.sv-incident-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--sv-border-strong);
+  background: var(--sv-card-subtle);
+  color: var(--sv-ink);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sv-incident-btn:hover:not(:disabled) {
+  background: var(--sv-hover);
+}
+
+.sv-incident-btn.is-restart {
+  border-color: var(--sv-danger-border);
+  background: var(--sv-danger-soft);
+  color: var(--sv-danger);
+}
+
+.sv-incident-btn.is-restart:hover:not(:disabled) {
+  background: var(--sv-danger);
+  color: #ffffff;
+  border-color: transparent;
+}
+
+.sv-incident-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Collapsed project failure badge (sibling outside h3) */
+.sv-project-failed-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  background: var(--sv-danger-soft);
+  border: 1px solid var(--sv-danger-border);
+  color: var(--sv-danger);
+  white-space: nowrap;
+}
+
+/* Empty dashboard 3-step onboarding list */
+.dashboard-onboarding-steps {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  list-style: none;
+  margin: 0 0 18px;
+  padding: 0;
+  max-width: 680px;
+}
+
+.dashboard-onboarding-steps li {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+  color: var(--sv-ink-2);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+/* Keep card name row single-line so all service & compose cards remain uniform height */
+.dashboard-overview .dashboard-service-name-row {
+  flex-wrap: nowrap;
+}
+
+.dashboard-overview .sv-stack-chip,
+.dashboard-overview .sv-state-chip {
+  flex: none;
+  white-space: nowrap;
+}
 
 @media (max-width: 600px) {
-  .dashboard-operator-actions .button { min-height: 44px; padding-inline: 10px; }
-  .dashboard-service-summary { gap: 6px; }
-  .dashboard-service-summary > div { padding: 8px 9px; }
-  .dashboard-service-summary dd { font-size: 21px; }
-  .dashboard-attention-header, .dashboard-attention-item, .dashboard-attention-note { padding-inline: 12px; }
-  .dashboard-attention-item {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
+  .dashboard-operator-actions .button {
+    min-height: 44px;
+    padding-inline: 10px;
   }
-  .dashboard-attention-item .button { grid-column: 1 / -1; justify-self: start; min-height: 44px; }
+
+  .sv-incident-strip {
+    padding: 10px;
+  }
+
+  .sv-incident-row {
+    align-items: flex-start;
+  }
+
+  .dashboard-onboarding-steps {
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+  }
 }

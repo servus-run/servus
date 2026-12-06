@@ -75,7 +75,7 @@ export class ApiTokens {
         this.store.db.prepare('INSERT INTO api_tokens(id,user_id,project_id,name,token_hash,scope,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?)').run(id,user.id,input.projectId,input.name,fingerprint(token),input.scope,createdAt,expiresAt);
         this.store.recordAudit(user.id,'api-token.create',id);
       }).immediate();
-      return reply.code(201).send({id,token,projectId:input.projectId,name:input.name,scope:input.scope,createdAt,expiresAt});
+      return reply.code(201).send({id,token,projectId:input.projectId,name:input.name,scope:input.scope,createdAt,expiresAt,lastUsedAt:null});
     });
     app.delete<{Params:{id:string}}>('/api/v1/auth/api-tokens/:id',async req=>{
       const {user}=session(req,true),id=entityIdSchema.parse(req.params.id);

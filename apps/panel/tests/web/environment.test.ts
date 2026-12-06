@@ -55,7 +55,10 @@ describe("environment editor", () => {
     expect(combineEnvironment("MODE=production", [stored])[1]).toEqual(stored);
   });
   it("rejects malformed lines and secret values that were never supplied", () => {
-    expect(() => parseEnvironment("export KEY=value")).toThrow("Line 1");
+    expect(parseEnvironment("export KEY=value")).toEqual([
+      { name: "KEY", value: "value", secret: false },
+    ]);
+    expect(() => parseEnvironment("123INVALID=value")).toThrow("Line 1");
     expect(() => parseEnvironment('KEY="unfinished')).toThrow(
       "close the quoted",
     );

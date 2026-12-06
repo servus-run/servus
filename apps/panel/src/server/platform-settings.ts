@@ -4,6 +4,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { brandingCapabilities } from '../shared/licensing.js';
 import {
   DEFAULT_BRANDING,
   LEGACY_DEFAULT_ACCENT_COLORS,
@@ -11,6 +12,7 @@ import {
 } from '../shared/platform-settings.js';
 import type { User } from '../shared/types.js';
 import { AppError } from './errors.js';
+import type { EntitlementChecker } from './servus-account.js';
 import type { Store } from './store.js';
 
 const MAX_LOGO_BYTES = 512 * 1024;
@@ -257,17 +259,42 @@ export function renderStatusHtml(branding: PlatformBrandingSettings, mode: 'main
 </html>`;
 }
 
+function maskBrandingByEntitlements(
+  branding: PlatformBrandingSettings,
+  entitlements?: EntitlementChecker,
+): PlatformBrandingSettings {
+  if (!entitlements) return branding;
+  const { canEditNameAndColor, canWhiteLabel } = brandingCapabilities(entitlements.state());
+  return {
+    ...branding,
+    brandName: canEditNameAndColor ? branding.brandName : DEFAULT_BRANDING.brandName,
+    accentColor: canEditNameAndColor ? branding.accentColor : DEFAULT_BRANDING.accentColor,
+    logoUrl: canWhiteLabel ? branding.logoUrl : null,
+    maintenanceMode: canWhiteLabel ? branding.maintenanceMode : DEFAULT_BRANDING.maintenanceMode,
+    maintenanceTitle: canWhiteLabel ? branding.maintenanceTitle : DEFAULT_BRANDING.maintenanceTitle,
+    maintenanceMessage: canWhiteLabel ? branding.maintenanceMessage : DEFAULT_BRANDING.maintenanceMessage,
+    customErrorTitle: canWhiteLabel ? branding.customErrorTitle : DEFAULT_BRANDING.customErrorTitle,
+    customErrorMessage: canWhiteLabel ? branding.customErrorMessage : DEFAULT_BRANDING.customErrorMessage,
+  };
+}
+
 export function registerPlatformSettings(
   app: FastifyInstance,
   options: {
     dataDir: string;
     store: Store;
     administrator: (req: FastifyRequest, mutation?: boolean) => User;
+    entitlements?: EntitlementChecker;
   },
 ) {
-  app.get('/api/v1/platform/branding', async () => readPlatformBranding(options.dataDir));
+  app.get('/api/v1/platform/branding', async () =>
+    maskBrandingByEntitlements(readPlatformBranding(options.dataDir), options.entitlements),
+  );
 
   app.get<{ Querystring: { v?: string } }>('/api/v1/platform/logo', async (req, reply) => {
+    if (options.entitlements && !brandingCapabilities(options.entitlements.state()).canWhiteLabel) {
+      return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'No custom logo uploaded.' } });
+    }
     const stored = readStoredLogo(options.dataDir);
     if (!stored) {
       return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'No custom logo uploaded.' } });
@@ -286,9 +313,49 @@ export function registerPlatformSettings(
   app.put('/api/v1/settings/branding', async (req) => {
     const actor = options.administrator(req, true);
     const input = brandingUpdateSchema.parse(req.body ?? {});
-    const updated = writePlatformBranding(options.dataDir, { ...input, logoUrl: input.logoUrl ?? null });
+    const existing = readPlatformBranding(options.dataDir);
+    const normalizedAccent = input.accentColor.toLowerCase();
+    const wantsBasicBranding =
+      input.brandName !== DEFAULT_BRANDING.brandName ||
+      normalizedAccent !== DEFAULT_BRANDING.accentColor.toLowerCase();
+    const wantsWhiteLabel =
+      Boolean(input.logoUrl) ||
+      input.maintenanceMode !== DEFAULT_BRANDING.maintenanceMode ||
+      input.maintenanceTitle !== DEFAULT_BRANDING.maintenanceTitle ||
+      input.maintenanceMessage !== DEFAULT_BRANDING.maintenanceMessage ||
+      input.customErrorTitle !== DEFAULT_BRANDING.customErrorTitle ||
+      input.customErrorMessage !== DEFAULT_BRANDING.customErrorMessage;
+
+    if (wantsBasicBranding) {
+      options.entitlements?.requireFeature(
+        'branding_basic',
+        'Custom brand name and accent color require a Pro or Business license for this server.',
+      );
+    }
+    if (wantsWhiteLabel) {
+      options.entitlements?.requireFeature(
+        'white_label',
+        'Custom logo and custom 502/503 status pages require a Business license for this server.',
+      );
+    }
+
+    const canEditNameAndColor = !options.entitlements || brandingCapabilities(options.entitlements.state()).canEditNameAndColor;
+    const canWhiteLabel = !options.entitlements || brandingCapabilities(options.entitlements.state()).canWhiteLabel;
+    const toPersist = {
+      brandName: canEditNameAndColor ? input.brandName : existing.brandName,
+      accentColor: canEditNameAndColor ? input.accentColor : existing.accentColor,
+      logoUrl: canWhiteLabel ? (input.logoUrl ?? null) : existing.logoUrl,
+      defaultLocale: input.defaultLocale,
+      maintenanceMode: canWhiteLabel ? input.maintenanceMode : existing.maintenanceMode,
+      maintenanceTitle: canWhiteLabel ? input.maintenanceTitle : existing.maintenanceTitle,
+      maintenanceMessage: canWhiteLabel ? input.maintenanceMessage : existing.maintenanceMessage,
+      customErrorTitle: canWhiteLabel ? input.customErrorTitle : existing.customErrorTitle,
+      customErrorMessage: canWhiteLabel ? input.customErrorMessage : existing.customErrorMessage,
+    };
+
+    const updated = writePlatformBranding(options.dataDir, toPersist);
     options.store.recordAudit(actor.id, 'settings.branding.update', 'platform');
-    return updated;
+    return maskBrandingByEntitlements(updated, options.entitlements);
   });
 
   app.register(async (scope) => {
@@ -300,6 +367,10 @@ export function registerPlatformSettings(
 
     scope.post('/api/v1/settings/branding/logo', async (req) => {
       const actor = options.administrator(req, true);
+      options.entitlements?.requireFeature(
+        'white_label',
+        'Uploading a custom logo requires a Business license for this server.',
+      );
       if (!Buffer.isBuffer(req.body)) {
         throw new AppError('INVALID_LOGO', 'Upload logo image bytes as application/octet-stream.', 400);
       }
@@ -349,6 +420,10 @@ export function registerPlatformSettings(
 
   app.delete('/api/v1/settings/branding/logo', async (req) => {
     const actor = options.administrator(req, true);
+    options.entitlements?.requireFeature(
+      'white_label',
+      'White-label logo management requires a Business license for this server.',
+    );
     const current = readPlatformBranding(options.dataDir);
     const now = new Date().toISOString();
     const nextBranding = {
@@ -379,7 +454,7 @@ export function registerPlatformSettings(
   });
 
   app.get<{ Querystring: { mode?: string } }>('/api/v1/platform/status-page', async (req, reply) => {
-    const branding = readPlatformBranding(options.dataDir);
+    const branding = maskBrandingByEntitlements(readPlatformBranding(options.dataDir), options.entitlements);
     const mode = req.query.mode === 'error' ? 'error' : 'maintenance';
     const status = mode === 'maintenance' ? 503 : 502;
     return reply.code(status).type('text/html; charset=utf-8').send(renderStatusHtml(branding, mode));

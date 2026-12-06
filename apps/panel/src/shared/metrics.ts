@@ -1,4 +1,4 @@
-export type MetricsWindow = '1h' | '6h' | '24h';
+export type MetricsWindow = '1h' | '6h' | '24h' | '7d';
 
 export interface ServiceMetricPoint {
   sampledAt: string;
@@ -6,6 +6,10 @@ export interface ServiceMetricPoint {
   cpuPercent: number | null;
   memoryBytes: number | null;
   memoryLimitBytes: number | null;
+  networkRxBytes?: number | null;
+  networkTxBytes?: number | null;
+  blockReadBytes?: number | null;
+  blockWriteBytes?: number | null;
   containers: number | null;
   generation: string | null;
 }
@@ -24,6 +28,7 @@ export const METRICS_WINDOW_MS: Record<MetricsWindow, number> = {
   '1h': 60 * 60_000,
   '6h': 6 * 60 * 60_000,
   '24h': 24 * 60 * 60_000,
+  '7d': 7 * 24 * 60 * 60_000,
 };
 
 export interface HostMetrics {

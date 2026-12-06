@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -24,7 +24,8 @@ import type { DomainConfig, Service, ServicePortConfig, ServiceRedirectRule } fr
 import { api } from "./api.js";
 import { FeatureError, useServiceSave } from "./feature-ui.js";
 import { randomUuid } from "./random-uuid.js";
-import { Field, SegmentedControl, Switch, TextArea, TextInput, ToggleRow } from "./ui/index.js";
+import { useTopLayerDrawer } from "./SideDrawer.js";
+import { ConfirmDialog, Field, SegmentedControl, Switch, TextArea, TextInput, ToggleRow } from "./ui/index.js";
 import "./DomainsRedirectsPanel.css";
 
 type DomainRow = DomainConfig & { rowId: string };
@@ -56,26 +57,6 @@ const CLOUDFLARE_IPV4_CIDRS = [
   "172.64.0.0/13",
   "131.0.72.0/22",
 ];
-
-let cachedDisplayTransition: boolean | undefined;
-function canTransitionDisplay(): boolean {
-  if (cachedDisplayTransition !== undefined) return cachedDisplayTransition;
-  if (typeof window === "undefined" || !window.CSS?.supports?.("transition-behavior", "allow-discrete") || !document.body) {
-    return false;
-  }
-  const probe = document.createElement("div");
-  probe.style.cssText = "transition: display 1s allow-discrete !important; display: block;";
-  document.body.appendChild(probe);
-  void getComputedStyle(probe).display;
-  probe.style.display = "none";
-  cachedDisplayTransition = getComputedStyle(probe).display === "block";
-  probe.remove();
-  return cachedDisplayTransition;
-}
-
-function supportsTopLayerExit(): boolean {
-  return typeof window !== "undefined" && Boolean(window.CSS?.supports?.("overlay", "auto")) && canTransitionDisplay();
-}
 
 /** Hash a basic-auth password into Traefik-compatible {SHA} format using Web Crypto. */
 async function createShaHtpasswdEntry(username: string, password: string): Promise<string> {
@@ -218,90 +199,6 @@ function formatDestinationUrl(domain: DomainConfig, serviceName: string): string
   const proto = domain.targetProtocol === "https" ? "https" : "http";
   const destPath = domain.targetPath && domain.targetPath !== "/" ? domain.targetPath : "/";
   return `${proto}://${serviceName}:${domain.port}${destPath}`;
-}
-
-/** Native <dialog> modal lifecycle with top-layer exit animation & closedby fallback. */
-function useTopLayerDrawer(
-  dialogRef: React.RefObject<HTMLDialogElement | null>,
-  open: boolean,
-  onClose: () => void,
-) {
-  const closeSmoothly = useCallback(async () => {
-    const dialog = dialogRef.current;
-    if (!dialog || !dialog.open) return;
-    if (!supportsTopLayerExit()) {
-      dialog.setAttribute("data-closing", "");
-      const animations = dialog.getAnimations({ subtree: true });
-      if (animations.length > 0) {
-        await Promise.race([
-          Promise.allSettled(animations.map((a) => a.finished)),
-          new Promise((resolve) => setTimeout(resolve, 400)),
-        ]);
-      }
-      if (!dialog.hasAttribute("data-closing")) return;
-      dialog.removeAttribute("data-closing");
-    }
-    if (dialog.open) dialog.close();
-  }, [dialogRef]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open) {
-      dialog.removeAttribute("data-closing");
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      void closeSmoothly();
-    }
-  }, [dialogRef, open, closeSmoothly]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const handleClose = () => {
-      dialog.returnValue = "";
-      dialog.removeAttribute("data-closing");
-      onClose();
-    };
-    const handleCancel = (event: Event) => {
-      if (!supportsTopLayerExit()) {
-        event.preventDefault();
-        void closeSmoothly();
-      }
-    };
-    dialog.addEventListener("close", handleClose);
-    dialog.addEventListener("cancel", handleCancel);
-
-    if ("closedBy" in HTMLDialogElement.prototype) {
-      return () => {
-        dialog.removeEventListener("close", handleClose);
-        dialog.removeEventListener("cancel", handleCancel);
-      };
-    }
-
-    const isOutside = (e: PointerEvent) => {
-      const r = dialog.getBoundingClientRect();
-      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-    };
-    let pressedOutside = false;
-    const onDown = (e: PointerEvent) => {
-      pressedOutside = isOutside(e);
-    };
-    const onUp = (e: PointerEvent) => {
-      if (pressedOutside && isOutside(e) && dialog.open) void closeSmoothly();
-      pressedOutside = false;
-    };
-    dialog.addEventListener("pointerdown", onDown);
-    dialog.addEventListener("pointerup", onUp);
-    return () => {
-      dialog.removeEventListener("close", handleClose);
-      dialog.removeEventListener("cancel", handleCancel);
-      dialog.removeEventListener("pointerdown", onDown);
-      dialog.removeEventListener("pointerup", onUp);
-    };
-  }, [dialogRef, onClose, closeSmoothly]);
-
-  return closeSmoothly;
 }
 
 function DomainDiagnosticsDrawer({
@@ -615,7 +512,12 @@ function DomainDrawer({
     );
   }, [open, initialDomain]);
 
-  const closeSmoothly = useTopLayerDrawer(dialogRef, open, onClose);
+  const { requestClose, onCancel, onBackdropClick } = useTopLayerDrawer({
+    dialogRef,
+    open,
+    onClose,
+    dismissible: !busy,
+  });
 
   useEffect(() => {
     const list = tablistRef.current;
@@ -741,14 +643,16 @@ function DomainDrawer({
       ref={dialogRef}
       className="sv-dom-drawer"
       aria-labelledby={titleId}
-      {...({ closedby: "any" } as Record<string, string>)}
+      {...({ closedby: busy ? "none" : "any" } as Record<string, string>)}
+      onCancel={onCancel}
+      onClick={onBackdropClick}
     >
       <div className="sv-drawer-head">
         <div>
           <h1 id={titleId}>{mode === "create" ? "Add domain route" : "Edit domain route"}</h1>
           <p className="sv-drawer-sub">{service.name} · Traefik ingress routing</p>
         </div>
-        <button type="button" className="sv-drawer-close" aria-label="Close" onClick={() => void closeSmoothly()}>
+        <button type="button" className="sv-drawer-close" aria-label="Close" onClick={() => void requestClose()}>
           <X size={17} aria-hidden="true" />
         </button>
       </div>
@@ -1470,7 +1374,7 @@ function DomainDrawer({
 
         <div className="sv-drawer-foot">
           <div className="sv-drawer-foot-actions">
-            <button type="button" className="button" onClick={() => void closeSmoothly()}>
+            <button type="button" className="button" onClick={() => void requestClose()}>
               Cancel
             </button>
             <button type="submit" className="button button-primary" disabled={busy}>
@@ -1522,7 +1426,12 @@ function RedirectDrawer({
     setTestUrl(`https://www.${cleanHost.replace(/^www\./, "")}/example`);
   }, [open, initialRule, primaryHost]);
 
-  const closeSmoothly = useTopLayerDrawer(dialogRef, open, onClose);
+  const { requestClose, onCancel, onBackdropClick } = useTopLayerDrawer({
+    dialogRef,
+    open,
+    onClose,
+    dismissible: !busy,
+  });
 
   const testResult = useMemo(
     () => testRedirectRule(draft.regex, draft.replacement, testUrl),
@@ -1555,14 +1464,16 @@ function RedirectDrawer({
       ref={dialogRef}
       className="sv-dom-drawer"
       aria-labelledby={titleId}
-      {...({ closedby: "any" } as Record<string, string>)}
+      {...({ closedby: busy ? "none" : "any" } as Record<string, string>)}
+      onCancel={onCancel}
+      onClick={onBackdropClick}
     >
       <div className="sv-drawer-head">
         <div>
           <h1 id={titleId}>{mode === "create" ? "New redirect rule" : "Edit redirect rule"}</h1>
           <p className="sv-drawer-sub">Compiled into a Traefik redirectregex middleware on deploy.</p>
         </div>
-        <button type="button" className="sv-drawer-close" aria-label="Close" onClick={() => void closeSmoothly()}>
+        <button type="button" className="sv-drawer-close" aria-label="Close" onClick={() => void requestClose()}>
           <X size={17} aria-hidden="true" />
         </button>
       </div>
@@ -1727,7 +1638,7 @@ function RedirectDrawer({
             <span>{draft.enabled ? "Rule active" : "Rule disabled"}</span>
           </label>
           <div className="sv-drawer-foot-actions">
-            <button type="button" className="button" onClick={() => void closeSmoothly()}>
+            <button type="button" className="button" onClick={() => void requestClose()}>
               Cancel
             </button>
             <button type="submit" className="button button-primary" disabled={busy}>
@@ -1789,7 +1700,12 @@ function PortDrawer({
   }, [open, initialPort, service.port]);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const closeSmoothly = useTopLayerDrawer(dialogRef, open, onClose);
+  const { requestClose, onCancel, onBackdropClick } = useTopLayerDrawer({
+    dialogRef,
+    open,
+    onClose,
+    dismissible: !busy,
+  });
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -1831,14 +1747,9 @@ function PortDrawer({
       ref={dialogRef}
       className="sv-dom-drawer"
       aria-labelledby={`${id}-title`}
-      {...({ closedby: "any" } as Record<string, string>)}
-      onCancel={(event) => {
-        event.preventDefault();
-        void closeSmoothly();
-      }}
-      onClick={(event) => {
-        if (event.target === dialogRef.current) void closeSmoothly();
-      }}
+      {...({ closedby: busy ? "none" : "any" } as Record<string, string>)}
+      onCancel={onCancel}
+      onClick={onBackdropClick}
     >
       <div className="sv-drawer-head">
         <div>
@@ -1849,7 +1760,7 @@ function PortDrawer({
           type="button"
           className="sv-drawer-close"
           aria-label="Close port drawer"
-          onClick={() => void closeSmoothly()}
+          onClick={() => void requestClose()}
         >
           <X size={17} aria-hidden="true" />
         </button>
@@ -1975,7 +1886,7 @@ function PortDrawer({
 
         <div className="sv-drawer-foot">
           <div className="sv-drawer-foot-actions">
-            <button type="button" className="button" onClick={() => void closeSmoothly()}>
+            <button type="button" className="button" onClick={() => void requestClose()}>
               Cancel
             </button>
             <button type="submit" className="button button-primary" disabled={busy}>
@@ -2052,6 +1963,13 @@ export function DomainsRedirectsPanel({
     mode: "create",
     initial: { publishedPort: 0, targetPort: service.port || 80, protocol: "tcp" },
   });
+
+  const [pendingDelete, setPendingDelete] = useState<
+    | { kind: "domain"; rowId: string; label: string }
+    | { kind: "redirect"; id: string; label: string }
+    | { kind: "port"; index: number; label: string }
+    | null
+  >(null);
 
   const save = useServiceSave(service);
   const runtime = useQuery({
@@ -2401,7 +2319,9 @@ export function DomainsRedirectsPanel({
                       aria-label={`Remove domain ${row.hostname}`}
                       title="Remove domain"
                       disabled={!canWrite || save.isPending}
-                      onClick={() => removeDomain(row.rowId)}
+                      onClick={() =>
+                        setPendingDelete({ kind: "domain", rowId: row.rowId, label: row.hostname })
+                      }
                     >
                       <Trash2 size={14} aria-hidden="true" />
                     </button>
@@ -2492,7 +2412,9 @@ export function DomainsRedirectsPanel({
                   aria-label={`Remove redirect ${rule.regex}`}
                   title="Remove redirect"
                   disabled={!canWrite || save.isPending}
-                  onClick={() => removeRedirect(rule.id)}
+                  onClick={() =>
+                    setPendingDelete({ kind: "redirect", id: rule.id, label: rule.regex })
+                  }
                 >
                   <Trash2 size={14} aria-hidden="true" />
                 </button>
@@ -2581,7 +2503,13 @@ export function DomainsRedirectsPanel({
                     aria-label={`Remove port ${port.publishedPort}/${proto}`}
                     title="Remove port"
                     disabled={!canEditPorts || save.isPending}
-                    onClick={() => removePort(idx)}
+                    onClick={() =>
+                      setPendingDelete({
+                        kind: "port",
+                        index: idx,
+                        label: `${port.publishedPort}/${proto}`,
+                      })
+                    }
                   >
                     <Trash2 size={14} aria-hidden="true" />
                   </button>
@@ -2635,6 +2563,43 @@ export function DomainsRedirectsPanel({
         busy={save.isPending}
         onClose={() => setPortModal((prev) => ({ ...prev, open: false }))}
         onSubmit={handlePortSubmit}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        title={
+          pendingDelete?.kind === "domain"
+            ? "Delete domain route"
+            : pendingDelete?.kind === "redirect"
+              ? "Delete redirect rule"
+              : "Delete published port"
+        }
+        description={
+          pendingDelete
+            ? pendingDelete.kind === "domain"
+              ? `Remove domain "${pendingDelete.label}" from ${service.name}? Traffic for this hostname will stop routing to this service.`
+              : pendingDelete.kind === "redirect"
+                ? `Delete redirect rule "${pendingDelete.label}"?`
+                : `Unpublish host port ${pendingDelete.label} from ${service.name}?`
+            : ""
+        }
+        confirmLabel={
+          pendingDelete?.kind === "domain"
+            ? "Delete domain"
+            : pendingDelete?.kind === "redirect"
+              ? "Delete redirect"
+              : "Delete port"
+        }
+        variant="danger"
+        busy={save.isPending}
+        onConfirm={() => {
+          if (!pendingDelete) return;
+          if (pendingDelete.kind === "domain") removeDomain(pendingDelete.rowId);
+          else if (pendingDelete.kind === "redirect") removeRedirect(pendingDelete.id);
+          else removePort(pendingDelete.index);
+          setPendingDelete(null);
+        }}
+        onClose={() => setPendingDelete(null)}
       />
     </div>
   );

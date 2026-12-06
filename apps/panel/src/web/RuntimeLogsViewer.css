@@ -558,9 +558,80 @@
 /* Main virtualized log viewport */
 .sv-logs-stage {
   position: relative;
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
   background: light-dark(#f8fafc, #0a0e14);
+}
+
+.sv-logs-archive-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--sv-border);
+  background: var(--sv-card-subtle);
+  font-size: 12px;
+  color: var(--sv-muted);
+}
+
+.sv-logs-archive-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sv-logs-load-older-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--sv-border-strong);
+  border-radius: 7px;
+  background: var(--sv-card-bg);
+  color: var(--sv-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sv-logs-load-older-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.sv-logs-load-older-btn:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 2px;
+}
+
+.sv-logs-replica-select {
+  min-block-size: 32px;
+  padding: 0 26px 0 9px;
+  border: 1px solid var(--sv-input-border);
+  border-radius: 8px;
+  background-color: var(--sv-input-bg);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b949e' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  color: var(--sv-ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  cursor: pointer;
+  appearance: none;
+  flex-shrink: 0;
+  max-width: 190px;
+}
+
+.sv-logs-replica-select:focus-visible {
+  outline: 2px solid var(--sv-primary);
+  outline-offset: 2px;
 }
 
 .sv-logs-viewport {
@@ -587,7 +658,9 @@
 }
 
 .sv-logs-shell.is-fullscreen .sv-logs-viewport {
-  height: calc(100vh - 122px);
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
 }
 
 .sv-logs-spacer {
@@ -705,6 +778,24 @@
 .sv-log-lvl.lvl-debug {
   background: light-dark(rgba(100, 116, 139, 0.12), rgba(139, 148, 158, 0.16));
   color: var(--sv-muted);
+}
+
+.sv-log-replica {
+  display: inline-flex;
+  align-items: center;
+  max-width: 140px;
+  padding: 0 6px;
+  border: 1px solid var(--sv-border-strong);
+  border-radius: 4px;
+  background: var(--sv-card-subtle);
+  color: var(--sv-ink-2);
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .sv-log-msg {
@@ -941,11 +1032,21 @@
   }
 }
 
+@media (hover: hover) {
+  .sv-logs-load-older-btn:not(:disabled):hover {
+    background: var(--sv-hover);
+  }
+}
+
 @media (max-width: 720px) {
   .sv-logs-search {
     order: 10;
     flex: 1 1 100%;
     max-width: none;
+  }
+
+  .sv-logs-replica-select {
+    max-width: 100%;
   }
 
   .sv-logs-kbd-hint {

@@ -1,10 +1,12 @@
 import "./service-setup.css";
 import { randomUuid } from "./random-uuid.js";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Box,
   Check,
+  ClipboardPaste,
   Copy,
   Database,
   Download,
@@ -15,6 +17,8 @@ import {
   Folder,
   Globe2,
   HardDrive,
+  Lock,
+  LockOpen,
   Plus,
   RefreshCw,
   Settings2,
@@ -23,6 +27,11 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import type {
+  SecurityAdvisorySortField,
+  SecuritySortDirection,
+  VulnerabilitySeverity,
+} from "../shared/security.js";
 import type {
   Action,
   ActionDetail,
@@ -34,28 +43,33 @@ import type {
   Project,
   Service,
 } from "../shared/types.js";
+import type { ProjectEnvVariable } from "../shared/workspace-extras.js";
 import { api, errorMessage } from "./api.js";
-import { SourcePanel } from "./SourcePanel.js";
-import { DatabaseRestore } from "./DatabaseRestore.js";
+import { useCopyFeedback } from "./clipboard.js";
 import { DatabaseConnectionString, DatabaseExternalAccess } from "./DatabaseExternalAccess.js";
-import { BackupSettings } from "./BackupSettings.js";
 import { ServiceMetricsHistoryPanel } from "./ServiceMetricsHistory.js";
-import { RuntimeLogsViewer } from "./RuntimeLogsViewer.js";
-import { DomainsRedirectsPanel } from "./DomainsRedirectsPanel.js";
-import { VolumeBackupSettings } from "./VolumeBackupSettings.js";
-import { ServiceSecurityPanel } from "./ServiceSecurityPanel.js";
-import { ServiceScriptsPanel } from "./ServiceScriptsPanel.js";
-import { ResourcesPanel } from "./ResourcesPanel.js";
-import { combineEnvironment, formatEnvironment } from "./environment.js";
+import { combineEnvironment, formatEnvironment, parseEnvironment } from "./environment.js";
 import { TerminalBoundary } from "./TerminalBoundary.js";
+import { SideDrawer } from "./SideDrawer.js";
 import {
   FeatureError,
   FeatureLoading,
   FeatureModal,
   SaveFooter,
+  useDirtyFormGuard,
   useServiceSave,
 } from "./feature-ui.js";
+import { StatusPill } from "./ui/index.js";
 
+const SourcePanel = lazy(() => import("./SourcePanel.js").then((m) => ({ default: m.SourcePanel })));
+const DatabaseRestore = lazy(() => import("./DatabaseRestore.js").then((m) => ({ default: m.DatabaseRestore })));
+const BackupSettings = lazy(() => import("./BackupSettings.js").then((m) => ({ default: m.BackupSettings })));
+const RuntimeLogsViewer = lazy(() => import("./RuntimeLogsViewer.js").then((m) => ({ default: m.RuntimeLogsViewer })));
+const DomainsRedirectsPanel = lazy(() => import("./DomainsRedirectsPanel.js").then((m) => ({ default: m.DomainsRedirectsPanel })));
+const VolumeBackupSettings = lazy(() => import("./VolumeBackupSettings.js").then((m) => ({ default: m.VolumeBackupSettings })));
+const ServiceSecurityPanel = lazy(() => import("./ServiceSecurityPanel.js").then((m) => ({ default: m.ServiceSecurityPanel })));
+const ServiceScriptsPanel = lazy(() => import("./ServiceScriptsPanel.js").then((m) => ({ default: m.ServiceScriptsPanel })));
+const ResourcesPanel = lazy(() => import("./ResourcesPanel.js").then((m) => ({ default: m.ResourcesPanel })));
 const Console = lazy(() => import("./ServiceConsole.js"));
 export type ServiceTab =
   | "overview"
@@ -85,32 +99,158 @@ export const serviceTabs: { id: ServiceTab; label: string }[] = [
   { id: "console", label: "Console" },
 ];
 
+export interface ServiceSecuritySearchState {
+  sev?: VulnerabilitySeverity;
+  fixable?: boolean;
+  q?: string;
+  sort?: SecurityAdvisorySortField;
+  dir?: SecuritySortDirection;
+}
+
 export function ServiceConfigurationPanel({
   service,
   tab,
   admin,
   canWrite = admin,
+  securitySearch,
+  onSecuritySearchChange,
 }: {
   service: Service;
   tab: ServiceTab;
   admin: boolean;
   canWrite?: boolean;
+  securitySearch?: ServiceSecuritySearchState;
+  onSecuritySearchChange?: (patch: Partial<ServiceSecuritySearchState>) => void;
 }) {
-  if (tab === "source") return <SourcePanel service={service} admin={admin} />;
-  if (tab === "security") return <ServiceSecurityPanel service={service} canWrite={canWrite} />;
-  if (tab === "backups") return (service.kind ?? "app") === "app"
-    ? <VolumeBackupSettings service={service} canWrite={canWrite} admin={admin} />
-    : <>
-      {canWrite && <DatabaseTransfer service={service} admin={admin} />}
-      <BackupSettings service={service} canWrite={canWrite} admin={admin} />
-    </>;
-  if (tab === "environment") return <EnvironmentPanel service={service} />;
-  if (tab === "domains") return <DomainsRedirectsPanel service={service} canWrite={canWrite} admin={admin} />;
-  if (tab === "scripts") return <ServiceScriptsPanel service={service} canWrite={canWrite} />;
-  if (tab === "storage")
-    return <StoragePanel service={service} admin={admin} />;
-  if (tab === "resources") return <ResourcesPanel service={service} canWrite={canWrite} />;
-  if (tab === "logs") return <RuntimeLogsViewer service={service} />;
+  const client = useQueryClient();
+  const deploy = useMutation({
+    mutationFn: () =>
+      api<Action>(`/services/${service.id}/deploy`, {
+        method: "POST",
+        body: {},
+        idempotent: true,
+      }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["service", service.id] });
+      void client.invalidateQueries({ queryKey: ["services", service.projectId] });
+      void client.invalidateQueries({ queryKey: ["actions"] });
+      void client.invalidateQueries({ queryKey: ["configuration-changes", service.id] });
+    },
+  });
+  useEffect(() => {
+    deploy.reset();
+  }, [service.id, tab]);
+
+  const handleDeploy = canWrite ? () => deploy.mutate() : undefined;
+  const deployNotice = deploy.error ? <FeatureError error={deploy.error} /> : null;
+  const sectionFallback = (
+    <div className="surface loading-surface">
+      <FeatureLoading label="Loading section" />
+    </div>
+  );
+  if (tab === "source") {
+    return (
+      <>
+        {deployNotice}
+        <Suspense fallback={sectionFallback}>
+          <SourcePanel
+            service={service}
+            admin={admin}
+            onDeploy={handleDeploy}
+            deployPending={deploy.isPending}
+          />
+        </Suspense>
+      </>
+    );
+  }
+  if (tab === "security") {
+    return (
+      <Suspense fallback={sectionFallback}>
+        <ServiceSecurityPanel
+          service={service}
+          canWrite={canWrite}
+          initialSeverity={securitySearch?.sev}
+          initialFixableOnly={securitySearch?.fixable}
+          initialQuery={securitySearch?.q}
+          initialSortBy={securitySearch?.sort}
+          initialSortDir={securitySearch?.dir}
+          onSecuritySearchChange={onSecuritySearchChange}
+        />
+      </Suspense>
+    );
+  }
+  if (tab === "backups") {
+    return (
+      <Suspense fallback={sectionFallback}>
+        {(service.kind ?? "app") === "app"
+          ? <VolumeBackupSettings service={service} canWrite={canWrite} admin={admin} />
+          : <DatabaseBackupsSection service={service} canWrite={canWrite} admin={admin} />}
+      </Suspense>
+    );
+  }
+  if (tab === "environment") {
+    return (
+      <>
+        {deployNotice}
+        <EnvironmentPanel
+          service={service}
+          canWrite={canWrite}
+          onDeploy={handleDeploy}
+          deployPending={deploy.isPending}
+        />
+      </>
+    );
+  }
+  if (tab === "domains") {
+    return (
+      <Suspense fallback={sectionFallback}>
+        <DomainsRedirectsPanel service={service} canWrite={canWrite} admin={admin} />
+      </Suspense>
+    );
+  }
+  if (tab === "scripts") {
+    return (
+      <Suspense fallback={sectionFallback}>
+        <ServiceScriptsPanel service={service} canWrite={canWrite} />
+      </Suspense>
+    );
+  }
+  if (tab === "storage") {
+    return (
+      <>
+        {deployNotice}
+        <StoragePanel
+          service={service}
+          admin={admin}
+          canWrite={canWrite}
+          onDeploy={handleDeploy}
+          deployPending={deploy.isPending}
+        />
+      </>
+    );
+  }
+  if (tab === "resources") {
+    return (
+      <>
+        {deployNotice}
+        <Suspense fallback={sectionFallback}>
+          <ResourcesPanel
+            service={service}
+            canWrite={canWrite}
+            onDeploy={handleDeploy}
+            deployPending={deploy.isPending}
+          />
+        </Suspense>
+      </>
+    );
+  }
+  if (tab === "logs") {
+    return (
+      <Suspense fallback={sectionFallback}>
+        <RuntimeLogsViewer service={service} />
+      </Suspense>
+    );
+  }
   if (tab === "console")
     return (
       <TerminalBoundary key={service.id}>
@@ -127,7 +267,6 @@ export function ServiceConfigurationPanel({
     );
   return null;
 }
-
 
 interface SecretRow {
   id: string;
@@ -147,194 +286,663 @@ const secretRows = (variables: EnvironmentVariable[] = []): SecretRow[] =>
       replace: !entry.secretRef,
     }));
 
-function EnvironmentPanel({ service }: { service: Service }) {
-  const [text, setText] = useState(
-    formatEnvironment(service.environment ?? []),
+function serializeSecretRows(rows: readonly SecretRow[]): string {
+  return JSON.stringify(
+    rows.map((row) => ({
+      name: row.name.trim(),
+      secretRef: row.secretRef ?? "",
+      replace: row.replace,
+      value: row.replace ? row.value : "",
+    })),
   );
-  const [secrets, setSecrets] = useState<SecretRow[]>(() =>
-    secretRows(service.environment),
-  );
+}
+
+function appendPlainVariable(currentText: string, name: string, value: string): string {
+  const formattedLine = formatEnvironment([{ name, value, secret: false }]);
+  const existing = currentText.trimEnd();
+  return existing ? `${existing}\n${formattedLine}` : formattedLine;
+}
+
+function EnvironmentPanel({
+  service,
+  canWrite = true,
+  onDeploy,
+  deployPending = false,
+}: {
+  service: Service;
+  canWrite?: boolean;
+  onDeploy?: () => void;
+  deployPending?: boolean;
+}) {
+  const isApp = (service.kind ?? "app") === "app";
+  const initialText = formatEnvironment(service.environment ?? []);
+  const initialSecretsSnapshot = serializeSecretRows(secretRows(service.environment));
+
+  const [text, setText] = useState(initialText);
+  const [secrets, setSecrets] = useState<SecretRow[]>(() => secretRows(service.environment));
   const [validation, setValidation] = useState<Error | null>(null);
-  const save = useServiceSave(service);
+  const [revealedValues, setRevealedValues] = useState<Record<string, string>>({});
+  const [loadingSecretId, setLoadingSecretId] = useState<string | null>(null);
+  const [revealError, setRevealError] = useState<Error | null>(null);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkText, setBulkText] = useState("");
+  const [bulkAsSecrets, setBulkAsSecrets] = useState(false);
+  const [bulkError, setBulkError] = useState<Error | null>(null);
+
+  const { copiedKey, failedKey, announcement, copyValue, reportFailure } = useCopyFeedback();
+
+  const dirty =
+    text !== initialText || serializeSecretRows(secrets) !== initialSecretsSnapshot;
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+
+  useDirtyFormGuard(dirty);
+  const save = useServiceSave(service, undefined, dirty);
+
+  const projectEnv = useQuery({
+    queryKey: ["project-env", service.projectId],
+    queryFn: () =>
+      api<{ variables: ProjectEnvVariable[] }>(`/projects/${service.projectId}/env`),
+    enabled: isApp,
+  });
+
+  useEffect(() => {
+    setRevealedValues({});
+    setLoadingSecretId(null);
+    setRevealError(null);
+    if (!dirtyRef.current) {
+      setText(formatEnvironment(service.environment ?? []));
+      setSecrets(secretRows(service.environment));
+      setValidation(null);
+    }
+  }, [service.id, service.revision]);
+
+  const parsedPlainEntries = useMemo(() => {
+    try {
+      return parseEnvironment(text);
+    } catch {
+      return null;
+    }
+  }, [text]);
+
+  const definedServiceVarNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const row of secrets) {
+      const name = row.name.trim();
+      if (name) names.add(name);
+    }
+    for (const rawLine of text.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const clean = trimmed.replace(/^export\s+/, "");
+      const eq = clean.indexOf("=");
+      if (eq > 0) {
+        const name = clean.slice(0, eq).trim();
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) names.add(name);
+      }
+    }
+    return names;
+  }, [text, secrets]);
+
   const update = (id: string, patch: Partial<SecretRow>) =>
     setSecrets((rows) =>
       rows.map((row) => (row.id === id ? { ...row, ...patch } : row)),
     );
-  return (
-    <form
-      className="surface configuration-card feature-wide"
-      onChange={() => {
-        save.reset();
-        setValidation(null);
-      }}
-      onSubmit={(event) => {
-        event.preventDefault();
-        try {
-          const entries = secrets.map((row) => ({
-            name: row.name,
-            secret: true,
-            ...(row.replace
-              ? { value: row.value }
-              : { secretRef: row.secretRef }),
-          }));
-          const environment = combineEnvironment(text, entries);
-          save.mutate(
-            { environment },
-            {
-              onSuccess: (value) => {
-                setSecrets(secretRows(value.environment));
-                setText(formatEnvironment(value.environment ?? []));
-              },
-            },
-          );
-        } catch (error) {
-          setValidation(
-            error instanceof Error
-              ? error
-              : new Error("Invalid environment variables."),
-          );
+
+  const revealRowSecret = async (row: SecretRow) => {
+    setLoadingSecretId(row.id);
+    setRevealError(null);
+    try {
+      const response = await api<{ secrets: Record<string, string> }>(
+        `/services/${encodeURIComponent(service.id)}/environment/reveal`,
+        { method: "POST", body: { name: row.name } },
+      );
+      const val = response.secrets[row.name];
+      if (val === undefined) {
+        throw new Error(`Secret ${row.name} could not be retrieved.`);
+      }
+      setRevealedValues((prev) => ({ ...prev, [row.name]: val }));
+      return val;
+    } catch (error) {
+      setRevealError(error instanceof Error ? error : new Error("Unable to reveal secret."));
+      return null;
+    } finally {
+      setLoadingSecretId((current) => (current === row.id ? null : current));
+    }
+  };
+
+  const copyRowSecret = async (row: SecretRow) => {
+    const existing = revealedValues[row.name];
+    if (existing !== undefined) {
+      await copyValue(row.id, existing, row.name);
+      return;
+    }
+    const fetched = await revealRowSecret(row);
+    if (fetched !== null) {
+      await copyValue(row.id, fetched, row.name);
+    } else {
+      reportFailure(row.id, row.name);
+    }
+  };
+
+  const lockPlainVariable = (entry: EnvironmentVariable) => {
+    if (!canWrite) return;
+    save.reset();
+    setValidation(null);
+    const current = parsedPlainEntries ?? [];
+    const remaining = current.filter((item) => item.name !== entry.name);
+    setText(formatEnvironment(remaining));
+    setSecrets((rows) => {
+      const existingIndex = rows.findIndex((row) => row.name.trim() === entry.name);
+      const nextRow: SecretRow = {
+        id: existingIndex >= 0 ? rows[existingIndex]!.id : randomUuid(),
+        name: entry.name,
+        value: entry.value ?? "",
+        replace: true,
+      };
+      if (existingIndex >= 0) {
+        return rows.map((row, idx) => (idx === existingIndex ? nextRow : row));
+      }
+      return [...rows, nextRow];
+    });
+  };
+
+  const unlockSecretRow = async (row: SecretRow) => {
+    if (!canWrite) return;
+    const targetName = row.name.trim();
+    if (!targetName) return;
+    save.reset();
+    setValidation(null);
+    setRevealError(null);
+    let plainValue = row.value;
+    if (row.secretRef && !row.replace) {
+      const cached = revealedValues[row.name];
+      if (cached !== undefined) {
+        plainValue = cached;
+      } else {
+        const fetched = await revealRowSecret(row);
+        if (fetched === null) return;
+        plainValue = fetched;
+      }
+    }
+    setSecrets((rows) => rows.filter((item) => item.id !== row.id));
+    if (parsedPlainEntries) {
+      const filtered = parsedPlainEntries.filter((item) => item.name !== targetName);
+      setText(formatEnvironment([...filtered, { name: targetName, value: plainValue, secret: false }]));
+    } else {
+      setText((current) => appendPlainVariable(current, targetName, plainValue));
+    }
+  };
+
+  const applyBulkImport = (event: React.FormEvent) => {
+    event.preventDefault();
+    setBulkError(null);
+    try {
+      const imported = parseEnvironment(bulkText);
+      if (imported.length === 0) {
+        setBulkError(new Error("Paste one or more KEY=value lines to import."));
+        return;
+      }
+      save.reset();
+      setValidation(null);
+
+      let nextPlain = parsedPlainEntries ? [...parsedPlainEntries] : parseEnvironment(text || "");
+      let nextSecrets = [...secrets];
+
+      for (const item of imported) {
+        if (bulkAsSecrets) {
+          nextPlain = nextPlain.filter((entry) => entry.name !== item.name);
+          const idx = nextSecrets.findIndex((row) => row.name.trim() === item.name);
+          const nextRow: SecretRow = {
+            id: idx >= 0 ? nextSecrets[idx]!.id : randomUuid(),
+            name: item.name,
+            value: item.value ?? "",
+            replace: true,
+          };
+          if (idx >= 0) nextSecrets[idx] = nextRow;
+          else nextSecrets.push(nextRow);
+        } else {
+          nextSecrets = nextSecrets.filter((row) => row.name.trim() !== item.name);
+          const idx = nextPlain.findIndex((entry) => entry.name === item.name);
+          if (idx >= 0) nextPlain[idx] = { name: item.name, value: item.value ?? "", secret: false };
+          else nextPlain.push({ name: item.name, value: item.value ?? "", secret: false });
         }
-      }}
-    >
-      <div className="configuration-intro">
-        <div className="card-heading">
-          <FileCode2 size={19} />
-          <h2>Environment variables</h2>
-        </div>
-        <p>
-          Save variables for the next deployment. Stored secret values are never
-          returned to this editor.
-        </p>
-      </div>
-      <fieldset
-        className="configuration-fields feature-full-width"
-        disabled={save.isPending}
+      }
+
+      setText(formatEnvironment(nextPlain));
+      setSecrets(nextSecrets);
+      setBulkText("");
+      setBulkOpen(false);
+    } catch (error) {
+      setBulkError(error instanceof Error ? error : new Error("Invalid .env input."));
+    }
+  };
+
+  const handleDiscard = () => {
+    save.reset();
+    setValidation(null);
+    setRevealError(null);
+    setRevealedValues({});
+    setText(formatEnvironment(service.environment ?? []));
+    setSecrets(secretRows(service.environment));
+  };
+
+  const inheritedVars = projectEnv.data?.variables ?? [];
+
+  return (
+    <>
+      <form
+        className="surface configuration-card feature-wide"
+        onChange={() => {
+          save.reset();
+          setValidation(null);
+        }}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!canWrite || !dirty) return;
+          try {
+            const entries = secrets.map((row) => ({
+              name: row.name,
+              secret: true,
+              ...(row.replace
+                ? { value: row.value }
+                : { secretRef: row.secretRef }),
+            }));
+            const environment = combineEnvironment(text, entries);
+            save.mutate(
+              { environment },
+              {
+                onSuccess: (value) => {
+                  setSecrets(secretRows(value.environment));
+                  setText(formatEnvironment(value.environment ?? []));
+                  setRevealedValues({});
+                  setRevealError(null);
+                },
+              },
+            );
+          } catch (error) {
+            setValidation(
+              error instanceof Error
+                ? error
+                : new Error("Invalid environment variables."),
+            );
+          }
+        }}
       >
-        <label>
-          Variables
-          <textarea
-            className="mono environment-editor"
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            rows={9}
-            spellCheck={false}
-            placeholder={"APP_ENV=production\nPORT=3000"}
-          />
-          <small>
-            One KEY=value per line. Blank lines and # comments are allowed. No
-            variable expansion or export prefix. Double-quoted values support
-            JSON escapes such as {String.raw`\n`}. Raw multiline blocks are not
-            supported.
-          </small>
-        </label>
-        <div className="feature-section-heading">
-          <div>
-            <h3>Encrypted secrets</h3>
-            <p>
-              Keep an existing value, explicitly replace it, or remove its row.
-            </p>
+        <span className="sv-sr-only" role="status" aria-live="polite">
+          {announcement}
+        </span>
+        <div className="configuration-intro">
+          <div className="card-heading">
+            <FileCode2 size={19} />
+            <h2>Environment variables</h2>
           </div>
-          <button
-            type="button"
-            className="button button-small"
-            onClick={() =>
-              setSecrets((rows) => [
-                ...rows,
-                { id: randomUuid(), name: "", value: "", replace: true },
-              ])
-            }
-          >
-            <Plus size={15} />
-            Add secret
-          </button>
-        </div>
-        {secrets.length ? (
-          <div className="secret-rows">
-            {secrets.map((row) => (
-              <div className="secret-row" key={row.id}>
-                <div className="secret-row-fields">
-                  <label>
-                    Variable name
-                    <input
-                      className="mono"
-                      value={row.name}
-                      onChange={(event) =>
-                        update(row.id, { name: event.target.value })
-                      }
-                      placeholder="API_KEY"
-                      pattern="[A-Za-z_][A-Za-z0-9_]*"
-                      required
-                    />
-                  </label>
-                  <label>
-                    {row.secretRef && !row.replace
-                      ? "Saved value"
-                      : "Secret value"}
-                    <input
-                      type="password"
-                      value={row.value}
-                      onChange={(event) =>
-                        update(row.id, { value: event.target.value })
-                      }
-                      disabled={!row.replace}
-                      autoComplete="new-password"
-                      placeholder={
-                        row.secretRef && !row.replace
-                          ? "Stored encrypted"
-                          : "Enter a secret value"
-                      }
-                      required={!row.secretRef}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    className="icon-button remove-row"
-                    aria-label={`Remove secret ${row.name || "row"}`}
-                    onClick={() =>
-                      setSecrets((rows) =>
-                        rows.filter((item) => item.id !== row.id),
-                      )
-                    }
-                  >
-                    <Trash2 size={17} />
-                  </button>
-                </div>
-                {row.secretRef ? (
-                  <label className="checkbox-label">
-                    <input
-                      type="checkbox"
-                      checked={row.replace}
-                      onChange={(event) =>
-                        update(row.id, {
-                          replace: event.target.checked,
-                          value: "",
-                        })
-                      }
-                    />
-                    Replace the stored value
-                  </label>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="feature-empty-copy">
-            No encrypted environment secrets configured.
+          <p>
+            Save variables for the next deployment. Stored secrets stay encrypted at rest and can be revealed on demand.
           </p>
-        )}
-        <FeatureError error={validation ?? save.error} />
-      </fieldset>
-      <SaveFooter pending={save.isPending} saved={save.isSuccess} />
-    </form>
+        </div>
+        <fieldset
+          className="configuration-fields feature-full-width"
+          disabled={save.isPending || !canWrite}
+        >
+          {isApp ? (
+            <details className="sv-inherited-env-panel">
+              <summary className="sv-inherited-env-summary">
+                <span>Inherited from project ({inheritedVars.length})</span>
+                <span className="sv-inherited-env-hint">
+                  Shared variables apply automatically unless overridden below
+                </span>
+              </summary>
+              <div className="sv-inherited-env-body">
+                {projectEnv.isPending ? (
+                  <FeatureLoading label="Loading shared project variables" />
+                ) : projectEnv.error ? (
+                  <FeatureError error={projectEnv.error} />
+                ) : inheritedVars.length > 0 ? (
+                  <ul className="sv-inherited-env-list">
+                    {inheritedVars.map((variable) => {
+                      const overridden = definedServiceVarNames.has(variable.name);
+                      return (
+                        <li key={variable.name} className="sv-inherited-env-row">
+                          <span className="sv-inherited-env-key mono">{variable.name}</span>
+                          <span className="sv-inherited-env-val mono">
+                            {variable.secret ? "Encrypted secret" : variable.value ?? ""}
+                          </span>
+                          {overridden ? (
+                            <StatusPill tone="warning">Overridden by service</StatusPill>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <p className="feature-empty-copy">
+                    No shared project variables configured yet.
+                  </p>
+                )}
+                <div className="sv-inherited-env-footer">
+                  <Link
+                    className="button button-small"
+                    to="/projects/$projectId"
+                    params={{ projectId: service.projectId }}
+                    search={{ tab: "environment" }}
+                  >
+                    <ExternalLink size={14} aria-hidden="true" />
+                    Manage project variables
+                  </Link>
+                </div>
+              </div>
+            </details>
+          ) : null}
+
+          <div className="sv-env-editor-head">
+            <span>Plain variables</span>
+            {canWrite ? (
+              <button
+                type="button"
+                className="button button-small"
+                onClick={() => {
+                  setBulkError(null);
+                  setBulkOpen(true);
+                }}
+              >
+                <ClipboardPaste size={14} aria-hidden="true" />
+                Bulk paste .env
+              </button>
+            ) : null}
+          </div>
+          <label>
+            Variables
+            <textarea
+              className="mono environment-editor"
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              rows={9}
+              spellCheck={false}
+              placeholder={"APP_ENV=production\nPORT=3000"}
+            />
+            <small>
+              One KEY=value per line. Optional leading export prefix, blank lines, and # comments are allowed. Double-quoted values support JSON escapes such as {String.raw`\n`}.
+            </small>
+          </label>
+
+          {parsedPlainEntries && parsedPlainEntries.length > 0 && canWrite ? (
+            <div className="sv-plain-lock-bar" aria-label="Convert plain variables to secrets">
+              <span className="sv-plain-lock-title">Convert variable to encrypted secret:</span>
+              <div className="sv-plain-lock-chips">
+                {parsedPlainEntries.map((entry) => (
+                  <button
+                    key={entry.name}
+                    type="button"
+                    className="sv-plain-lock-chip"
+                    title={`Encrypt ${entry.name} as secret`}
+                    onClick={() => lockPlainVariable(entry)}
+                  >
+                    <Lock size={12} aria-hidden="true" />
+                    <span className="mono">{entry.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="feature-section-heading">
+            <div>
+              <h3>Encrypted secrets</h3>
+              <p>
+                Keep an existing value, reveal or copy it, toggle secret lock, replace it, or remove its row.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="button button-small"
+              onClick={() =>
+                setSecrets((rows) => [
+                  ...rows,
+                  { id: randomUuid(), name: "", value: "", replace: true },
+                ])
+              }
+            >
+              <Plus size={15} />
+              Add secret
+            </button>
+          </div>
+          {secrets.length ? (
+            <div className="secret-rows">
+              {secrets.map((row) => {
+                const stored = Boolean(row.secretRef && !row.replace);
+                const revealedValue = stored ? revealedValues[row.name] : undefined;
+                const isRevealed = revealedValue !== undefined;
+                const isCopied = copiedKey === row.id;
+                const isFailed = failedKey === row.id;
+                return (
+                <div className="secret-row" key={row.id}>
+                  <div className="secret-row-fields">
+                    <label>
+                      Variable name
+                      <input
+                        className="mono"
+                        value={row.name}
+                        onChange={(event) =>
+                          update(row.id, { name: event.target.value })
+                        }
+                        placeholder="API_KEY"
+                        pattern="[A-Za-z_][A-Za-z0-9_]*"
+                        required
+                      />
+                    </label>
+                    <label>
+                      {stored
+                        ? "Saved value"
+                        : "Secret value"}
+                      <input
+                        type={isRevealed ? "text" : "password"}
+                        className={isRevealed ? "mono" : undefined}
+                        value={isRevealed ? revealedValue : row.value}
+                        readOnly={isRevealed}
+                        onChange={(event) => {
+                          if (!isRevealed) update(row.id, { value: event.target.value });
+                        }}
+                        disabled={stored && !isRevealed}
+                        autoComplete="new-password"
+                        placeholder={
+                          stored
+                            ? "Stored encrypted"
+                            : "Enter a secret value"
+                        }
+                        required={!row.secretRef}
+                      />
+                    </label>
+                    <div className="secret-row-actions">
+                      {stored && canWrite ? (
+                        <>
+                          <button
+                            type="button"
+                            className="icon-button secret-row-btn"
+                            aria-label={isRevealed ? `Hide secret ${row.name || "row"}` : `Reveal secret ${row.name || "row"}`}
+                            title={isRevealed ? "Hide secret" : "Reveal secret"}
+                            disabled={loadingSecretId === row.id}
+                            onClick={() => {
+                              if (isRevealed) {
+                                setRevealedValues((prev) => {
+                                  const next = { ...prev };
+                                  delete next[row.name];
+                                  return next;
+                                });
+                              } else {
+                                void revealRowSecret(row);
+                              }
+                            }}
+                          >
+                            {isRevealed ? (
+                              <EyeOff size={16} aria-hidden="true" />
+                            ) : (
+                              <Eye size={16} aria-hidden="true" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-button secret-row-btn"
+                            data-copied={isCopied ? "" : undefined}
+                            data-failed={isFailed ? "" : undefined}
+                            aria-label={`Copy secret ${row.name || "row"}`}
+                            title={isCopied ? "Copied" : isFailed ? "Copy failed" : "Copy secret"}
+                            onClick={() => void copyRowSecret(row)}
+                          >
+                            {isCopied ? (
+                              <Check size={16} aria-hidden="true" />
+                            ) : (
+                              <Copy size={16} aria-hidden="true" />
+                            )}
+                          </button>
+                        </>
+                      ) : null}
+                      {canWrite ? (
+                        <button
+                          type="button"
+                          className="icon-button secret-row-btn"
+                          aria-label={`Convert secret ${row.name || "row"} to plain variable`}
+                          title="Convert to plain variable"
+                          disabled={loadingSecretId === row.id || !row.name.trim()}
+                          onClick={() => void unlockSecretRow(row)}
+                        >
+                          <LockOpen size={16} aria-hidden="true" />
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="icon-button remove-row"
+                        aria-label={`Remove secret ${row.name || "row"}`}
+                        onClick={() =>
+                          setSecrets((rows) =>
+                            rows.filter((item) => item.id !== row.id),
+                          )
+                        }
+                      >
+                        <Trash2 size={17} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                  {row.secretRef ? (
+                    <label className="checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={row.replace}
+                        onChange={(event) => {
+                          const checked = event.target.checked;
+                          if (checked) {
+                            setRevealedValues((prev) => {
+                              const next = { ...prev };
+                              delete next[row.name];
+                              return next;
+                            });
+                          }
+                          update(row.id, {
+                            replace: checked,
+                            value: "",
+                          });
+                        }}
+                      />
+                      Replace the stored value
+                    </label>
+                  ) : null}
+                </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="feature-empty-copy">
+              No encrypted environment secrets configured.
+            </p>
+          )}
+          <FeatureError error={validation ?? revealError ?? save.error} />
+        </fieldset>
+        {canWrite ? (
+          <SaveFooter
+            pending={save.isPending}
+            saved={save.isSuccess}
+            disabled={!dirty}
+            dirty={dirty}
+            onDiscard={handleDiscard}
+            onDeploy={onDeploy}
+            deployPending={deployPending}
+          />
+        ) : null}
+      </form>
+      {bulkOpen ? (
+        <FeatureModal
+          title="Bulk paste .env variables"
+          description="Paste KEY=value lines (including optional export prefix, quotes, and # comments) to add or update variables in this form."
+          onClose={() => setBulkOpen(false)}
+        >
+          <form onSubmit={applyBulkImport}>
+            <label>
+              .env snippet
+              <textarea
+                className="mono environment-editor"
+                rows={8}
+                spellCheck={false}
+                value={bulkText}
+                onChange={(event) => {
+                  setBulkError(null);
+                  setBulkText(event.target.value);
+                }}
+                placeholder={"export APP_ENV=production\nAPI_KEY=\"secret-token\""}
+              />
+            </label>
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={bulkAsSecrets}
+                onChange={(event) => setBulkAsSecrets(event.target.checked)}
+              />
+              Import pasted variables as encrypted secrets
+            </label>
+            <FeatureError error={bulkError} />
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="button"
+                onClick={() => setBulkOpen(false)}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="button button-primary">
+                Apply .env entries
+              </button>
+            </div>
+          </form>
+        </FeatureModal>
+      ) : null}
+    </>
+  );
+}
+
+function serializeMounts(mounts: readonly MountConfig[] = []): string {
+  return JSON.stringify(
+    mounts.map((mount) => ({
+      type: mount.type,
+      name: mount.name,
+      target: mount.target,
+      readOnly: mount.type === "file" ? true : Boolean(mount.readOnly),
+      ...(mount.type === "file" ? { content: mount.content ?? "" } : {}),
+      ...(mount.type === "bind" ? { source: mount.source ?? "" } : {}),
+    })),
   );
 }
 
 function StoragePanel({
   service,
   admin,
+  canWrite = true,
+  onDeploy,
+  deployPending = false,
 }: {
   service: Service;
   admin: boolean;
+  canWrite?: boolean;
+  onDeploy?: () => void;
+  deployPending?: boolean;
 }) {
   const [mounts, setMounts] = useState<(MountConfig & { rowId: string })[]>(
     () =>
@@ -343,24 +951,67 @@ function StoragePanel({
         rowId: randomUuid(),
       })),
   );
-  const save = useServiceSave(service);
+  const initialMountsSnapshot = serializeMounts(service.mounts ?? []);
+  const currentMountsSnapshot = serializeMounts(mounts);
+  const dirty = currentMountsSnapshot !== initialMountsSnapshot;
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+
+  useDirtyFormGuard(dirty);
+  const save = useServiceSave(service, undefined, dirty);
+
+  useEffect(() => {
+    if (!dirtyRef.current) {
+      setMounts(
+        (service.mounts ?? []).map((mount) => ({
+          ...mount,
+          rowId: randomUuid(),
+        })),
+      );
+    }
+  }, [service.id, service.revision]);
+
   const update = (id: string, patch: Partial<MountConfig>) =>
     setMounts((rows) =>
       rows.map((row) => (row.rowId === id ? { ...row, ...patch } : row)),
     );
+
+  const handleDiscard = () => {
+    save.reset();
+    setMounts(
+      (service.mounts ?? []).map((mount) => ({
+        ...mount,
+        rowId: randomUuid(),
+      })),
+    );
+  };
+
   return (
     <form
       className="surface configuration-card feature-wide"
       onChange={() => save.reset()}
       onSubmit={(event) => {
         event.preventDefault();
-        save.mutate({
-          mounts: mounts.map(({ rowId, ...mount }) =>
-            mount.type === "file"
-              ? { ...mount, content: mount.content ?? "", readOnly: true }
-              : mount,
-          ),
-        });
+        if (!canWrite || !dirty) return;
+        save.mutate(
+          {
+            mounts: mounts.map(({ rowId, ...mount }) =>
+              mount.type === "file"
+                ? { ...mount, content: mount.content ?? "", readOnly: true }
+                : mount,
+            ),
+          },
+          {
+            onSuccess: (updated) => {
+              setMounts(
+                (updated.mounts ?? []).map((mount) => ({
+                  ...mount,
+                  rowId: randomUuid(),
+                })),
+              );
+            },
+          },
+        );
       }}
     >
       <div className="configuration-intro">
@@ -375,7 +1026,7 @@ function StoragePanel({
       </div>
       <fieldset
         className="configuration-fields feature-full-width"
-        disabled={save.isPending}
+        disabled={save.isPending || !canWrite}
       >
         {mounts.map((row) => (
           <div className="mount-editor" key={row.rowId}>
@@ -524,7 +1175,17 @@ function StoragePanel({
         </button>
         <FeatureError error={save.error} />
       </fieldset>
-      <SaveFooter pending={save.isPending} saved={save.isSuccess} />
+      {canWrite ? (
+        <SaveFooter
+          pending={save.isPending}
+          saved={save.isSuccess}
+          disabled={!dirty}
+          dirty={dirty}
+          onDiscard={handleDiscard}
+          onDeploy={onDeploy}
+          deployPending={deployPending}
+        />
+      ) : null}
     </form>
   );
 }
@@ -537,12 +1198,33 @@ export function ServiceMetricsPanel({ service }: { service: Service }) {
   );
 }
 
+function buildInternalDatabaseUrl(
+  kind: Service["kind"],
+  info: ConnectionInfo,
+  secretPassword: string,
+): string {
+  const scheme =
+    kind === "postgres"
+      ? "postgresql"
+      : kind === "redis"
+        ? "redis"
+        : kind === "mongodb"
+          ? "mongodb"
+          : "mysql";
+  const address = info.host.includes(":") && !info.host.startsWith("[") ? `[${info.host}]` : info.host;
+  const suffix = kind === "mongodb" ? "?authSource=admin" : "";
+  return `${scheme}://${encodeURIComponent(info.user)}:${encodeURIComponent(secretPassword)}@${address}:${info.port}/${encodeURIComponent(info.database)}${suffix}`;
+}
+
 export function DatabaseConnection({ service, admin, canWrite }: { service: Service; admin: boolean; canWrite: boolean }) {
   const client = useQueryClient();
   const [visible, setVisible] = useState(false);
   const [revealed, setRevealed] = useState<ConnectionInfo | null>(null);
   const [rotateOpen, setRotateOpen] = useState(false);
   const [customPassword, setCustomPassword] = useState("");
+  const [copySecretBusy, setCopySecretBusy] = useState<"password" | "url" | null>(null);
+  const [copyError, setCopyError] = useState<Error | null>(null);
+  const { copiedKey, failedKey, announcement, copyValue, reportFailure } = useCopyFeedback();
   const connection = useQuery({
     queryKey: ["connection", service.id, service.deployedRevision],
     queryFn: () => api<ConnectionInfo>(`/services/${service.id}/connection`),
@@ -578,6 +1260,7 @@ export function DatabaseConnection({ service, admin, canWrite }: { service: Serv
   useEffect(() => {
     setVisible(false);
     setRevealed(null);
+    setCopyError(null);
   }, [service.deployedRevision]);
   useEffect(() => {
     if (!visible) return;
@@ -588,36 +1271,133 @@ export function DatabaseConnection({ service, admin, canWrite }: { service: Serv
     return () => clearTimeout(timeout);
   }, [visible]);
   const password = visible && canWrite && (revealed?.deployedRevision === undefined || revealed.deployedRevision === service.deployedRevision) ? revealed?.password : undefined;
+
+  const copyRevealedCredential = async (target: "password" | "url") => {
+    if (!connection.data || !canWrite) return;
+    setCopyError(null);
+    const key = target === "password" ? "db-password" : "db-internal-url";
+    const label = target === "password" ? "Database password" : "Internal connection URL";
+
+    if (password !== undefined) {
+      const valueToCopy =
+        target === "password"
+          ? password
+          : buildInternalDatabaseUrl(service.kind, connection.data, password);
+      await copyValue(key, valueToCopy, label);
+      return;
+    }
+
+    setCopySecretBusy(target);
+    try {
+      const revealedInfo = await api<ConnectionInfo>(`/services/${service.id}/connection/reveal`, {
+        method: "POST",
+        body: {},
+      });
+      if (!revealedInfo.password) {
+        throw new Error("Database password could not be retrieved.");
+      }
+      const valueToCopy =
+        target === "password"
+          ? revealedInfo.password
+          : buildInternalDatabaseUrl(service.kind, revealedInfo, revealedInfo.password);
+      await copyValue(key, valueToCopy, label);
+    } catch (error) {
+      reportFailure(key, label);
+      setCopyError(error instanceof Error ? error : new Error("Failed to copy database credential."));
+    } finally {
+      setCopySecretBusy((current) => (current === target ? null : current));
+    }
+  };
+
   return (
     <section className="surface details-card">
+      <span className="sv-sr-only" role="status" aria-live="polite">
+        {announcement}
+      </span>
       <div className="card-heading">
         <Database size={18} />
         <h2>Database connection</h2>
       </div>
-      <FeatureError error={connection.error ?? reveal.error} />
+      <FeatureError error={connection.error ?? reveal.error ?? copyError} />
       {connection.isPending ? (
         <FeatureLoading label="Loading connection details" />
       ) : connection.data ? (
         <>
           <div className="detail-row">
             <span>Internal hostname</span>
-            <strong className="mono">{connection.data.host}</strong>
+            <div className="sv-detail-copy-value">
+              <strong className="mono">{connection.data.host}</strong>
+              <button
+                type="button"
+                className="icon-button secret-row-btn"
+                data-copied={copiedKey === "db-host" ? "" : undefined}
+                data-failed={failedKey === "db-host" ? "" : undefined}
+                aria-label="Copy internal hostname"
+                title={copiedKey === "db-host" ? "Copied" : "Copy internal hostname"}
+                onClick={() => void copyValue("db-host", connection.data.host, "Internal hostname")}
+              >
+                {copiedKey === "db-host" ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+              </button>
+            </div>
           </div>
           <div className="detail-row">
             <span>Port</span>
-            <strong className="mono">{connection.data.port}</strong>
+            <div className="sv-detail-copy-value">
+              <strong className="mono">{connection.data.port}</strong>
+              <button
+                type="button"
+                className="icon-button secret-row-btn"
+                data-copied={copiedKey === "db-port" ? "" : undefined}
+                data-failed={failedKey === "db-port" ? "" : undefined}
+                aria-label="Copy port"
+                title={copiedKey === "db-port" ? "Copied" : "Copy port"}
+                onClick={() => void copyValue("db-port", String(connection.data.port), "Port")}
+              >
+                {copiedKey === "db-port" ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+              </button>
+            </div>
           </div>
           <div className="detail-row">
             <span>Database</span>
-            <strong className="mono">
-              {connection.data.database || "Not applicable"}
-            </strong>
+            <div className="sv-detail-copy-value">
+              <strong className="mono">
+                {connection.data.database || "Not applicable"}
+              </strong>
+              {connection.data.database ? (
+                <button
+                  type="button"
+                  className="icon-button secret-row-btn"
+                  data-copied={copiedKey === "db-name" ? "" : undefined}
+                  data-failed={failedKey === "db-name" ? "" : undefined}
+                  aria-label="Copy database name"
+                  title={copiedKey === "db-name" ? "Copied" : "Copy database name"}
+                  onClick={() => void copyValue("db-name", connection.data.database, "Database")}
+                >
+                  {copiedKey === "db-name" ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+                </button>
+              ) : null}
+            </div>
           </div>
           <div className="detail-row">
             <span>Username</span>
-            <strong className="mono">
-              {connection.data.user || "Not applicable"}
-            </strong>
+            <div className="sv-detail-copy-value">
+              <strong className="mono">
+                {connection.data.user || "Not applicable"}
+              </strong>
+              {connection.data.user ? (
+                <button
+                  type="button"
+                  className="icon-button secret-row-btn"
+                  data-copied={copiedKey === "db-user" ? "" : undefined}
+                  data-failed={failedKey === "db-user" ? "" : undefined}
+                  aria-label="Copy username"
+                  title={copiedKey === "db-user" ? "Copied" : "Copy username"}
+                  onClick={() => void copyValue("db-user", connection.data.user, "Username")}
+                >
+                  {copiedKey === "db-user" ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+                </button>
+              ) : null}
+            </div>
           </div>
           <div className="connection-password">
             <label>
@@ -630,6 +1410,30 @@ export function DatabaseConnection({ service, admin, canWrite }: { service: Serv
                 aria-label="Database password"
               />
             </label>
+            {canWrite && (
+              <button
+                className="button button-small"
+                type="button"
+                data-copied={copiedKey === "db-password" ? "" : undefined}
+                data-failed={failedKey === "db-password" ? "" : undefined}
+                disabled={copySecretBusy === "password"}
+                onClick={() => void copyRevealedCredential("password")}
+              >
+                {copySecretBusy === "password" ? (
+                  <FeatureLoading label="Copying" />
+                ) : copiedKey === "db-password" ? (
+                  <>
+                    <Check size={15} />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy size={15} />
+                    Copy
+                  </>
+                )}
+              </button>
+            )}
             {canWrite && <button
               className="button button-small"
               type="button"
@@ -695,7 +1499,33 @@ export function DatabaseConnection({ service, admin, canWrite }: { service: Serv
               </form>
             </FeatureModal>
           ) : null}
-          {canWrite && <DatabaseConnectionString label="Internal connection URL" kind={service.kind} connection={connection.data} host={connection.data.host} port={connection.data.port} password={password} />}
+          {canWrite && (
+            <div className="sv-connection-string-row">
+              <DatabaseConnectionString label="Internal connection URL" kind={service.kind} connection={connection.data} host={connection.data.host} port={connection.data.port} password={password} />
+              <button
+                type="button"
+                className="button button-small"
+                data-copied={copiedKey === "db-internal-url" ? "" : undefined}
+                data-failed={failedKey === "db-internal-url" ? "" : undefined}
+                disabled={copySecretBusy === "url"}
+                onClick={() => void copyRevealedCredential("url")}
+              >
+                {copySecretBusy === "url" ? (
+                  <FeatureLoading label="Copying" />
+                ) : copiedKey === "db-internal-url" ? (
+                  <>
+                    <Check size={15} />
+                    Copied URL
+                  </>
+                ) : (
+                  <>
+                    <Copy size={15} />
+                    Copy URL
+                  </>
+                )}
+              </button>
+            </div>
+          )}
           <p className="feature-helper">
             Use this address inside the project network.{canWrite ? " Revealed credentials are hidden after one minute." : ""}
           </p>
@@ -706,7 +1536,40 @@ export function DatabaseConnection({ service, admin, canWrite }: { service: Serv
   );
 }
 
-function DatabaseTransfer({ service, admin }: { service: Service; admin: boolean }) {
+function DatabaseBackupsSection({ service, canWrite, admin }: { service: Service; canWrite: boolean; admin: boolean }) {
+  const [restoreState, setRestoreState] = useState<{ open: boolean; backupId: string | null }>({ open: false, backupId: null });
+  return <>
+    {canWrite && (
+      <DatabaseTransfer
+        service={service}
+        admin={admin}
+        restoreOpen={restoreState.open}
+        restoreBackupId={restoreState.backupId}
+        onRestoreOpenChange={(open) => setRestoreState((prev) => ({ open, backupId: open ? prev.backupId : null }))}
+      />
+    )}
+    <BackupSettings
+      service={service}
+      canWrite={canWrite}
+      admin={admin}
+      onRestoreBackup={canWrite ? (backup) => setRestoreState({ open: true, backupId: backup.id }) : undefined}
+    />
+  </>;
+}
+
+function DatabaseTransfer({
+  service,
+  admin,
+  restoreOpen,
+  restoreBackupId,
+  onRestoreOpenChange,
+}: {
+  service: Service;
+  admin: boolean;
+  restoreOpen?: boolean;
+  restoreBackupId?: string | null;
+  onRestoreOpenChange?: (open: boolean) => void;
+}) {
   const exportMutation = useMutation({
     mutationFn: async () => {
       const result = await api<{ downloadUrl: string }>(`/services/${service.id}/database-export`, { method: "POST", body: {} });
@@ -736,7 +1599,13 @@ function DatabaseTransfer({ service, admin }: { service: Service; admin: boolean
                 {exportMutation.isPending ? <FeatureLoading label="Preparing export" /> : <><Download size={15} aria-hidden="true" /> Download</>}
               </button>
             </div>
-            <DatabaseRestore service={service} admin={admin} />
+            <DatabaseRestore
+              service={service}
+              admin={admin}
+              open={restoreOpen}
+              initialBackupId={restoreBackupId}
+              onOpenChange={onRestoreOpenChange}
+            />
           </div>
           <p className="feature-helper">Exports up to 2 GiB of database data.</p>
         </>}
@@ -903,6 +1772,7 @@ export function ProjectSettings({
   onDeleted: () => void;
 }) {
   const client = useQueryClient();
+  const formId = useId();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description);
@@ -940,42 +1810,95 @@ export function ProjectSettings({
         Project settings
       </button>
       {open ? (
-        <FeatureModal
+        <SideDrawer
+          size="md"
+          icon={<Settings2 size={17} />}
           title="Project settings"
           description="Rename the project or update its description. Runtime resource identities remain stable."
+          dismissible={!update.isPending && !remove.isPending}
           onClose={() => setOpen(false)}
         >
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              update.mutate();
-            }}
-          >
-            <label>
-              Project name
-              <input
-                autoFocus
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                pattern="[a-z0-9][a-z0-9-]*"
-                required
-                maxLength={63}
-              />
-            </label>
-            <label>
-              Description
-              <textarea
-                rows={3}
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                maxLength={500}
-              />
-            </label>
-            <FeatureError error={update.error} />
-            <div className="modal-footer">
+          <div className="sv-side-drawer-body">
+            <div className="sv-side-drawer-block">
+              <div className="sv-side-drawer-block-head">
+                <span className="sv-side-drawer-block-label">General</span>
+              </div>
+              <form
+                id={formId}
+                className="settings-form-fields"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  update.mutate();
+                }}
+              >
+                <label>
+                  Project name
+                  <input
+                    autoFocus
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    pattern="[a-z0-9][a-z0-9-]*"
+                    required
+                    maxLength={63}
+                  />
+                </label>
+                <label>
+                  Description
+                  <textarea
+                    rows={3}
+                    value={description}
+                    onChange={(event) => setDescription(event.target.value)}
+                    maxLength={500}
+                  />
+                </label>
+                <FeatureError error={update.error} />
+              </form>
+            </div>
+            <div className="sv-side-drawer-block">
+              <div className="sv-side-drawer-block-head">
+                <span className="sv-side-drawer-block-label">Danger zone</span>
+              </div>
+              <div className="project-delete-section">
+                <h3>Delete empty project</h3>
+                <p>
+                  {project.serviceCount
+                    ? "Remove all services before deleting this project."
+                    : "This permanently removes the empty project."}
+                </p>
+                {!project.serviceCount ? (
+                  <>
+                    <label>
+                      Type {project.name} to confirm
+                      <input
+                        value={confirmation}
+                        onChange={(event) => setConfirmation(event.target.value)}
+                        autoComplete="off"
+                      />
+                    </label>
+                    <button
+                      className="button button-danger"
+                      type="button"
+                      disabled={confirmation !== project.name || remove.isPending}
+                      onClick={() => remove.mutate()}
+                    >
+                      {remove.isPending ? (
+                        <FeatureLoading label="Deleting" />
+                      ) : (
+                        "Delete project"
+                      )}
+                    </button>
+                    <FeatureError error={remove.error} />
+                  </>
+                ) : null}
+              </div>
+            </div>
+          </div>
+          <div className="sv-side-drawer-footer">
+            <div className="sv-side-drawer-footer-actions">
               <button
                 className="button"
                 type="button"
+                disabled={update.isPending || remove.isPending}
                 onClick={() => setOpen(false)}
               >
                 Cancel
@@ -983,6 +1906,7 @@ export function ProjectSettings({
               <button
                 className="button button-primary"
                 type="submit"
+                form={formId}
                 disabled={update.isPending}
               >
                 {update.isPending ? (
@@ -992,41 +1916,8 @@ export function ProjectSettings({
                 )}
               </button>
             </div>
-          </form>
-          <div className="project-delete-section">
-            <h3>Delete empty project</h3>
-            <p>
-              {project.serviceCount
-                ? "Remove all services before deleting this project."
-                : "This permanently removes the empty project."}
-            </p>
-            {!project.serviceCount ? (
-              <>
-                <label>
-                  Type {project.name} to confirm
-                  <input
-                    value={confirmation}
-                    onChange={(event) => setConfirmation(event.target.value)}
-                    autoComplete="off"
-                  />
-                </label>
-                <button
-                  className="button button-danger"
-                  type="button"
-                  disabled={confirmation !== project.name || remove.isPending}
-                  onClick={() => remove.mutate()}
-                >
-                  {remove.isPending ? (
-                    <FeatureLoading label="Deleting" />
-                  ) : (
-                    "Delete project"
-                  )}
-                </button>
-                <FeatureError error={remove.error} />
-              </>
-            ) : null}
           </div>
-        </FeatureModal>
+        </SideDrawer>
       ) : null}
     </>
   );

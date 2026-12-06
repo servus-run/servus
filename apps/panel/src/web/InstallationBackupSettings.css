@@ -14,6 +14,13 @@
 .installation-backup-details dl{display:grid;gap:10px}.installation-backup-details dt{color:var(--muted)}
 .installation-backup-details dd{margin:4px 0 0;overflow-wrap:anywhere}.installation-backup-details code{white-space:normal;overflow-wrap:anywhere}
 .installation-backup-lookup{margin-block-start:16px}
+.installation-backup-inspect{margin-block-start:20px;display:grid;gap:10px}
+.installation-backup-inspect h4{margin:0;font-size:14px}
+.installation-backup-inspect-result dl{display:grid;gap:10px;margin:0}
+.installation-backup-inspect-result dt{color:var(--muted);font-size:12px}
+.installation-backup-inspect-result dd{margin:4px 0 0;overflow-wrap:anywhere}
+.installation-backup-inspect-hash{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.installation-backup-inspect-hash code{overflow-wrap:anywhere}
 @media(max-width:600px){.installation-backup-history-heading .button{width:auto}}
 @container (width < 680px){
   .installation-backup-history table,.installation-backup-history tbody,.installation-backup-history tr,.installation-backup-history th,.installation-backup-history td{display:block}
@@ -21,9 +28,8 @@
   .installation-backup-history tr{margin-block-end:16px;border:1px solid var(--border);border-radius:8px}
   .installation-backup-history td,.installation-backup-history th{min-width:0;max-width:none;border:0;padding:10px 12px}
   .installation-backup-history th[scope=row]{position:sticky;inset-block-start:0;background:var(--surface);z-index:1}
-  .installation-backup-history td:first-child::before{content:"Created: ";color:var(--muted)}
-  .installation-backup-history td:nth-child(3)::before{content:"Outcome: ";color:var(--muted)}
-  .installation-backup-history td:nth-child(4)::before{content:"Operation details";display:block;color:var(--muted);margin-block-end:8px}
+  .installation-backup-history td[data-label]::before{content:attr(data-label) ": ";color:var(--muted)}
+  .installation-backup-history td[data-label]:nth-child(4)::before{content:attr(data-label);display:block;color:var(--muted);margin-block-end:8px}
   .installation-backup-history summary{max-width:none}
   .installation-backup-details{min-width:0}
 }

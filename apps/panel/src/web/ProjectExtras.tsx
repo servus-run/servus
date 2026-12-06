@@ -1,11 +1,44 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clock, KeyRound, Pencil, Play, Plus, Terminal, Trash2 } from "lucide-react";
-import { describeBackupCron } from "../shared/backups.js";
-import type { Service } from "../shared/types.js";
+import {
+  CheckCircle2,
+  ClipboardPaste,
+  Clock,
+  KeyRound,
+  Pencil,
+  Play,
+  Plus,
+  Rocket,
+  Terminal,
+  Trash2,
+} from "lucide-react";
+import type { Action, Service } from "../shared/types.js";
 import type { ProjectEnvVariable, ProjectScript, ScriptExecutionResult } from "../shared/workspace-extras.js";
-import { api } from "./api.js";
-import { FeatureError, FeatureLoading, FeatureModal } from "./feature-ui.js";
+import { api, errorMessage } from "./api.js";
+import { CronScheduleField, inspectCronSchedule } from "./CronScheduleField.js";
+import { parseEnvironment } from "./environment.js";
+import { FeatureError, FeatureLoading } from "./feature-ui.js";
+import { SideDrawer } from "./SideDrawer.js";
+import { ConfirmDialog } from "./ui/index.js";
+
+interface EnvDraftState {
+  originalName?: string;
+  wasSecret?: boolean;
+  name: string;
+  value: string;
+  secret: boolean;
+}
+
+interface ScriptDraftState {
+  id?: string;
+  name: string;
+  description: string;
+  command: string;
+  serviceId: string;
+  hasSchedule: boolean;
+  cronExpression: string;
+  scheduleEnabled: boolean;
+}
 
 export function ProjectExtras({ projectId, services, canWrite }: { projectId: string; services: Service[]; canWrite: boolean }) {
   const client = useQueryClient();
@@ -18,41 +51,101 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
     queryFn: () => api<{ scripts: ProjectScript[] }>(`/projects/${encodeURIComponent(projectId)}/scripts`),
   });
 
-  const [envDraft, setEnvDraft] = useState<{ name: string; value: string; secret: boolean } | null>(null);
+  const [envDraft, setEnvDraft] = useState<EnvDraftState | null>(null);
+  const [envValidationError, setEnvValidationError] = useState<Error | null>(null);
+  const [bulkEnvOpen, setBulkEnvOpen] = useState(false);
+  const [bulkEnvText, setBulkEnvText] = useState("");
+  const [bulkEnvAsSecret, setBulkEnvAsSecret] = useState(false);
+  const [bulkEnvError, setBulkEnvError] = useState<Error | null>(null);
+  const [confirmDeleteEnv, setConfirmDeleteEnv] = useState<string | null>(null);
+  const [envSavedNeedRedeploy, setEnvSavedNeedRedeploy] = useState(false);
+  const [redeployStatus, setRedeployStatus] = useState<{
+    succeeded: number;
+    total: number;
+    errors: string[];
+  } | null>(null);
+
   const saveEnv = useMutation({
     mutationFn: (variables: Array<{ name: string; value?: string; secret: boolean }>) =>
       api<{ variables: ProjectEnvVariable[] }>(`/projects/${encodeURIComponent(projectId)}/env`, { method: "PUT", body: { variables } }),
     onSuccess: () => {
       setEnvDraft(null);
+      setEnvValidationError(null);
+      setBulkEnvOpen(false);
+      setBulkEnvText("");
+      setBulkEnvError(null);
+      setEnvSavedNeedRedeploy(true);
+      setRedeployStatus(null);
       void client.invalidateQueries({ queryKey: ["project-env", projectId] });
     },
   });
   const deleteEnv = useMutation({
     mutationFn: (name: string) =>
       api(`/projects/${encodeURIComponent(projectId)}/env/${encodeURIComponent(name)}`, { method: "DELETE" }),
-    onSuccess: () => void client.invalidateQueries({ queryKey: ["project-env", projectId] }),
+    onSuccess: () => {
+      setConfirmDeleteEnv(null);
+      setEnvSavedNeedRedeploy(true);
+      setRedeployStatus(null);
+      void client.invalidateQueries({ queryKey: ["project-env", projectId] });
+    },
   });
 
-  const [scriptDraft, setScriptDraft] = useState<{ id?: string; name: string; description: string; command: string; serviceId: string; cronExpression: string; scheduleEnabled: boolean } | null>(null);
+  const appServices = services.filter((s) => !s.kind || s.kind === "app");
+  const redeployTargets = appServices.filter(
+    (s) => s.deployedRevision !== null || s.state === "running" || s.state === "failed" || s.state === "stopped",
+  );
+
+  const redeployApps = useMutation({
+    mutationFn: async (targets: Service[]) => {
+      const results = await Promise.allSettled(
+        targets.map((service) =>
+          api<Action>(`/services/${encodeURIComponent(service.id)}/deploy`, {
+            method: "POST",
+            body: {},
+            idempotent: true,
+          }),
+        ),
+      );
+      let succeeded = 0;
+      const errors: string[] = [];
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled") {
+          succeeded += 1;
+        } else {
+          errors.push(`${targets[index]?.name ?? "Service"}: ${errorMessage(result.reason)}`);
+        }
+      });
+      return { succeeded, total: targets.length, errors };
+    },
+    onSuccess: (summary) => {
+      setRedeployStatus(summary);
+      if (summary.errors.length === 0) {
+        setEnvSavedNeedRedeploy(false);
+      }
+      void client.invalidateQueries({ queryKey: ["actions"] });
+      void client.invalidateQueries({ queryKey: ["services", projectId] });
+      void client.invalidateQueries({ queryKey: ["project", projectId] });
+    },
+  });
+
+  const [scriptDraft, setScriptDraft] = useState<ScriptDraftState | null>(null);
+  const [confirmDeleteScript, setConfirmDeleteScript] = useState<ProjectScript | null>(null);
   const [runResult, setRunResult] = useState<{ script: ProjectScript; result: ScriptExecutionResult } | null>(null);
-  const scriptCronPreview = useMemo(() => {
-    const raw = scriptDraft?.cronExpression.trim() ?? "";
-    if (!raw) return null;
-    try {
-      return { ok: true, text: describeBackupCron(raw) };
-    } catch (error) {
-      return { ok: false, text: error instanceof Error ? error.message : "Invalid cron expression" };
-    }
-  }, [scriptDraft?.cronExpression]);
+  const scriptCronStatus = useMemo(() => {
+    if (!scriptDraft?.hasSchedule) return null;
+    return inspectCronSchedule(scriptDraft.cronExpression);
+  }, [scriptDraft?.hasSchedule, scriptDraft?.cronExpression]);
+
   const saveScript = useMutation({
-    mutationFn: (draft: { id?: string; name: string; description: string; command: string; serviceId: string; cronExpression: string; scheduleEnabled: boolean }) => {
+    mutationFn: (draft: ScriptDraftState) => {
+      const cron = draft.hasSchedule ? draft.cronExpression.trim() : "";
       const payload = {
         name: draft.name,
         description: draft.description,
         command: draft.command,
         serviceId: draft.serviceId || null,
-        cronExpression: draft.cronExpression.trim() || null,
-        scheduleEnabled: draft.scheduleEnabled && Boolean(draft.cronExpression.trim()) && Boolean(draft.serviceId),
+        cronExpression: cron || null,
+        scheduleEnabled: draft.hasSchedule && draft.scheduleEnabled && Boolean(cron) && Boolean(draft.serviceId),
       };
       return draft.id
         ? api<{ script: ProjectScript }>(`/projects/${encodeURIComponent(projectId)}/scripts/${encodeURIComponent(draft.id)}`, { method: "PUT", body: payload })
@@ -67,7 +160,11 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
   const deleteScript = useMutation({
     mutationFn: (scriptId: string) =>
       api(`/projects/${encodeURIComponent(projectId)}/scripts/${encodeURIComponent(scriptId)}`, { method: "DELETE" }),
-    onSuccess: () => void client.invalidateQueries({ queryKey: ["project-scripts", projectId] }),
+    onSuccess: () => {
+      setConfirmDeleteScript(null);
+      void client.invalidateQueries({ queryKey: ["project-scripts", projectId] });
+      void client.invalidateQueries({ queryKey: ["service-scripts"] });
+    },
   });
   const runScript = useMutation({
     mutationFn: ({ script, serviceId }: { script: ProjectScript; serviceId?: string }) =>
@@ -80,7 +177,6 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
 
   const variables = envQuery.data?.variables ?? [];
   const scripts = scriptsQuery.data?.scripts ?? [];
-  const appServices = services.filter((s) => !s.kind || s.kind === "app");
 
   return (
     <div className="project-extras-grid">
@@ -94,20 +190,64 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
             <p>Inherited by all application services in this project on deploy. Service-level variables override matching names.</p>
           </div>
           {canWrite ? (
-            <button
-              type="button"
-              className="button button-primary button-small"
-              onClick={() => {
-                saveEnv.reset();
-                setEnvDraft({ name: "", value: "", secret: false });
-              }}
-            >
-              <Plus size={15} aria-hidden="true" />
-              Add variable
-            </button>
+            <div className="settings-list-actions">
+              <button
+                type="button"
+                className="button button-small"
+                onClick={() => {
+                  saveEnv.reset();
+                  setBulkEnvError(null);
+                  setBulkEnvOpen(true);
+                }}
+              >
+                <ClipboardPaste size={14} aria-hidden="true" />
+                Bulk paste .env
+              </button>
+              <button
+                type="button"
+                className="button button-primary button-small"
+                onClick={() => {
+                  saveEnv.reset();
+                  setEnvValidationError(null);
+                  setEnvDraft({ name: "", value: "", secret: false });
+                }}
+              >
+                <Plus size={15} aria-hidden="true" />
+                Add variable
+              </button>
+            </div>
           ) : null}
         </div>
-        <FeatureError error={envQuery.error || deleteEnv.error || (envDraft ? null : saveEnv.error)} />
+        <FeatureError error={envQuery.error || deleteEnv.error || redeployApps.error || (envDraft || bulkEnvOpen ? null : saveEnv.error)} />
+        {canWrite && (envSavedNeedRedeploy || redeployStatus) ? (
+          <div className="info-notice" role="status" style={{ marginBottom: 12, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <CheckCircle2 size={16} aria-hidden="true" />
+              <span>
+                {redeployStatus
+                  ? redeployStatus.errors.length === 0
+                    ? `Queued redeploy for ${redeployStatus.succeeded} of ${redeployStatus.total} app ${redeployStatus.total === 1 ? "service" : "services"}.`
+                    : `Queued ${redeployStatus.succeeded} of ${redeployStatus.total} redeploys. Errors: ${redeployStatus.errors.join("; ")}`
+                  : redeployTargets.length > 0
+                    ? "Shared project variables saved. Redeploy application services to pick up updated values."
+                    : "Shared project variables saved. App services will receive them on their next deployment."}
+              </span>
+            </div>
+            {redeployTargets.length > 0 ? (
+              <button
+                type="button"
+                className="button button-primary button-small"
+                disabled={redeployApps.isPending}
+                onClick={() => redeployApps.mutate(redeployTargets)}
+              >
+                <Rocket size={14} aria-hidden="true" />
+                {redeployApps.isPending
+                  ? "Queueing redeploys..."
+                  : `Redeploy ${redeployTargets.length} app ${redeployTargets.length === 1 ? "service" : "services"}`}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {envQuery.isPending ? (
           <FeatureLoading label="Loading shared variables" />
         ) : variables.length ? (
@@ -123,8 +263,29 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
                     <button
                       type="button"
                       className="button button-small"
+                      aria-label={`Edit ${item.name}`}
+                      onClick={() => {
+                        saveEnv.reset();
+                        setEnvValidationError(null);
+                        setEnvDraft({
+                          originalName: item.name,
+                          wasSecret: item.secret,
+                          name: item.name,
+                          value: item.secret ? "" : item.value ?? "",
+                          secret: item.secret,
+                        });
+                      }}
+                    >
+                      <Pencil size={14} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-small"
                       disabled={deleteEnv.isPending}
-                      onClick={() => deleteEnv.mutate(item.name)}
+                      onClick={() => {
+                        deleteEnv.reset();
+                        setConfirmDeleteEnv(item.name);
+                      }}
                       aria-label={`Delete ${item.name}`}
                     >
                       <Trash2 size={14} aria-hidden="true" />
@@ -160,7 +321,15 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
               className="button button-primary button-small"
               onClick={() => {
                 saveScript.reset();
-                setScriptDraft({ name: "", description: "", command: "", serviceId: appServices[0]?.id ?? services[0]?.id ?? "", cronExpression: "", scheduleEnabled: false });
+                setScriptDraft({
+                  name: "",
+                  description: "",
+                  command: "",
+                  serviceId: appServices[0]?.id ?? services[0]?.id ?? "",
+                  hasSchedule: false,
+                  cronExpression: "",
+                  scheduleEnabled: false,
+                });
               }}
             >
               <Plus size={15} aria-hidden="true" />
@@ -215,6 +384,7 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
                             description: script.description,
                             command: script.command,
                             serviceId: script.serviceId ?? "",
+                            hasSchedule: Boolean(script.scheduleEnabled || script.cronExpression),
                             cronExpression: script.cronExpression ?? "",
                             scheduleEnabled: script.scheduleEnabled,
                           });
@@ -226,7 +396,10 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
                         type="button"
                         className="button button-small"
                         disabled={deleteScript.isPending}
-                        onClick={() => deleteScript.mutate(script.id)}
+                        onClick={() => {
+                          deleteScript.reset();
+                          setConfirmDeleteScript(script);
+                        }}
                         aria-label={`Delete script ${script.name}`}
                       >
                         <Trash2 size={14} aria-hidden="true" />
@@ -249,123 +422,320 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
       </section>
 
       {envDraft ? (
-        <FeatureModal
-          title="Add shared project variable"
+        <SideDrawer
+          size="sm"
+          icon={<KeyRound size={17} />}
+          title={envDraft.originalName ? `Edit variable ${envDraft.originalName}` : "Add shared project variable"}
           description="Inherited by application services in this project on next deploy."
           dismissible={!saveEnv.isPending}
-          onClose={() => setEnvDraft(null)}
+          onClose={() => {
+            setEnvValidationError(null);
+            setEnvDraft(null);
+          }}
         >
           <form
-            className="settings-modal-form"
+            className="sv-side-drawer-form"
             onSubmit={(event) => {
               event.preventDefault();
-              const merged = [
-                ...variables.filter((v) => v.name !== envDraft.name).map((v) => ({ name: v.name, secret: v.secret, ...(v.secret ? {} : { value: v.value ?? "" }) })),
-                { name: envDraft.name.trim(), value: envDraft.value, secret: envDraft.secret },
-              ];
-              saveEnv.mutate(merged);
+              setEnvValidationError(null);
+              const trimmedName = envDraft.name.trim();
+              if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmedName)) {
+                setEnvValidationError(new Error("Variable name must use letters, digits, or underscores and cannot start with a digit."));
+                return;
+              }
+              const isNewOrRenamed = !envDraft.originalName || trimmedName !== envDraft.originalName;
+              if (isNewOrRenamed && variables.some((v) => v.name === trimmedName)) {
+                setEnvValidationError(new Error(`Variable ${trimmedName} already exists. Edit the existing variable instead.`));
+                return;
+              }
+              const keepingExistingSecret =
+                Boolean(envDraft.originalName) &&
+                trimmedName === envDraft.originalName &&
+                Boolean(envDraft.wasSecret) &&
+                envDraft.secret &&
+                envDraft.value === "";
+              if (envDraft.secret && !keepingExistingSecret && !envDraft.value) {
+                setEnvValidationError(new Error("Enter a value for this encrypted secret."));
+                return;
+              }
+
+              const nextEntry: { name: string; value?: string; secret: boolean } = keepingExistingSecret
+                ? { name: trimmedName, secret: true }
+                : { name: trimmedName, value: envDraft.value, secret: envDraft.secret };
+
+              const remaining = variables
+                .filter((v) => v.name !== (envDraft.originalName ?? trimmedName))
+                .map((v) => ({
+                  name: v.name,
+                  secret: v.secret,
+                  ...(v.secret ? {} : { value: v.value ?? "" }),
+                }));
+
+              saveEnv.mutate([...remaining, nextEntry]);
             }}
           >
-            <fieldset className="settings-form-fields" disabled={saveEnv.isPending}>
-              <label>
-                Variable name
-                <input className="mono" required value={envDraft.name} placeholder="APP_REGION" onChange={(e) => setEnvDraft({ ...envDraft, name: e.target.value })} />
-              </label>
-              <label>
-                Value
-                <input className="mono" type={envDraft.secret ? "password" : "text"} value={envDraft.value} onChange={(e) => setEnvDraft({ ...envDraft, value: e.target.value })} />
-              </label>
-              <label className="checkbox-label">
-                <input type="checkbox" checked={envDraft.secret} onChange={(e) => setEnvDraft({ ...envDraft, secret: e.target.checked })} />
-                Encrypt at rest (secret)
-              </label>
-            </fieldset>
-            <FeatureError error={saveEnv.error} />
-            <div className="settings-modal-actions">
-              <button type="button" className="button" onClick={() => setEnvDraft(null)}>Cancel</button>
-              <button type="submit" className="button button-primary" disabled={saveEnv.isPending}>
-                {saveEnv.isPending ? "Saving..." : "Save variable"}
-              </button>
+            <div className="sv-side-drawer-body">
+              <fieldset className="settings-form-fields" disabled={saveEnv.isPending}>
+                <label>
+                  Variable name
+                  <input
+                    className="mono"
+                    autoFocus
+                    required
+                    value={envDraft.name}
+                    placeholder="APP_REGION"
+                    onChange={(e) => {
+                      setEnvValidationError(null);
+                      setEnvDraft({ ...envDraft, name: e.target.value });
+                    }}
+                  />
+                </label>
+                <label>
+                  Value
+                  <input
+                    className="mono"
+                    type={envDraft.secret ? "password" : "text"}
+                    value={envDraft.value}
+                    placeholder={
+                      envDraft.originalName && envDraft.wasSecret && envDraft.secret
+                        ? "Leave blank to keep stored secret"
+                        : ""
+                    }
+                    onChange={(e) => {
+                      setEnvValidationError(null);
+                      setEnvDraft({ ...envDraft, value: e.target.value });
+                    }}
+                  />
+                </label>
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={envDraft.secret}
+                    onChange={(e) => {
+                      setEnvValidationError(null);
+                      setEnvDraft({ ...envDraft, secret: e.target.checked });
+                    }}
+                  />
+                  Encrypt at rest (secret)
+                </label>
+              </fieldset>
+              <FeatureError error={envValidationError ?? saveEnv.error} />
+            </div>
+            <div className="sv-side-drawer-footer">
+              <div className="sv-side-drawer-footer-actions">
+                <button
+                  type="button"
+                  className="button"
+                  disabled={saveEnv.isPending}
+                  onClick={() => {
+                    setEnvValidationError(null);
+                    setEnvDraft(null);
+                  }}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="button button-primary" disabled={saveEnv.isPending}>
+                  {saveEnv.isPending ? "Saving..." : "Save variable"}
+                </button>
+              </div>
             </div>
           </form>
-        </FeatureModal>
+        </SideDrawer>
+      ) : null}
+
+      {bulkEnvOpen ? (
+        <SideDrawer
+          size="md"
+          icon={<ClipboardPaste size={17} />}
+          title="Bulk paste shared .env"
+          description="Paste KEY=value lines (including optional export prefix, quotes, and # comments) to add or update shared project variables."
+          dismissible={!saveEnv.isPending}
+          onClose={() => {
+            setBulkEnvError(null);
+            setBulkEnvOpen(false);
+          }}
+        >
+          <form
+            className="sv-side-drawer-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              setBulkEnvError(null);
+              try {
+                const imported = parseEnvironment(bulkEnvText);
+                if (imported.length === 0) {
+                  setBulkEnvError(new Error("Paste at least one KEY=value line to import."));
+                  return;
+                }
+                const importedNames = new Set(imported.map((entry) => entry.name));
+                const preserved = variables
+                  .filter((v) => !importedNames.has(v.name))
+                  .map((v) => ({
+                    name: v.name,
+                    secret: v.secret,
+                    ...(v.secret ? {} : { value: v.value ?? "" }),
+                  }));
+                const additions = imported.map((entry) => ({
+                  name: entry.name,
+                  value: entry.value ?? "",
+                  secret: bulkEnvAsSecret,
+                }));
+                saveEnv.mutate([...preserved, ...additions]);
+              } catch (error) {
+                setBulkEnvError(error instanceof Error ? error : new Error("Invalid .env input."));
+              }
+            }}
+          >
+            <div className="sv-side-drawer-body">
+              <fieldset className="settings-form-fields" disabled={saveEnv.isPending}>
+                <label>
+                  .env contents
+                  <textarea
+                    className="mono"
+                    rows={10}
+                    spellCheck={false}
+                    autoFocus
+                    value={bulkEnvText}
+                    placeholder={"export NODE_ENV=production\nAPI_KEY=\"secret-value\""}
+                    onChange={(e) => {
+                      setBulkEnvError(null);
+                      setBulkEnvText(e.target.value);
+                    }}
+                  />
+                </label>
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={bulkEnvAsSecret}
+                    onChange={(e) => setBulkEnvAsSecret(e.target.checked)}
+                  />
+                  Encrypt all pasted variables at rest (secrets)
+                </label>
+              </fieldset>
+              <FeatureError error={bulkEnvError ?? saveEnv.error} />
+            </div>
+            <div className="sv-side-drawer-footer">
+              <div className="sv-side-drawer-footer-actions">
+                <button
+                  type="button"
+                  className="button"
+                  disabled={saveEnv.isPending}
+                  onClick={() => setBulkEnvOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="button button-primary" disabled={saveEnv.isPending}>
+                  {saveEnv.isPending ? "Importing..." : "Save imported variables"}
+                </button>
+              </div>
+            </div>
+          </form>
+        </SideDrawer>
       ) : null}
 
       {scriptDraft ? (
-        <FeatureModal
+        <SideDrawer
+          size="md"
+          icon={<Terminal size={17} />}
           title={scriptDraft.id ? "Edit saved script" : "Add saved script"}
           description="Command runs with /bin/sh -c inside the target container (30s timeout)."
           dismissible={!saveScript.isPending}
           onClose={() => setScriptDraft(null)}
         >
           <form
-            className="settings-modal-form"
+            className="sv-side-drawer-form"
             onSubmit={(event) => {
               event.preventDefault();
               saveScript.mutate(scriptDraft);
             }}
           >
-            <fieldset className="settings-form-fields" disabled={saveScript.isPending}>
-              <label>
-                Name
-                <input required value={scriptDraft.name} placeholder="Run DB migrations" onChange={(e) => setScriptDraft({ ...scriptDraft, name: e.target.value })} />
-              </label>
-              <label>
-                Target service
-                <select value={scriptDraft.serviceId} onChange={(e) => setScriptDraft({ ...scriptDraft, serviceId: e.target.value })}>
-                  <option value="">Choose at runtime</option>
-                  {services.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Command
-                <textarea className="mono" rows={3} required value={scriptDraft.command} placeholder="npm run migrate" onChange={(e) => setScriptDraft({ ...scriptDraft, command: e.target.value })} />
-              </label>
-              <label>
-                Description (optional)
-                <input value={scriptDraft.description} onChange={(e) => setScriptDraft({ ...scriptDraft, description: e.target.value })} />
-              </label>
-              <label>
-                Cron schedule (UTC, optional — 5 fields)
-                <input className="mono" value={scriptDraft.cronExpression} placeholder="0 3 * * *" onChange={(e) => setScriptDraft({ ...scriptDraft, cronExpression: e.target.value })} />
-              </label>
-              {scriptCronPreview ? (
-                <div className={`sv-cron-preview ${scriptCronPreview.ok ? "" : "sv-cron-invalid"}`} role="status">
-                  <Clock size={14} aria-hidden="true" />
-                  <span>{scriptCronPreview.text}</span>
-                </div>
-              ) : null}
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={scriptDraft.scheduleEnabled}
-                  disabled={!scriptDraft.cronExpression.trim() || !scriptDraft.serviceId}
-                  onChange={(e) => setScriptDraft({ ...scriptDraft, scheduleEnabled: e.target.checked })}
-                />
-                Enable automatic cron schedule (requires a target service)
-              </label>
-            </fieldset>
-            <FeatureError error={saveScript.error} />
-            <div className="settings-modal-actions">
-              <button type="button" className="button" onClick={() => setScriptDraft(null)}>Cancel</button>
-              <button type="submit" className="button button-primary" disabled={saveScript.isPending || Boolean(scriptCronPreview && !scriptCronPreview.ok)}>
-                {saveScript.isPending ? "Saving..." : "Save script"}
-              </button>
+            <div className="sv-side-drawer-body">
+              <fieldset className="settings-form-fields" disabled={saveScript.isPending}>
+                <label>
+                  Name
+                  <input autoFocus required value={scriptDraft.name} placeholder="Run DB migrations" onChange={(e) => setScriptDraft({ ...scriptDraft, name: e.target.value })} />
+                </label>
+                <label>
+                  Target service
+                  <select value={scriptDraft.serviceId} onChange={(e) => setScriptDraft({ ...scriptDraft, serviceId: e.target.value })}>
+                    <option value="">Choose at runtime</option>
+                    {services.map((s) => (
+                      <option key={s.id} value={s.id}>{s.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Command
+                  <textarea className="mono" rows={3} required value={scriptDraft.command} placeholder="npm run migrate" onChange={(e) => setScriptDraft({ ...scriptDraft, command: e.target.value })} />
+                </label>
+                <label>
+                  Description (optional)
+                  <input value={scriptDraft.description} onChange={(e) => setScriptDraft({ ...scriptDraft, description: e.target.value })} />
+                </label>
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={scriptDraft.hasSchedule}
+                    onChange={(e) => {
+                      const nextHasSchedule = e.target.checked;
+                      setScriptDraft({
+                        ...scriptDraft,
+                        hasSchedule: nextHasSchedule,
+                        cronExpression: nextHasSchedule
+                          ? scriptDraft.cronExpression.trim() || "0 2 * * *"
+                          : "",
+                        scheduleEnabled: nextHasSchedule ? Boolean(scriptDraft.serviceId) : false,
+                      });
+                    }}
+                  />
+                  Configure recurring cron schedule (UTC)
+                </label>
+                {scriptDraft.hasSchedule ? (
+                  <>
+                    <CronScheduleField
+                      value={scriptDraft.cronExpression}
+                      disabled={saveScript.isPending}
+                      onChange={(nextCron) => setScriptDraft({ ...scriptDraft, cronExpression: nextCron })}
+                    />
+                    <label className="checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={scriptDraft.scheduleEnabled}
+                        disabled={!scriptDraft.serviceId}
+                        onChange={(e) => setScriptDraft({ ...scriptDraft, scheduleEnabled: e.target.checked })}
+                      />
+                      Enable automatic execution on this schedule (requires a target service)
+                    </label>
+                  </>
+                ) : null}
+              </fieldset>
+              <FeatureError error={saveScript.error} />
+            </div>
+            <div className="sv-side-drawer-footer">
+              <div className="sv-side-drawer-footer-actions">
+                <button type="button" className="button" disabled={saveScript.isPending} onClick={() => setScriptDraft(null)}>Cancel</button>
+                <button
+                  type="submit"
+                  className="button button-primary"
+                  disabled={saveScript.isPending || Boolean(scriptCronStatus && !scriptCronStatus.ok)}
+                >
+                  {saveScript.isPending ? "Saving..." : "Save script"}
+                </button>
+              </div>
             </div>
           </form>
-        </FeatureModal>
+        </SideDrawer>
       ) : null}
 
       {runResult ? (
-        <FeatureModal
+        <SideDrawer
+          size="lg"
+          icon={<Terminal size={17} />}
           title={`Script output: ${runResult.script.name}`}
           description={`Exit code ${runResult.result.exitCode} in ${runResult.result.durationMs}ms${runResult.result.truncated ? " (output truncated at 64 KiB)" : ""}.`}
           dismissible
           onClose={() => setRunResult(null)}
         >
-          <div style={{ padding: "16px 24px 0" }}>
+          <div className="sv-side-drawer-body">
             <div className="servus-terminal-box">
               <div className="servus-terminal-head">
                 <span className="mono">{runResult.script.command}</span>
@@ -374,11 +744,59 @@ export function ProjectExtras({ projectId, services, canWrite }: { projectId: st
               <pre className="servus-terminal-pre">{runResult.result.output || "(no output)"}</pre>
             </div>
           </div>
-          <div className="settings-modal-actions" style={{ padding: "16px 24px" }}>
-            <button type="button" className="button button-primary" onClick={() => setRunResult(null)}>Close</button>
+          <div className="sv-side-drawer-footer">
+            <div className="sv-side-drawer-footer-actions">
+              <button type="button" className="button button-primary" onClick={() => setRunResult(null)}>Close</button>
+            </div>
           </div>
-        </FeatureModal>
+        </SideDrawer>
       ) : null}
+
+      <ConfirmDialog
+        open={confirmDeleteEnv !== null}
+        variant="danger"
+        title="Delete shared variable"
+        description={
+          confirmDeleteEnv ? (
+            <>
+              Delete shared variable <code className="mono">{confirmDeleteEnv}</code>? Services inheriting it will lose this value on their next deployment.
+            </>
+          ) : (
+            ""
+          )
+        }
+        confirmLabel="Delete variable"
+        busy={deleteEnv.isPending}
+        onConfirm={() => {
+          if (confirmDeleteEnv) deleteEnv.mutate(confirmDeleteEnv);
+        }}
+        onClose={() => {
+          if (!deleteEnv.isPending) setConfirmDeleteEnv(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteScript !== null}
+        variant="danger"
+        title="Delete operational script"
+        description={
+          confirmDeleteScript ? (
+            <>
+              Delete saved script <strong>{confirmDeleteScript.name}</strong>? Any configured automatic cron schedule for this script will stop.
+            </>
+          ) : (
+            ""
+          )
+        }
+        confirmLabel="Delete script"
+        busy={deleteScript.isPending}
+        onConfirm={() => {
+          if (confirmDeleteScript) deleteScript.mutate(confirmDeleteScript.id);
+        }}
+        onClose={() => {
+          if (!deleteScript.isPending) setConfirmDeleteScript(null);
+        }}
+      />
     </div>
   );
 }

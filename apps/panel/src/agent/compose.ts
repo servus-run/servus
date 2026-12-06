@@ -16,6 +16,7 @@ import type { agentConfig } from './config.js';
 import type { AgentMaintenanceGate } from './maintenance.js';
 import { assertComposeHttpsIngress, configuredComposeHttps, composeCertificateStatus, ComposeTlsError, type ComposeTlsOptions } from './compose-tls.js';
 import { composeMetrics } from './observability.js';
+import { lowerChildPriority } from './host-resources.js';
 
 export const AGENT_COMPOSE_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS compose_operations(id TEXT PRIMARY KEY,workload_id TEXT NOT NULL,project_id TEXT NOT NULL,type TEXT NOT NULL,request_hash TEXT NOT NULL,state TEXT NOT NULL,process_group INTEGER,snapshot TEXT NOT NULL,response TEXT,error TEXT,updated_at TEXT NOT NULL); CREATE UNIQUE INDEX IF NOT EXISTS compose_running_workload ON compose_operations(workload_id) WHERE state='running';`;
 const requestSchema = z.object({ operationId: entityIdSchema, workloadId: entityIdSchema, projectId: entityIdSchema, revision: z.number().int().positive(), type: z.enum(['deploy','start','stop','restart','destroy']), configuration: composeConfigSchema, certificateRetry:z.object({hostname:z.string().min(1).max(253)}).strict().optional(), allowPublishedPorts: z.boolean().optional() }).strict().refine(value=>!value.certificateRetry||value.type==='deploy');
@@ -56,6 +57,7 @@ export class ComposeRuntime {
       const capture = (data: Buffer) => { output = (output + data.toString('utf8')).slice(-256 * 1024); };
       child.stdout!.on('data', capture); child.stderr!.on('data', capture);
       child.once('spawn', () => {
+        lowerChildPriority(child.pid);
         try { if (operationId) this.journal.prepare('UPDATE compose_operations SET process_group=?,updated_at=? WHERE id=?').run(child.pid!, new Date().toISOString(), operationId); child.send('go'); }
         catch (error) { try { process.kill(-child.pid!, 'SIGKILL'); } catch {} reject(error); }
       });
@@ -261,7 +263,7 @@ export class ComposeRuntime {
       const operation = type === 'logs' ? ['logs','--no-color','--tail','500','--timestamps'] : ['ps','--all','--format','json'];
       const output = await this.run('docker',['--host',`unix://${this.config.dockerSocket}`,'compose','--project-name',compiled.prefix,'--project-directory',directory,'--file',path,...operation],directory,undefined,{},15_000);
       if (type === 'logs') return { logs: this.redact(output,snapshot.definition).slice(-32000) };
-      return { containers: output.trim().split('\n').filter(Boolean).flatMap(line => { const parsed = JSON.parse(line); return (Array.isArray(parsed) ? parsed : [parsed]).map(item => ({ id:item.ID,service:item.Service,state:item.State,health:item.Health })); }) };
+      return { containers: output.trim().split('\n').filter(Boolean).flatMap(line => { const parsed = JSON.parse(line); return (Array.isArray(parsed) ? parsed : [parsed]).map(item => ({ id: item.ID, service: item.Service, image: typeof item.Image === 'string' ? item.Image : '', state: item.State, health: item.Health })); }) };
     } finally { rmSync(directory,{recursive:true,force:true}); }
   }
   async metrics(workloadId: string, projectId: string) {

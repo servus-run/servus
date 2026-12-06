@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Check, Globe, Link2, RotateCcw, SlidersHorizontal, Trash2, Upload } from "lucide-react";
+import { brandingCapabilities } from "../shared/licensing.js";
+import { useLicenseQuery } from "./LicenseSettings.js";
 import {
   DEFAULT_BRANDING,
   LEGACY_DEFAULT_ACCENT_COLORS,
@@ -26,6 +28,7 @@ import {
   InlineActions,
   SegmentedControl,
   SettingsSection,
+  StatusPill,
   TextArea,
   TextInput,
   ToggleRow,
@@ -55,6 +58,13 @@ export function PlatformSettings() {
     queryKey: ["platform-branding"],
     queryFn: ({ signal }) => api<PlatformBrandingSettings>("/platform/branding", { signal }),
   });
+  const licenseQuery = useLicenseQuery();
+  const caps = licenseQuery.data
+    ? brandingCapabilities(licenseQuery.data)
+    : { canEditNameAndColor: false, canWhiteLabel: false };
+  const showProLock = Boolean(licenseQuery.data && !caps.canEditNameAndColor);
+  const showBusinessLock = Boolean(licenseQuery.data && !caps.canWhiteLabel);
+  const upgradeUrl = licenseQuery.data?.upgradeUrl ?? "https://app.servus.run/billing";
 
   const savedAccentRef = useRef<string>(query.data?.accentColor ?? DEFAULT_BRANDING.accentColor);
   const previewDirtyRef = useRef(false);
@@ -94,15 +104,15 @@ export function PlatformSettings() {
       api<PlatformBrandingSettings>("/settings/branding", {
         method: "PUT",
         body: {
-          brandName: draft.brandName,
-          accentColor: draft.accentColor,
-          logoUrl: draft.logoUrl || null,
+          brandName: caps.canEditNameAndColor ? draft.brandName : DEFAULT_BRANDING.brandName,
+          accentColor: caps.canEditNameAndColor ? draft.accentColor : DEFAULT_BRANDING.accentColor,
+          logoUrl: caps.canWhiteLabel ? (draft.logoUrl || null) : null,
           defaultLocale: draft.defaultLocale,
-          maintenanceMode: draft.maintenanceMode,
-          maintenanceTitle: draft.maintenanceTitle,
-          maintenanceMessage: draft.maintenanceMessage,
-          customErrorTitle: draft.customErrorTitle,
-          customErrorMessage: draft.customErrorMessage,
+          maintenanceMode: caps.canWhiteLabel ? draft.maintenanceMode : DEFAULT_BRANDING.maintenanceMode,
+          maintenanceTitle: caps.canWhiteLabel ? draft.maintenanceTitle : DEFAULT_BRANDING.maintenanceTitle,
+          maintenanceMessage: caps.canWhiteLabel ? draft.maintenanceMessage : DEFAULT_BRANDING.maintenanceMessage,
+          customErrorTitle: caps.canWhiteLabel ? draft.customErrorTitle : DEFAULT_BRANDING.customErrorTitle,
+          customErrorMessage: caps.canWhiteLabel ? draft.customErrorMessage : DEFAULT_BRANDING.customErrorMessage,
         },
       }),
     onSuccess: (updated) => {
@@ -180,6 +190,7 @@ export function PlatformSettings() {
     draft.accentColor.toLowerCase() === DEFAULT_BRANDING.accentColor.toLowerCase() || matchedPreset?.id === "teal";
 
   const previewAccent = (hex: string) => {
+    if (!caps.canEditNameAndColor) return;
     setSaved(false);
     setDraft((prev) => ({ ...prev, accentColor: hex }));
     if (isHexColor(hex)) {
@@ -206,6 +217,20 @@ export function PlatformSettings() {
       title={t("settings.branding", "Branding, language & status pages")}
       description="Customize instance branding, system-wide accent color, default UI language (EN / PL / 简体中文), and maintenance or custom error pages."
       icon={<SlidersHorizontal size={16} aria-hidden="true" />}
+      actions={
+        licenseQuery.isPending ? (
+          <StatusPill tone="neutral">Checking plan...</StatusPill>
+        ) : showProLock || showBusinessLock ? (
+          <a
+            href={upgradeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="sv-ui-text-link"
+          >
+            Upgrade plan <ArrowUpRight size={13} aria-hidden="true" />
+          </a>
+        ) : null
+      }
     >
       <form
         className="sv-settings-form"
@@ -215,13 +240,34 @@ export function PlatformSettings() {
           save.mutate();
         }}
       >
+        {licenseQuery.isPending ? (
+          <p className="sv-ui-description" role="status" style={{ marginTop: 0 }}>
+            Checking your server license tier before unlocking Pro and Business branding controls...
+          </p>
+        ) : null}
         <FieldGrid columns={2}>
-          <Field htmlFor={`${id}-brand-name`} label="Panel brand name" required>
+          <Field
+            htmlFor={`${id}-brand-name`}
+            label="Panel brand name"
+            labelEnd={showProLock ? <StatusPill tone="accent">Pro</StatusPill> : null}
+            description={
+              showProLock ? (
+                <>
+                  Custom brand name requires Pro.{" "}
+                  <a href={upgradeUrl} target="_blank" rel="noopener noreferrer" className="sv-ui-text-link">
+                    Upgrade
+                  </a>
+                </>
+              ) : undefined
+            }
+            required
+          >
             <TextInput
               id={`${id}-brand-name`}
               value={draft.brandName}
               maxLength={60}
               required
+              disabled={!caps.canEditNameAndColor}
               onChange={(e) => setDraft({ ...draft, brandName: e.target.value })}
             />
           </Field>
@@ -242,20 +288,33 @@ export function PlatformSettings() {
 
         <div className="sv-settings-subsection">
           <div className="sv-appearance-head">
-            <span className="sv-appearance-label">Panel logo</span>
+            <span className="sv-appearance-label" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+              <span>Panel logo</span>
+              {showBusinessLock ? <StatusPill tone="success">Business</StatusPill> : null}
+            </span>
             <SegmentedControl
               ariaLabel="Logo source"
               value={logoMode}
               onChange={(mode) => {
+                if (!caps.canWhiteLabel) return;
                 setLogoMode(mode);
                 setLogoError(null);
               }}
               options={[
-                { value: "upload", label: "Upload file", icon: <Upload size={13} /> },
-                { value: "url", label: "From URL", icon: <Link2 size={13} /> },
+                { value: "upload", label: "Upload file", icon: <Upload size={13} />, disabled: !caps.canWhiteLabel },
+                { value: "url", label: "From URL", icon: <Link2 size={13} />, disabled: !caps.canWhiteLabel },
               ]}
             />
           </div>
+
+          {showBusinessLock ? (
+            <p className="sv-ui-description" style={{ marginBottom: 10 }}>
+              Custom logos require a Business license.{" "}
+              <a href={upgradeUrl} target="_blank" rel="noopener noreferrer" className="sv-ui-text-link">
+                Upgrade in app.servus.run
+              </a>
+            </p>
+          ) : null}
 
           {logoMode === "upload" ? (
             <FileDropzone
@@ -267,6 +326,7 @@ export function PlatformSettings() {
               hasValue={Boolean(draft.logoUrl)}
               preview={logoPreviewNode}
               busy={uploadLogo.isPending || removeLogo.isPending}
+              disabled={!caps.canWhiteLabel}
               error={logoError}
               onSelectFile={handleSelectLogoFile}
               onRemove={handleRemoveLogo}
@@ -294,6 +354,7 @@ export function PlatformSettings() {
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
+                  disabled={!caps.canWhiteLabel}
                   onChange={(e) => {
                     setSaved(false);
                     setLogoPreviewFailed(false);
@@ -304,6 +365,7 @@ export function PlatformSettings() {
                   <button
                     type="button"
                     className="button button-small"
+                    disabled={!caps.canWhiteLabel}
                     onClick={handleRemoveLogo}
                     aria-label="Remove logo"
                   >
@@ -317,10 +379,13 @@ export function PlatformSettings() {
 
         <div className="sv-settings-subsection">
           <div className="sv-appearance-head">
-            <span className="sv-appearance-label">System accent color</span>
+            <span className="sv-appearance-label" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+              <span>System accent color</span>
+              {showProLock ? <StatusPill tone="accent">Pro</StatusPill> : null}
+            </span>
             <InlineActions>
               <span className="sv-appearance-hint">Applies across the entire panel for all users</span>
-              {!isDefaultAccent ? (
+              {!isDefaultAccent && caps.canEditNameAndColor ? (
                 <button
                   type="button"
                   className="button button-small"
@@ -332,6 +397,15 @@ export function PlatformSettings() {
               ) : null}
             </InlineActions>
           </div>
+
+          {showProLock ? (
+            <p className="sv-ui-description" style={{ marginBottom: 10 }}>
+              Custom accent colors require a Pro license.{" "}
+              <a href={upgradeUrl} target="_blank" rel="noopener noreferrer" className="sv-ui-text-link">
+                Upgrade in app.servus.run
+              </a>
+            </p>
+          ) : null}
 
           <div className="sv-accent-grid" role="radiogroup" aria-label="System accent color presets">
             {ACCENT_PRESETS.map((preset, index) => {
@@ -349,8 +423,10 @@ export function PlatformSettings() {
                   aria-checked={selected}
                   tabIndex={index === focusablePresetIndex ? 0 : -1}
                   className={`sv-accent-option ${selected ? "is-active" : ""}`}
+                  disabled={!caps.canEditNameAndColor}
                   onClick={() => previewAccent(preset.light)}
                   onKeyDown={(event) => {
+                    if (!caps.canEditNameAndColor) return;
                     let nextIndex: number | null = null;
                     if (event.key === "ArrowRight" || event.key === "ArrowDown") {
                       nextIndex = (index + 1) % ACCENT_PRESETS.length;
@@ -390,6 +466,7 @@ export function PlatformSettings() {
               pickerAriaLabel="Accent color picker"
               ariaDescribedBy={`${id}-accent-help`}
               pattern="^#[0-9a-fA-F]{6}$"
+              disabled={!caps.canEditNameAndColor}
               onChange={previewAccent}
             />
           </Field>
@@ -397,28 +474,50 @@ export function PlatformSettings() {
 
         <ToggleRow
           id={`${id}-maint-flag`}
-          title="Global maintenance notice flag"
-          description="Marks the platform as under scheduled maintenance for status pages and clients."
+          title={
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+              <span>Global maintenance notice flag</span>
+              {showBusinessLock ? <StatusPill tone="success">Business</StatusPill> : null}
+            </span>
+          }
+          description={
+            showBusinessLock
+              ? "White-label maintenance and custom error pages require a Business license."
+              : "Marks the platform as under scheduled maintenance for status pages and clients."
+          }
           checked={draft.maintenanceMode}
+          disabled={!caps.canWhiteLabel}
           onChange={(checked) => setDraft({ ...draft, maintenanceMode: checked })}
         />
 
         <FieldGrid columns={2}>
-          <Field htmlFor={`${id}-maint-title`} label="Maintenance page title" required>
+          <Field
+            htmlFor={`${id}-maint-title`}
+            label="Maintenance page title"
+            labelEnd={showBusinessLock ? <StatusPill tone="success">Business</StatusPill> : null}
+            required
+          >
             <TextInput
               id={`${id}-maint-title`}
               value={draft.maintenanceTitle}
               maxLength={120}
               required
+              disabled={!caps.canWhiteLabel}
               onChange={(e) => setDraft({ ...draft, maintenanceTitle: e.target.value })}
             />
           </Field>
-          <Field htmlFor={`${id}-err-title`} label="Error page title" required>
+          <Field
+            htmlFor={`${id}-err-title`}
+            label="Error page title"
+            labelEnd={showBusinessLock ? <StatusPill tone="success">Business</StatusPill> : null}
+            required
+          >
             <TextInput
               id={`${id}-err-title`}
               value={draft.customErrorTitle}
               maxLength={120}
               required
+              disabled={!caps.canWhiteLabel}
               onChange={(e) => setDraft({ ...draft, customErrorTitle: e.target.value })}
             />
           </Field>
@@ -432,6 +531,7 @@ export function PlatformSettings() {
               value={draft.maintenanceMessage}
               maxLength={1000}
               required
+              disabled={!caps.canWhiteLabel}
               onChange={(e) => setDraft({ ...draft, maintenanceMessage: e.target.value })}
             />
           </Field>
@@ -442,6 +542,7 @@ export function PlatformSettings() {
               value={draft.customErrorMessage}
               maxLength={1000}
               required
+              disabled={!caps.canWhiteLabel}
               onChange={(e) => setDraft({ ...draft, customErrorMessage: e.target.value })}
             />
           </Field>

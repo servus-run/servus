@@ -14,6 +14,12 @@ export const SEVERITY_RANK: Record<VulnerabilitySeverity, number> = {
 export const SECURITY_OVERVIEW_FILTERS = ['all', 'at_risk', 'clean', 'unscanned', 'eosl'] as const;
 export type SecurityOverviewFilter = (typeof SECURITY_OVERVIEW_FILTERS)[number];
 
+export const SECURITY_ADVISORY_SORT_FIELDS = ['severity', 'cvss', 'cves', 'package', 'patch'] as const;
+export type SecurityAdvisorySortField = (typeof SECURITY_ADVISORY_SORT_FIELDS)[number];
+
+export const SECURITY_SORT_DIRECTIONS = ['asc', 'desc'] as const;
+export type SecuritySortDirection = (typeof SECURITY_SORT_DIRECTIONS)[number];
+
 export interface ImageTagCandidate {
   tag: string;
   image: string;
@@ -111,6 +117,8 @@ export interface SecurityOverviewItem {
   imageDigest: string | null;
   builtFromSource: boolean;
   canWrite: boolean;
+  isDeployed: boolean;
+  workloadKind?: 'service' | 'compose';
   stale: boolean;
   activeScan: SecurityActiveScan | null;
   latestScan: SecurityScanSummary | null;
@@ -158,6 +166,8 @@ export interface ServiceSecurityResponse {
   imageDigest: string | null;
   builtFromSource: boolean;
   canWrite: boolean;
+  isDeployed: boolean;
+  workloadKind?: 'service' | 'compose';
   stale: boolean;
   activeScan: SecurityActiveScan | null;
   latestScan: SecurityScanSummary | null;
@@ -171,6 +181,217 @@ export interface SecurityFindingsPageResponse {
   total: number;
   totalAll: number;
   fixableCount: number;
+}
+
+export interface GroupedAdvisoryCve {
+  vulnerabilityId: string;
+  severity: VulnerabilitySeverity;
+  cvssScore: number | null;
+  title: string | null;
+  primaryUrl: string | null;
+}
+
+export interface GroupedSecurityAdvisory {
+  id: string;
+  cves: GroupedAdvisoryCve[];
+  primaryVulnerabilityId: string;
+  severity: VulnerabilitySeverity;
+  severityRank: number;
+  maxCvssScore: number | null;
+  pkgType: string;
+  pkgNames: string[];
+  installedVersion: string;
+  fixedVersion: string | null;
+  hasFix: boolean;
+  title: string | null;
+  primaryUrl: string | null;
+  findingCount: number;
+}
+
+export interface SecurityAdvisoriesPageResponse {
+  scanId: string | null;
+  items: GroupedSecurityAdvisory[];
+  nextCursor: string | null;
+  total: number;
+  totalAll: number;
+  fixableCount: number;
+  rawTotal: number;
+}
+
+function pickHigherSeverity(a: VulnerabilitySeverity, b: VulnerabilitySeverity): VulnerabilitySeverity {
+  return SEVERITY_RANK[a] <= SEVERITY_RANK[b] ? a : b;
+}
+
+function pickHigherCvss(a: number | null, b: number | null): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return a >= b ? a : b;
+}
+
+function compareGroupedCves(a: GroupedAdvisoryCve, b: GroupedAdvisoryCve): number {
+  const rankDiff = SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity];
+  if (rankDiff !== 0) return rankDiff;
+  const cvssDiff = (b.cvssScore ?? -1) - (a.cvssScore ?? -1);
+  if (cvssDiff !== 0) return cvssDiff;
+  return a.vulnerabilityId.localeCompare(b.vulnerabilityId);
+}
+
+/**
+ * Merges redundant raw vulnerability findings into operator-actionable advisories:
+ * 1) Same CVE across multiple packages sharing pkgType, installedVersion, and fixedVersion.
+ * 2) Multiple CVEs sharing identical pkgType, sorted pkgNames, installedVersion, and non-null fixedVersion.
+ */
+export function groupSecurityFindings(findings: readonly SecurityFinding[]): GroupedSecurityAdvisory[] {
+  if (findings.length === 0) return [];
+
+  interface SingleCveGroup {
+    cve: GroupedAdvisoryCve;
+    pkgType: string;
+    pkgNames: Set<string>;
+    installedVersion: string;
+    fixedVersion: string | null;
+    hasFix: boolean;
+    findingCount: number;
+  }
+
+  // Pass 1: deduplicate and fold multi-package hits for the same CVE + version + patch.
+  const pass1Map = new Map<string, SingleCveGroup>();
+  for (const finding of findings) {
+    const vulnId = finding.vulnId.trim();
+    const pkgType = finding.pkgType.trim();
+    const pkgName = finding.pkgName.trim();
+    const installedVersion = finding.installedVersion.trim();
+    const fixedVersion = finding.fixedVersion && finding.fixedVersion.trim() ? finding.fixedVersion.trim() : null;
+    const hasFix = Boolean(fixedVersion) || finding.hasFix;
+    const title = finding.title && finding.title.trim() ? finding.title.trim() : null;
+    const primaryUrl = finding.primaryUrl && finding.primaryUrl.trim() ? finding.primaryUrl.trim() : null;
+    const cvssScore = finding.cvssScore ?? null;
+    const key = `${vulnId}\0${pkgType}\0${installedVersion}\0${fixedVersion ?? ''}`;
+
+    const existing = pass1Map.get(key);
+    if (!existing) {
+      pass1Map.set(key, {
+        cve: {
+          vulnerabilityId: vulnId,
+          severity: finding.severity,
+          cvssScore,
+          title,
+          primaryUrl,
+        },
+        pkgType,
+        pkgNames: new Set(pkgName ? [pkgName] : []),
+        installedVersion,
+        fixedVersion,
+        hasFix,
+        findingCount: 1,
+      });
+      continue;
+    }
+
+    if (pkgName) existing.pkgNames.add(pkgName);
+    existing.cve.severity = pickHigherSeverity(existing.cve.severity, finding.severity);
+    existing.cve.cvssScore = pickHigherCvss(existing.cve.cvssScore, cvssScore);
+    if (!existing.cve.title && title) existing.cve.title = title;
+    if (!existing.cve.primaryUrl && primaryUrl) existing.cve.primaryUrl = primaryUrl;
+    existing.hasFix = existing.hasFix || hasFix;
+    existing.findingCount += 1;
+  }
+
+  // Pass 2: collapse distinct CVEs that share the exact same package set + installed version + non-null patch.
+  interface MergedGroup {
+    cvesById: Map<string, GroupedAdvisoryCve>;
+    pkgType: string;
+    pkgNames: string[];
+    installedVersion: string;
+    fixedVersion: string | null;
+    hasFix: boolean;
+    findingCount: number;
+  }
+
+  const pass2Map = new Map<string, MergedGroup>();
+  let unpatchedSeq = 0;
+
+  for (const group of pass1Map.values()) {
+    const sortedPkgs = [...group.pkgNames].sort((a, b) => a.localeCompare(b));
+    const key =
+      group.fixedVersion !== null
+        ? `patched\0${group.pkgType}\0${sortedPkgs.join('\u0001')}\0${group.installedVersion}\0${group.fixedVersion}`
+        : `unpatched\0${unpatchedSeq++}`;
+
+    const existing = pass2Map.get(key);
+    if (!existing) {
+      pass2Map.set(key, {
+        cvesById: new Map([[group.cve.vulnerabilityId, group.cve]]),
+        pkgType: group.pkgType,
+        pkgNames: sortedPkgs,
+        installedVersion: group.installedVersion,
+        fixedVersion: group.fixedVersion,
+        hasFix: group.hasFix,
+        findingCount: group.findingCount,
+      });
+      continue;
+    }
+
+    const prevCve = existing.cvesById.get(group.cve.vulnerabilityId);
+    if (!prevCve) {
+      existing.cvesById.set(group.cve.vulnerabilityId, group.cve);
+    } else {
+      prevCve.severity = pickHigherSeverity(prevCve.severity, group.cve.severity);
+      prevCve.cvssScore = pickHigherCvss(prevCve.cvssScore, group.cve.cvssScore);
+      if (!prevCve.title && group.cve.title) prevCve.title = group.cve.title;
+      if (!prevCve.primaryUrl && group.cve.primaryUrl) prevCve.primaryUrl = group.cve.primaryUrl;
+    }
+    existing.hasFix = existing.hasFix || group.hasFix;
+    existing.findingCount += group.findingCount;
+  }
+
+  const result: GroupedSecurityAdvisory[] = [];
+  for (const merged of pass2Map.values()) {
+    const cves = [...merged.cvesById.values()].sort(compareGroupedCves);
+    const primary = cves[0]!;
+    let severity: VulnerabilitySeverity = primary.severity;
+    let maxCvssScore: number | null = primary.cvssScore;
+    for (let i = 1; i < cves.length; i++) {
+      severity = pickHigherSeverity(severity, cves[i]!.severity);
+      maxCvssScore = pickHigherCvss(maxCvssScore, cves[i]!.cvssScore);
+    }
+    const title = primary.title ?? cves.find((c) => c.title)?.title ?? null;
+    const primaryUrl = primary.primaryUrl ?? cves.find((c) => c.primaryUrl)?.primaryUrl ?? null;
+    const id = `${primary.vulnerabilityId}|${merged.pkgType}|${merged.pkgNames.join(',')}|${merged.installedVersion}|${merged.fixedVersion ?? ''}`;
+
+    result.push({
+      id,
+      cves,
+      primaryVulnerabilityId: primary.vulnerabilityId,
+      severity,
+      severityRank: SEVERITY_RANK[severity],
+      maxCvssScore,
+      pkgType: merged.pkgType,
+      pkgNames: merged.pkgNames,
+      installedVersion: merged.installedVersion,
+      fixedVersion: merged.fixedVersion,
+      hasFix: merged.hasFix,
+      title,
+      primaryUrl,
+      findingCount: merged.findingCount,
+    });
+  }
+
+  result.sort((a, b) => {
+    const rankDiff = a.severityRank - b.severityRank;
+    if (rankDiff !== 0) return rankDiff;
+    const fixDiff = Number(b.hasFix) - Number(a.hasFix);
+    if (fixDiff !== 0) return fixDiff;
+    const cvssDiff = (b.maxCvssScore ?? -1) - (a.maxCvssScore ?? -1);
+    if (cvssDiff !== 0) return cvssDiff;
+    const vulnDiff = a.primaryVulnerabilityId.localeCompare(b.primaryVulnerabilityId);
+    if (vulnDiff !== 0) return vulnDiff;
+    const pkgDiff = a.pkgNames.join(',').localeCompare(b.pkgNames.join(','));
+    if (pkgDiff !== 0) return pkgDiff;
+    return a.id.localeCompare(b.id);
+  });
+
+  return result;
 }
 
 export interface SecuritySettings {

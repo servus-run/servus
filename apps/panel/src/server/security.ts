@@ -8,18 +8,23 @@ import { parseImageReference } from '../agent/registry-tags.js';
 import { composeConfigSchema } from '../shared/compose.js';
 import {
   sanitizeCsvCell,
+  SECURITY_ADVISORY_SORT_FIELDS,
   SECURITY_OVERVIEW_FILTERS,
+  SECURITY_SORT_DIRECTIONS,
   VULNERABILITY_SEVERITIES,
   type AgentSecurityScanResult,
   type CandidateTagScanResult,
   type ImageTagsResult,
+  type SecurityAdvisorySortField,
   type SecurityOverviewFilter,
+  type SecuritySortDirection,
   type VulnerabilitySeverity,
 } from '../shared/security.js';
 import { entityIdSchema } from '../shared/snowflake.js';
-import type { Service, SessionResponse, User } from '../shared/types.js';
+import type { Service, ServiceState, SessionResponse, User } from '../shared/types.js';
 import { AppError } from './errors.js';
-import { SecurityStore, summarizeFindings, type SecurityServiceContext } from './security-store.js';
+import { SecurityStore, summarizeFindings, type ComposeOverviewInput, type SecurityServiceContext } from './security-store.js';
+import type { EntitlementChecker } from './servus-account.js';
 import type { Store } from './store.js';
 
 const overviewQuerySchema = z.object({
@@ -33,6 +38,8 @@ const findingsQuerySchema = z.object({
   severity: z.enum(VULNERABILITY_SEVERITIES).optional(),
   fixableOnly: z.enum(['1', 'true', '0', 'false']).optional(),
   q: z.string().max(200).optional(),
+  sortBy: z.enum(SECURITY_ADVISORY_SORT_FIELDS).optional(),
+  sortDir: z.enum(SECURITY_SORT_DIRECTIONS).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   cursor: z.string().max(120).optional(),
 });
@@ -56,6 +63,7 @@ export interface SecurityRoutesOptions {
   agentRequest?: typeof defaultAgentRequest;
   agentConnection?: AgentRequestOptions;
   prefix?: string;
+  entitlements?: EntitlementChecker;
 }
 
 const tagBodySchema = z.object({
@@ -91,15 +99,70 @@ export function registerSecurity(app: FastifyInstance, options: SecurityRoutesOp
     app.addHook('onClose', async () => securityStore.close());
   }
 
+  interface ComposeOverviewRow {
+    id: string;
+    project_id: string;
+    name: string;
+    configuration: string;
+    state: string;
+  }
+
+  const normalizeComposeState = (raw: string): ServiceState => {
+    if (raw === 'running' || raw === 'deploying' || raw === 'failed' || raw === 'stopped') return raw;
+    return 'unknown';
+  };
+
+  const visibleComposeWorkloadsForUser = (user: User): ComposeOverviewInput[] => {
+    const projects = options.store.listProjects(user);
+    const projectMap = new Map(projects.map((project) => [project.id, project.name]));
+    if (projectMap.size === 0) return [];
+    const rows = options.store.db
+      .prepare('SELECT id, project_id, name, configuration, state FROM compose_workloads WHERE deleted_at IS NULL')
+      .all() as ComposeOverviewRow[];
+    const list: ComposeOverviewInput[] = [];
+    for (const row of rows) {
+      const projectName = projectMap.get(row.project_id);
+      if (!projectName) continue;
+      let images: string[] = [];
+      try {
+        const cfg = composeConfigSchema.parse(JSON.parse(options.store.vault.open(row.configuration)));
+        if (cfg.source.type === 'inline') {
+          const def = parseComposeDefinition(cfg.source.yaml, 'inline', { allowSsh: Boolean(cfg.sshForwarding) });
+          images = Array.from(
+            new Set(
+              Object.values(def.services)
+                .map((svc) => svc.image)
+                .filter((img): img is string => typeof img === 'string' && img.length > 0),
+            ),
+          );
+        }
+      } catch {
+        images = [];
+      }
+      list.push({
+        id: row.id,
+        projectId: row.project_id,
+        projectName,
+        name: row.name,
+        state: normalizeComposeState(row.state),
+        images,
+        canWrite: options.store.canAccess(user, row.project_id, true),
+      });
+    }
+    return list;
+  };
+
   app.get(`${prefix}/security/overview`, async (req) => {
     const { user } = options.session(req);
     const query = overviewQuerySchema.parse(req.query ?? {});
     const services = visibleServicesForUser(options.store, user);
+    const composeWorkloads = visibleComposeWorkloadsForUser(user);
     return securityStore.listOverview(services, {
       filter: query.filter as SecurityOverviewFilter | undefined,
       q: query.q,
       limit: query.limit,
       cursor: query.cursor,
+      composeWorkloads,
     });
   });
 
@@ -114,6 +177,7 @@ export function registerSecurity(app: FastifyInstance, options: SecurityRoutesOp
     async (req) => {
       const actor = options.administrator(req, true);
       const input = settingsPatchSchema.parse(req.body ?? {});
+      if (input.autoScanAfterDeploy) options.entitlements?.requireFeature('cve_scanner');
       const settings = securityStore.setAutoScanAfterDeploy(input.autoScanAfterDeploy);
       options.store.recordAudit(actor.id, 'security.settings.update', `auto_scan_after_deploy=${input.autoScanAfterDeploy ? '1' : '0'}`);
       return settings;
@@ -125,8 +189,11 @@ export function registerSecurity(app: FastifyInstance, options: SecurityRoutesOp
     { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
     async (req) => {
       const { user } = options.session(req, true);
+      options.entitlements?.requireFeature('cve_scanner');
       z.object({}).strict().parse(req.body ?? {});
-      const writableServices = visibleServicesForUser(options.store, user).filter((svc) => svc.canWrite);
+      const writableServices = visibleServicesForUser(options.store, user).filter(
+        (svc) => svc.canWrite && (svc.deployedRevision !== null || Boolean(svc.imageDigest)),
+      );
       if (writableServices.length === 0) {
         return { queued: 0, alreadyActive: 0, totalTargets: 0 };
       }
@@ -175,12 +242,28 @@ export function registerSecurity(app: FastifyInstance, options: SecurityRoutesOp
     });
   });
 
+  app.get<{ Params: { id: string } }>(`${prefix}/services/:id/security/advisories`, async (req) => {
+    const id = entityIdSchema.parse(req.params.id);
+    const { service } = options.serviceAccess(req, id);
+    const query = findingsQuerySchema.parse(req.query ?? {});
+    return securityStore.listAdvisoriesPage(service.id, {
+      severity: query.severity as VulnerabilitySeverity | undefined,
+      fixableOnly: parseBoolFlag(query.fixableOnly),
+      q: query.q,
+      sortBy: query.sortBy as SecurityAdvisorySortField | undefined,
+      sortDir: query.sortDir as SecuritySortDirection | undefined,
+      limit: query.limit,
+      cursor: query.cursor,
+    });
+  });
+
   app.post<{ Params: { id: string } }>(
     `${prefix}/services/:id/security/scan`,
     { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
     async (req, reply) => {
       const id = entityIdSchema.parse(req.params.id);
       const { auth, service } = options.serviceAccess(req, id, true);
+      options.entitlements?.requireFeature('cve_scanner');
       z.object({}).strict().parse(req.body ?? {});
       const { scan, alreadyActive } = securityStore.enqueueScan(service, auth.user.id, { reuseCache: false });
       options.store.recordAudit(auth.user.id, 'security.scan.service', service.id);
@@ -279,6 +362,7 @@ export function registerSecurity(app: FastifyInstance, options: SecurityRoutesOp
     async (req) => {
       const id = entityIdSchema.parse(req.params.id);
       const { auth, service } = options.serviceAccess(req, id, true);
+      options.entitlements?.requireFeature('cve_scanner');
       if (service.source && service.source.type !== 'image') {
         throw new AppError('IMAGE_SOURCE_REQUIRED', 'Tag scanning is only available for image-based services.', 400);
       }
@@ -379,6 +463,7 @@ export function registerSecurity(app: FastifyInstance, options: SecurityRoutesOp
     { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
     async (req) => {
       const { user } = options.session(req, true);
+      options.entitlements?.requireFeature('cve_scanner');
       const id = entityIdSchema.parse(req.params.id);
       const row = options.store.db.prepare('SELECT id, project_id, name, configuration, state, deleted_at FROM compose_workloads WHERE id=? AND deleted_at IS NULL').get(id) as ComposeRow | undefined;
       if (!row || !options.store.canAccess(user, row.project_id, true)) throw new AppError('NOT_FOUND', 'Compose workload not found', 404);

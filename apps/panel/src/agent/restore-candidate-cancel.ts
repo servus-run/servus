@@ -1,6 +1,7 @@
 import type Docker from 'dockerode';
 import { discardPublishedRestoreArchive } from './restore-archive.js';
 import type { RestoreJournal, RestoreRecord } from './restore-journal.js';
+import { hasVerifiedDatabaseMounts } from './restore-source-volume.js';
 
 /** Remove only the operation-owned candidate while retaining the source database. */
 export async function cancelPreparedRestore(options:{journal:RestoreJournal;docker:Docker;dataDir:string;operationId:string;serviceId:string}):Promise<RestoreRecord> {
@@ -21,7 +22,7 @@ export async function cancelPreparedRestore(options:{journal:RestoreJournal;dock
   let info:Awaited<ReturnType<typeof container.inspect>>|undefined;
   try{info=await container.inspect();}catch(error){if((error as {statusCode?:number}).statusCode!==404)throw error;}
   if(info){
-    if(!/^[a-f0-9]{64}$/.test(info.Id)||!matches(info.Config.Labels)||info.Config.Labels?.['panel.owner']!=='self-hosted-panel'||info.HostConfig.NetworkMode!=='none'||info.Mounts.length!==1||!info.Mounts.some(m=>m.Type==='volume'&&m.Name===name&&m.Destination===dataPath&&m.RW))throw new Error('Restore candidate ownership cannot be verified.');
+    if(!/^[a-f0-9]{64}$/.test(info.Id)||!matches(info.Config.Labels)||info.Config.Labels?.['panel.owner']!=='self-hosted-panel'||info.HostConfig.NetworkMode!=='none'||!hasVerifiedDatabaseMounts(info.Mounts,name,dataPath))throw new Error('Restore candidate ownership cannot be verified.');
   }
   const attachments=await options.docker.listContainers({all:true,filters:{volume:[name]}});
   if(attachments.some(item=>!info || item.Id!==info.Id))throw new Error('Restore volume is used by another container.');
@@ -30,7 +31,7 @@ export async function cancelPreparedRestore(options:{journal:RestoreJournal;dock
     if(info.State.Running)await owned.stop({t:10});
     const stopped=await owned.inspect();
     if(stopped.Id!==info.Id||stopped.State.Running||!matches(stopped.Config.Labels))throw new Error('Restore candidate did not stop safely.');
-    await owned.remove();
+    await owned.remove({ v: true });
   }
   const remaining=await options.docker.listContainers({all:true,filters:{volume:[name]}});
   if(remaining.length)throw new Error('Restore volume is still attached.');

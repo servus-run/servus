@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Icon, ServusMark, type IconName } from './icons';
 
-type TabId = 'services' | 'metrics' | 'backups' | 'logs';
+type TabId = 'services' | 'security' | 'metrics' | 'backups' | 'logs';
 
 interface TabItem {
   id: TabId;
@@ -11,6 +11,7 @@ interface TabItem {
 
 const TABS: TabItem[] = [
   { id: 'services', label: 'Services', icon: 'box' },
+  { id: 'security', label: 'Security', icon: 'shield' },
   { id: 'metrics', label: 'Metrics', icon: 'activity' },
   { id: 'backups', label: 'Backups', icon: 'hard-drive' },
   { id: 'logs', label: 'Logs & Alerts', icon: 'terminal' },
@@ -19,9 +20,9 @@ const TABS: TabItem[] = [
 const SERVICES = [
   {
     name: 'web',
-    kind: 'Application',
+    kind: 'Application · Railpack',
     icon: 'box' as IconName,
-    source: 'GitHub · main / Dockerfile',
+    source: 'GitHub · main / zero-Dockerfile',
     target: 'https://app.example.com',
     meta: 'HTTPS · Healthcheck ok',
     status: 'Running',
@@ -32,7 +33,7 @@ const SERVICES = [
     icon: 'database' as IconName,
     source: 'Private project network',
     target: 'postgres:5432',
-    meta: 'Persistent volume · Daily R2',
+    meta: 'Daily R2 backup · AES-256',
     status: 'Running',
   },
   {
@@ -45,13 +46,40 @@ const SERVICES = [
     status: 'Running',
   },
   {
-    name: 'n8n',
-    kind: 'Compose template',
+    name: 'directus',
+    kind: 'Blueprint stack',
     icon: 'layers' as IconName,
-    source: 'Verified template · YAML',
-    target: 'https://flows.example.com',
+    source: 'blueprints.servus.run · v11',
+    target: 'https://cms.example.com',
     meta: 'IP allow-list · Basic Auth',
     status: 'Running',
+  },
+];
+
+const SECURITY_ROWS = [
+  {
+    service: 'web',
+    image: 'panel-build/web:main-49c1a2f',
+    os: 'Alpine 3.21',
+    summary: '0 critical · 0 high',
+    scanned: '4m ago after deploy',
+    state: 'Clean',
+  },
+  {
+    service: 'directus',
+    image: 'directus/directus:11.15.4',
+    os: 'Debian 12',
+    summary: '0 critical · 1 medium',
+    scanned: '18m ago · auto-scan',
+    state: 'Clean',
+  },
+  {
+    service: 'postgres',
+    image: 'postgres:17-alpine',
+    os: 'Alpine 3.21',
+    summary: '0 critical · 0 high',
+    scanned: '18m ago · candidate check',
+    state: 'Clean',
   },
 ];
 
@@ -61,7 +89,7 @@ const BACKUPS = [
     target: 'Cloudflare R2',
     policy: 'GFS retention · AES-256-GCM',
     time: 'Today 03:00 UTC',
-    size: '412 MB',
+    size: '412 MiB',
     state: 'Verified',
   },
   {
@@ -69,15 +97,15 @@ const BACKUPS = [
     target: 'S3 bucket',
     policy: 'Keep last 14 · Volume archive',
     time: 'Today 02:30 UTC',
-    size: '1.18 GB',
+    size: '1.18 GiB',
     state: 'Verified',
   },
   {
     name: 'installation-snapshot',
     target: 'Local encrypted store',
-    policy: 'Panel config & state',
+    policy: 'Panel config & encrypted secrets',
     time: 'Yesterday 22:15 UTC',
-    size: '18.4 MB',
+    size: '18.4 MiB',
     state: 'Integrity OK',
   },
 ];
@@ -85,8 +113,8 @@ const BACKUPS = [
 const LOG_LINES = [
   { time: '14:22:08', service: 'web', level: 'INFO', text: 'Listening on 0.0.0.0:3000 (generation #14)' },
   { time: '14:22:10', service: 'traefik', level: 'INFO', text: 'ACME TLS certificate valid for app.example.com' },
+  { time: '14:22:12', service: 'trivy', level: 'PASS', text: 'Post-deploy scan clean: 0 critical, 0 high CVEs' },
   { time: '14:22:14', service: 'web', level: 'INFO', text: 'DATABASE_URL=[REDACTED] connected in 11ms' },
-  { time: '14:22:41', service: 'worker', level: 'INFO', text: 'Snapshot archive verified (sha256 match)' },
   { time: '14:23:02', service: 'alerts', level: 'ARMED', text: 'Rules active: CPU > 85%, Disk > 90% -> Webhook, Telegram' },
 ];
 
@@ -94,6 +122,7 @@ export function WorkspaceShowcase() {
   const [activeTab, setActiveTab] = useState<TabId>('services');
   const tabRefs = useRef<Record<TabId, HTMLButtonElement | null>>({
     services: null,
+    security: null,
     metrics: null,
     backups: null,
     logs: null,
@@ -131,15 +160,48 @@ export function WorkspaceShowcase() {
         </div>
         <div className="chrome-address">
           <Icon name="shield" size={14} />
-          <span>panel.your-vps.example / projects / storefront</span>
+          <span>a9c41f.host.servus.run / projects / storefront</span>
         </div>
-        <span className="chrome-tag">Illustrative preview</span>
+        <div className="chrome-meta-pills">
+          <span className="chrome-kbd">Search Ctrl+K</span>
+          <span className="chrome-tag">EN / PL / 中文</span>
+        </div>
       </div>
 
       <div className="workspace-shell">
+        <div className="workspace-rail" aria-hidden="true">
+          <div className="rail-brand">
+            <ServusMark size={18} />
+          </div>
+          <div className="rail-nav">
+            <span className="rail-btn is-active" title="Overview">
+              <Icon name="box" size={15} />
+            </span>
+            <span className="rail-btn" title="Activity">
+              <Icon name="terminal" size={15} />
+            </span>
+            <span className="rail-btn" title="Monitor">
+              <Icon name="activity" size={15} />
+            </span>
+            <span className="rail-btn" title="Security">
+              <Icon name="shield" size={15} />
+            </span>
+            <span className="rail-btn" title="Settings">
+              <Icon name="key" size={15} />
+            </span>
+          </div>
+          <div className="rail-bottom">
+            <span className="rail-btn" title="Quick Search">
+              <Icon name="search" size={14} />
+            </span>
+            <span className="rail-btn" title="Theme">
+              <Icon name="moon" size={14} />
+            </span>
+          </div>
+        </div>
+
         <aside className="workspace-sidebar" aria-hidden="true">
           <div className="sidebar-brand">
-            <ServusMark size={20} />
             <span>Servus</span>
             <span className="sidebar-version">v0.1.0</span>
           </div>
@@ -148,40 +210,36 @@ export function WorkspaceShowcase() {
             <span className="host-avatar">S</span>
             <div>
               <strong>eu-vps-01</strong>
-              <small>Linux amd64 · Swarm</small>
+              <small>amd64 / arm64 · Swarm</small>
             </div>
           </div>
 
           <div className="sidebar-group">
-            <span className="sidebar-heading">Workspace</span>
+            <span className="sidebar-heading">Storefront</span>
             <div className="sidebar-item is-active">
-              <Icon name="box" size={16} />
-              <span>Projects</span>
+              <Icon name="box" size={15} />
+              <span>web</span>
             </div>
             <div className="sidebar-item">
-              <Icon name="hard-drive" size={16} />
-              <span>Backups</span>
+              <Icon name="database" size={15} />
+              <span>postgres</span>
             </div>
             <div className="sidebar-item">
-              <Icon name="bell" size={16} />
-              <span>Alerts</span>
+              <Icon name="database" size={15} />
+              <span>redis</span>
             </div>
             <div className="sidebar-item">
-              <Icon name="activity" size={16} />
-              <span>Host metrics</span>
-            </div>
-            <div className="sidebar-item">
-              <Icon name="key" size={16} />
-              <span>Access & API</span>
+              <Icon name="layers" size={15} />
+              <span>directus</span>
             </div>
           </div>
 
           <div className="sidebar-footer">
             <div className="status-pill">
               <Icon name="check" size={13} />
-              <span>Docker Swarm healthy</span>
+              <span>Trivy CVE clean</span>
             </div>
-            <small>Traefik ACME · Auto TLS</small>
+            <small>20 blueprints · Auto TLS</small>
           </div>
         </aside>
 
@@ -193,16 +251,16 @@ export function WorkspaceShowcase() {
                 <span aria-hidden="true">/</span>
                 <strong>storefront</strong>
               </div>
-              <h3>Storefront production stack</h3>
+              <h3>Storefront production workspace</h3>
             </div>
             <div className="workspace-badges">
               <span className="meta-chip">
                 <Icon name="globe" size={14} />
-                <span>HTTPS active</span>
+                <span>*.host.servus.run TLS</span>
               </span>
               <span className="meta-chip">
                 <Icon name="shield" size={14} />
-                <span>TOTP + RBAC</span>
+                <span>TOTP + PQ License</span>
               </span>
             </div>
           </div>
@@ -273,6 +331,34 @@ export function WorkspaceShowcase() {
 
             <div
               role="tabpanel"
+              aria-labelledby="workspace-tab-security"
+              hidden={activeTab !== 'security'}
+              tabIndex={activeTab === 'security' ? 0 : undefined}
+            >
+              <div className="panel-inner">
+                <div className="backup-list">
+                  {SECURITY_ROWS.map((row) => (
+                    <div className="backup-row" key={row.service}>
+                      <div className="backup-main">
+                        <strong>{row.service}</strong>
+                        <small>{row.image} · {row.os}</small>
+                      </div>
+                      <div className="backup-target">
+                        <span>{row.summary}</span>
+                        <small>{row.scanned}</small>
+                      </div>
+                      <span className="state-badge state-running">
+                        <Icon name="shield" size={13} />
+                        <span>{row.state}</span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div
+              role="tabpanel"
               aria-labelledby="workspace-tab-metrics"
               hidden={activeTab !== 'metrics'}
               tabIndex={activeTab === 'metrics' ? 0 : undefined}
@@ -280,27 +366,27 @@ export function WorkspaceShowcase() {
               <div className="panel-inner">
                 <div className="metrics-summary">
                   <div className="metric-card">
-                    <span>Host CPU</span>
-                    <strong>18.4%</strong>
-                    <small>4 vCPU · 24h avg 14.2%</small>
+                    <span>Load Avg (4 cores)</span>
+                    <strong>0.74</strong>
+                    <small>19% capacity · 24h avg 0.58</small>
                   </div>
                   <div className="metric-card">
                     <span>Memory</span>
-                    <strong>3.1 / 8.0 GB</strong>
-                    <small>web 410 MB · postgres 680 MB</small>
+                    <strong>3.1 / 8.0 GiB</strong>
+                    <small>web 410 MiB · postgres 680 MiB</small>
                   </div>
                   <div className="metric-card">
                     <span>Disk usage</span>
                     <strong>41%</strong>
-                    <small>32.8 / 80 GB · Alert at 90%</small>
+                    <small>32.8 / 80 GiB · Alert at 90%</small>
                   </div>
                 </div>
 
                 <div className="metrics-chart-card">
                   <div className="metrics-chart-header">
                     <div>
-                      <strong>web · 24h CPU & memory history</strong>
-                      <small>Includes restart generation marker and sampling gap indicator</small>
+                      <strong>web · 7d CPU &amp; memory telemetry</strong>
+                      <small>Includes deployment generation marker and sampling gap indicator</small>
                     </div>
                     <div className="chart-legend" aria-hidden="true">
                       <span>
@@ -317,7 +403,7 @@ export function WorkspaceShowcase() {
                     className="metrics-svg"
                     viewBox="0 0 640 156"
                     role="img"
-                    aria-label="Illustrative 24-hour CPU and memory chart with deployment marker"
+                    aria-label="Illustrative CPU and memory telemetry chart with deployment marker"
                   >
                     <defs>
                       <linearGradient id="cpuFill" x1="0" y1="0" x2="0" y2="1">
@@ -325,12 +411,12 @@ export function WorkspaceShowcase() {
                         <stop offset="100%" stopColor="#6eb6b2" stopOpacity="0" />
                       </linearGradient>
                     </defs>
-                    <g stroke="rgba(255,255,255,0.08)" strokeWidth="1">
+                    <g stroke="currentColor" strokeOpacity="0.12" strokeWidth="1">
                       <line x1="0" y1="30" x2="640" y2="30" />
                       <line x1="0" y1="74" x2="640" y2="74" />
                       <line x1="0" y1="118" x2="640" y2="118" />
                     </g>
-                    <rect x="336" y="16" width="22" height="122" fill="rgba(255,255,255,0.05)" />
+                    <rect x="336" y="16" width="22" height="122" fill="currentColor" fillOpacity="0.06" />
                     <line
                       x1="444"
                       y1="14"
@@ -340,10 +426,10 @@ export function WorkspaceShowcase() {
                       strokeDasharray="4 4"
                       strokeWidth="1.2"
                     />
-                    <text x="451" y="26" fill="#c8d5c7" fontSize="11" fontFamily="monospace">
+                    <text x="451" y="26" fill="currentColor" fillOpacity="0.72" fontSize="11" fontFamily="monospace">
                       deploy #14
                     </text>
-                    <text x="322" y="150" fill="#94a3b8" fontSize="10" fontFamily="monospace">
+                    <text x="322" y="150" fill="currentColor" fillOpacity="0.55" fontSize="10" fontFamily="monospace">
                       gap
                     </text>
                     <path
@@ -369,7 +455,8 @@ export function WorkspaceShowcase() {
                     <path
                       d="M0 64 L108 62 L216 58 L324 60 L336 60 M358 61 L444 52 L552 55 L640 54"
                       fill="none"
-                      stroke="#94a3b8"
+                      stroke="currentColor"
+                      strokeOpacity="0.45"
                       strokeWidth="1.6"
                       strokeDasharray="5 3"
                     />
@@ -437,8 +524,8 @@ export function WorkspaceShowcase() {
           </div>
 
           <div className="workspace-statusbar">
-            <span>Single-server Docker Swarm · No external SaaS control plane</span>
-            <span>OpenAPI 3.1 · CLI · stdio MCP</span>
+            <span>Single-server Docker Swarm · PostgreSQL 18 upgrades · Remote HTTP &amp; stdio MCP</span>
+            <span>20 blueprints · OpenAPI 3.1 · CLI</span>
           </div>
         </div>
       </div>
