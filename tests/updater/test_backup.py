@@ -338,6 +338,8 @@ await h.close();s.close();if(count!==0)process.exit(2);'''
             self.panel.execute(f'ALTER TABLE {table} DROP COLUMN {column}')
         self.panel.execute('DROP TABLE backup_storage_profiles')
         self.panel.execute('DROP TABLE IF EXISTS user_preferences')
+        self.panel.execute('DROP TABLE IF EXISTS job_dependencies')
+        self.panel.execute('DROP TABLE IF EXISTS template_deployments')
 
     def test_standalone_v8_snapshot_remains_readable_and_migrates_only_its_copy(self):
         self._downgrade_v9_to_v8()
@@ -351,7 +353,7 @@ await h.close();s.close();if(count!==0)process.exit(2);'''
                 self.assertEqual(original.execute('PRAGMA user_version').fetchone()[0],8)
 
     def test_standalone_v4_capture_has_no_sidecars_and_restores(self):
-        for table in ('volume_restores','volume_backups','volume_backup_settings','api_tokens','database_backups','database_backup_settings','backup_storage_profiles','user_preferences','compose_domains','compose_actions','compose_workloads','two_factor_auth','deployment_webhooks'):
+        for table in ('volume_restores','volume_backups','volume_backup_settings','api_tokens','database_backups','database_backup_settings','backup_storage_profiles','user_preferences','job_dependencies','template_deployments','compose_domains','compose_actions','compose_workloads','two_factor_auth','deployment_webhooks'):
             self.panel.execute('DROP TABLE IF EXISTS '+table)
         self.panel.execute('ALTER TABLE service_secret_refs DROP COLUMN purpose')
         self.panel.execute('PRAGMA user_version=4'); self.panel.commit()
@@ -509,7 +511,7 @@ await h.close();s.close();if(count!==0)process.exit(2);'''
         with self.assertRaises(backup.CaptureError): self.capture()
 
     def test_v4_snapshot_restores_and_migrates_without_changing_source(self):
-        for table in ('volume_restores','volume_backups','volume_backup_settings','api_tokens','database_backups','database_backup_settings','backup_storage_profiles','user_preferences','compose_domains','compose_actions','compose_workloads','two_factor_auth','deployment_webhooks'):
+        for table in ('volume_restores','volume_backups','volume_backup_settings','api_tokens','database_backups','database_backup_settings','backup_storage_profiles','user_preferences','job_dependencies','template_deployments','compose_domains','compose_actions','compose_workloads','two_factor_auth','deployment_webhooks'):
             self.panel.execute('DROP TABLE IF EXISTS '+table)
         self.panel.execute('ALTER TABLE service_secret_refs DROP COLUMN purpose')
         self.panel.execute('PRAGMA user_version=4');self.panel.commit();self.fix_permissions()
@@ -520,7 +522,7 @@ await h.close();s.close();if(count!==0)process.exit(2);'''
         self.assertEqual(self.panel.execute('PRAGMA user_version').fetchone(),(4,))
 
     def test_v4_capture_stages_verified_restore_and_preserves_source(self):
-        for table in ('volume_restores','volume_backups','volume_backup_settings','api_tokens','database_backups','database_backup_settings','backup_storage_profiles','user_preferences','compose_domains','compose_actions','compose_workloads','two_factor_auth','deployment_webhooks'):
+        for table in ('volume_restores','volume_backups','volume_backup_settings','api_tokens','database_backups','database_backup_settings','backup_storage_profiles','user_preferences','job_dependencies','template_deployments','compose_domains','compose_actions','compose_workloads','two_factor_auth','deployment_webhooks'):
             self.panel.execute('DROP TABLE IF EXISTS '+table)
         self.panel.execute('ALTER TABLE service_secret_refs DROP COLUMN purpose')
         self.panel.execute('PRAGMA user_version=4');self.panel.commit();self.fix_permissions()
